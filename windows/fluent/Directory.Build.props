@@ -1,0 +1,11 @@
+<Project>
+  <!-- Separate fresh outputs are established before SDK/common props evaluate. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'SakerBrowser'">
+    <!-- Restore graph metadata only; RuntimeIdentifier remains win-x64. -->
+    <RuntimeIdentifiers>win-arm64;win-x64;win-x86</RuntimeIdentifiers>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/obj/**;**/bin/**</DefaultItemExcludes>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)bin\SakerBrowser\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj\SakerBrowser\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+  </PropertyGroup>
+</Project>

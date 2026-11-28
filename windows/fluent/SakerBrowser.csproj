@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\.tooling\native-build.props" Condition="Exists('..\.tooling\native-build.props')" />
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>SakerBrowser</RootNamespace>
+    <AssemblyName>SakerBrowser</AssemblyName>
+    <Product>Saker</Product>
+    <Title>Saker</Title>
+    <AssemblyTitle>Saker</AssemblyTitle>
+    <Company>Saker</Company>
+    <Description>WebKit browser for Windows</Description>
+    <Version>0.1.1</Version>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <FileVersion>0.1.1.0</FileVersion>
+    <InformationalVersion>0.1.1 Alpha</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Saker.ico</ApplicationIcon>
+    <Platforms>x64</Platforms><PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <NativeBuildPowerShell Condition="'$(NativeBuildPowerShell)' == ''">pwsh.exe</NativeBuildPowerShell>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Visual Studio can skip MSBuild before target Inputs are evaluated.
+         Share native inputs with its fast check so C++ edits reach the DLL. -->
+    <NativeAdapterBuildInput Include="$(MSBuildProjectFullPath);$(MSBuildProjectDirectory)\..\native\extensions\ExtensionAdapter.cpp;$(MSBuildProjectDirectory)\..\native\extensions\ExtensionStyles.h;$(MSBuildProjectDirectory)\..\native\extensions\BrowserAutofill.h;$(MSBuildProjectDirectory)\..\native\extensions\BrowserFormValues.h;$(MSBuildProjectDirectory)\..\scripts\build-extension-adapter.ps1" />
+    <NativeAdapterBuildInput Include="$(MSBuildProjectDirectory)\..\.tooling\native-build.props" Condition="Exists('..\.tooling\native-build.props')" />
+    <NativeAdapterBuildInput Include="$(MSBuildProjectDirectory)\..\native\extensions\ExtensionWebRequest.h" />
+    <NativeAdapterBuildInput Include="$(MSBuildProjectDirectory)\..\native\extensions\ExtensionWindowViewsV1.h" />
+    <UpToDateCheckInput Include="@(NativeAdapterBuildInput)" Set="NativeExtensionAdapter" />
+    <UpToDateCheckOutput Include="$(MSBuildProjectDirectory)\..\artifacts\extension-adapter\x64\FluentExtensionAdapter.dll" Set="NativeExtensionAdapter" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\Saker.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Saker.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\SakerAbout.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\SakerUpdates.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('Assets\SakerUpdates.json')" />
+    <Content Include="Assets\UpdateHelper\SakerUpdateHelper.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('Assets\UpdateHelper\SakerUpdateHelper.exe')" />
+    <Content Include="..\artifacts\extension-adapter\x64\FluentExtensionAdapter.dll" Link="FluentExtensionAdapter.dll" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
+    <ApplicationDefinition Include="App.xaml" />
+    <Page Include="MainWindow.xaml" />
+  </ItemGroup>
+  <Target Name="BuildNativeExtensionAdapter" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'" Inputs="@(NativeAdapterBuildInput)" Outputs="$(MSBuildProjectDirectory)\..\artifacts\extension-adapter\x64\FluentExtensionAdapter.dll">
+    <Exec Command="&quot;$(NativeBuildPowerShell)&quot; -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)\..\scripts\build-extension-adapter.ps1&quot;" />
+  </Target>
+</Project>

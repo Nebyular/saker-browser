@@ -1,0 +1,171 @@
+<Window x:Class="SakerBrowser.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Saker">
+  <Window.SystemBackdrop><MicaBackdrop Kind="BaseAlt" /></Window.SystemBackdrop>
+  <Grid x:Name="RootGrid" RowDefinitions="Auto,Auto,Auto,Auto,3,*,Auto" Background="Transparent">
+    <Grid.Resources>
+      <!-- Default text-button padding leaves only 12 DIP inside a 36 DIP button.
+           Give icon glyphs the complete centered content box while retaining
+           WinUI's themed button template, focus visuals and hit target. -->
+      <Style x:Key="BrowserIconButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Width" Value="36" />
+        <Setter Property="Height" Value="36" />
+        <Setter Property="MinWidth" Value="36" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+      </Style>
+    </Grid.Resources>
+    <TabView x:Name="BrowserTabs" Grid.Row="0" TabWidthMode="Equal" CanDragTabs="True" CanReorderTabs="True" IsAddTabButtonVisible="False" TabCloseRequested="TabCloseRequested" SelectionChanged="SelectedTabChanged" Background="Transparent">
+      <!-- Keep the new-tab target in the same 32-DIP strip as the tab headers.
+           The remaining footer alone is draggable; the button stays interactive. -->
+      <TabView.TabStripFooter>
+        <Grid ColumnDefinitions="Auto,*" Height="32" MinWidth="120">
+          <Button x:Name="NewTabStripButton" Grid.Column="0" Width="32" Height="32" MinWidth="32" MinHeight="32" Padding="0" Margin="4,0,4,0" VerticalAlignment="Top" Style="{StaticResource BrowserIconButtonStyle}" Click="NewTabClicked" AutomationProperties.Name="New tab" ToolTipService.ToolTip="New tab (Ctrl+T)"><FontIcon Glyph="&#xE710;" FontSize="12" /></Button>
+          <Grid x:Name="DragRegion" Grid.Column="1" MinWidth="80" Height="32" Background="Transparent" />
+        </Grid>
+      </TabView.TabStripFooter>
+    </TabView>
+    <!-- Keep a 36-DIP hit target with four DIPs above/below it. The row grows
+         with text scale; no fixed-height clip or blank lower chrome band. -->
+    <Grid x:Name="NavigationBar" Grid.Row="1" ColumnDefinitions="36,36,36,*,Auto,36,36,Auto,36,Auto,36" MinHeight="44" Margin="8,0,8,0" ColumnSpacing="4" SizeChanged="ExtensionsNavigationBarSizeChanged">
+      <Button x:Name="BackButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="0" Click="BackClicked" IsEnabled="False" ToolTipService.ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back"><FontIcon Glyph="&#xE72B;" FontSize="16" /></Button>
+      <Button x:Name="ForwardButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="1" Click="ForwardClicked" IsEnabled="False" ToolTipService.ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward"><FontIcon Glyph="&#xE72A;" FontSize="16" /></Button>
+      <Button x:Name="ReloadButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="2" Click="ReloadClicked" ToolTipService.ToolTip="Reload" AutomationProperties.Name="Reload"><FontIcon x:Name="ReloadIcon" Glyph="&#xE72C;" FontSize="16" /></Button>
+      <Grid Grid.Column="3" ColumnDefinitions="36,*" ColumnSpacing="4">
+        <Button x:Name="SiteInformationButton" Grid.Column="0" Style="{StaticResource BrowserIconButtonStyle}" Click="SiteInformationClicked" AutomationProperties.Name="Site information and website permissions" ToolTipService.ToolTip="Site information and website permissions"><FontIcon Glyph="&#xE946;" FontSize="16" /></Button>
+        <TextBox x:Name="AddressBox" Grid.Column="1" PlaceholderText="Enter website address" MinHeight="36" CornerRadius="8" VerticalAlignment="Center" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" KeyDown="AddressKeyDown" GotFocus="AddressGotFocus" LostFocus="AddressLostFocus" AutomationProperties.Name="Address" />
+        <Button x:Name="PictureInPictureButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Style="{StaticResource BrowserIconButtonStyle}" Visibility="Collapsed" Click="PictureInPictureClicked" AutomationProperties.Name="Open video in picture-in-picture" ToolTipService.ToolTip="Picture-in-picture"><FontIcon Glyph="&#xE8A7;" FontSize="16" /></Button>
+      </Grid>
+      <StackPanel x:Name="ExtensionToolbar" Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" />
+      <Button x:Name="ExtensionsButton" Grid.Column="5" Style="{StaticResource BrowserIconButtonStyle}" AutomationProperties.Name="Extensions" ToolTipService.ToolTip="Extensions">
+        <FontIcon Glyph="&#xEA86;" FontSize="18" />
+        <Button.Flyout><Flyout x:Name="ExtensionsFlyout" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="ExtensionsFlyoutOpening" Closed="ExtensionsFlyoutClosed">
+          <StackPanel Width="320" Spacing="8">
+            <TextBlock Text="Extensions" Style="{ThemeResource SubtitleTextBlockStyle}" Margin="4,0,4,4" />
+            <ScrollViewer MaxHeight="480" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ExtensionMenuRows" Spacing="4" /></ScrollViewer>
+            <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ManageExtensionsFromToolbar" AutomationProperties.Name="Manage extensions"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Glyph="&#xE713;" FontSize="16" /><TextBlock Text="Manage extensions" /></StackPanel></Button>
+          </StackPanel>
+        </Flyout></Button.Flyout>
+      </Button>
+      <Button x:Name="DownloadsButton" Grid.Column="6" Style="{StaticResource BrowserIconButtonStyle}" AutomationProperties.Name="Downloads, this session" ToolTipService.ToolTip="Downloads for this session">
+        <Grid Width="28" Height="28" IsHitTestVisible="False"><FontIcon Glyph="&#xE896;" FontSize="16" /><ProgressRing x:Name="DownloadActivityRing" Width="28" Height="28" IsActive="False" Visibility="Collapsed" /></Grid>
+        <Button.Flyout><Flyout x:Name="DownloadsFlyout" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="DownloadsFlyoutOpening" Closed="DownloadsFlyoutClosed">
+          <StackPanel Width="360" Spacing="8">
+            <TextBlock Text="Downloads" Style="{ThemeResource SubtitleTextBlockStyle}" Margin="4,0,4,0" />
+            <TextBlock x:Name="DownloadSessionSummary" Text="No downloads this session." TextWrapping="Wrap" Margin="4,0,4,4" />
+            <ScrollViewer MaxHeight="440" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DownloadSessionRows" /></ScrollViewer>
+            <TextBlock x:Name="DownloadSessionLimit" TextWrapping="Wrap" Visibility="Collapsed" Margin="4,0" />
+            <Button x:Name="AllSessionDownloadsButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ShowAllSessionDownloads" AutomationProperties.Name="View all session downloads, Control J" Content="View all downloads (Ctrl+J)" />
+          </StackPanel>
+        </Flyout></Button.Flyout>
+      </Button>
+      <Button x:Name="ExtensionStoreInstallButton" Grid.Column="7" Style="{StaticResource AccentButtonStyle}" Height="36" Padding="12,0" VerticalAlignment="Center" Visibility="Collapsed" Content="Install extension" Click="InstallFromExtensionStore" AutomationProperties.Name="Install from Firefox Add-ons" ToolTipService.ToolTip="Review and install this Firefox add-on" />
+      <Button x:Name="LibraryButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="8" AutomationProperties.Name="Library" ToolTipService.ToolTip="Library: bookmarks, history and downloads">
+        <FontIcon Glyph="&#xE8F1;" FontSize="16" />
+        <Button.Flyout><MenuFlyout x:Name="LibraryMenu" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="LibraryMenuOpening" Closed="ToolbarMenuClosed">
+          <MenuFlyoutItem x:Name="LibraryBookmarkMenuItem" Text="Bookmark this page" KeyboardAcceleratorTextOverride="Ctrl+D" Click="MenuBookmark" />
+          <MenuFlyoutItem x:Name="LibraryAddReadingListMenuItem" Text="Add page to Reading List" Click="MenuAddReadingList" />
+          <MenuFlyoutSeparator />
+          <MenuFlyoutItem Text="Bookmarks" KeyboardAcceleratorTextOverride="Ctrl+Shift+B" Click="MenuBookmarks" />
+          <MenuFlyoutItem Text="History" KeyboardAcceleratorTextOverride="Ctrl+H" Click="MenuHistory" />
+          <MenuFlyoutItem Text="Reading List" Click="MenuReadingList" />
+          <MenuFlyoutItem Text="Import browser data…" Click="MenuImportBrowserData" />
+          <MenuFlyoutItem Text="Imported sessions…" Click="MenuImportedSessions" />
+          <MenuFlyoutItem Text="Imported download history…" Click="MenuImportedDownloads" />
+          <MenuFlyoutItem Text="Password manager…" Click="MenuPasswordManager" />
+          <MenuFlyoutItem Text="Profiles…" Click="MenuProfiles" />
+          <MenuFlyoutItem Text="Set up browser…" Click="MenuFirstLaunchSetup" />
+          <MenuFlyoutItem Text="Saved addresses and contacts…" Click="MenuSavedAddresses" />
+          <MenuFlyoutItem x:Name="LibrarySavedFormValuesMenuItem" Text="Saved form values…" Click="MenuSavedFormValues" IsEnabled="False" />
+          <MenuFlyoutItem x:Name="LibraryFillFormValueMenuItem" Text="Fill saved form value…" Click="MenuFillFormValue" IsEnabled="False" />
+          <MenuFlyoutItem x:Name="LibraryDownloadsMenuItem" Text="Downloads" KeyboardAcceleratorTextOverride="Ctrl+J" Click="MenuDownloads" />
+        </MenuFlyout></Button.Flyout>
+      </Button>
+      <!-- Text needs its normal content width, not the fixed icon-button box. -->
+      <Button x:Name="ZoomButton" Grid.Column="9" MinWidth="64" Height="36" Padding="10,0" VerticalAlignment="Center" Visibility="Collapsed" Content="100%" ToolTipService.ToolTip="Page zoom" AutomationProperties.Name="Page zoom">
+        <Button.Flyout><Flyout x:Name="ZoomFlyout" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="ZoomFlyoutOpening" Closed="ZoomFlyoutClosed">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button x:Name="ToolbarZoomOutButton" Style="{StaticResource BrowserIconButtonStyle}" Click="ToolbarZoomOut" AutomationProperties.Name="Zoom out" ToolTipService.ToolTip="Zoom out"><FontIcon Glyph="&#xE738;" FontSize="16" /></Button>
+            <Button x:Name="ToolbarZoomResetButton" MinWidth="88" Height="36" Content="100%" Click="ToolbarZoomReset" ToolTipService.ToolTip="Reset to 100%" AutomationProperties.Name="Reset page zoom to 100%" />
+            <Button x:Name="ToolbarZoomInButton" Style="{StaticResource BrowserIconButtonStyle}" Click="ToolbarZoomIn" AutomationProperties.Name="Zoom in" ToolTipService.ToolTip="Zoom in"><FontIcon Glyph="&#xE710;" FontSize="16" /></Button>
+          </StackPanel>
+        </Flyout></Button.Flyout>
+      </Button>
+      <Button x:Name="MenuButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="10" AutomationProperties.Name="Browser menu" ToolTipService.ToolTip="Browser menu">
+        <Grid Width="28" Height="28"><FontIcon Glyph="&#xE712;" FontSize="16" /><Border x:Name="SakerUpdateBadge" Width="6" Height="6" CornerRadius="3" Background="{ThemeResource AccentFillColorDefaultBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,2,0" Visibility="Collapsed" IsHitTestVisible="False" /></Grid>
+        <Button.Flyout><MenuFlyout x:Name="BrowserMenu" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="BrowserMenuOpening" Closed="BrowserMenuClosed">
+          <MenuFlyoutItem Text="New tab" KeyboardAcceleratorTextOverride="Ctrl+T" Click="MenuNewTab" />
+          <MenuFlyoutSubItem Text="Tabs">
+            <MenuFlyoutItem x:Name="DuplicateTabMenuItem" Text="Duplicate tab" Click="MenuDuplicate" />
+            <MenuFlyoutItem x:Name="PinTabMenuItem" Text="Pin tab" Click="MenuPinTab" />
+            <MenuFlyoutItem Text="Search tabs" KeyboardAcceleratorTextOverride="Ctrl+Shift+A" Click="MenuTabSearch" />
+            <MenuFlyoutSeparator />
+            <MenuFlyoutItem x:Name="CloseTabMenuItem" Text="Close tab" KeyboardAcceleratorTextOverride="Ctrl+W" Click="MenuCloseTab" />
+            <MenuFlyoutItem x:Name="ReopenMenuItem" Text="Reopen closed tab" KeyboardAcceleratorTextOverride="Ctrl+Shift+T" Click="MenuReopen" IsEnabled="False" />
+            <MenuFlyoutSubItem x:Name="RecentlyClosedMenuGroup" Text="Recently closed" Visibility="Collapsed" />
+          </MenuFlyoutSubItem>
+          <MenuFlyoutItem Text="Open file" KeyboardAcceleratorTextOverride="Ctrl+O" Click="MenuOpenFile" />
+          <MenuFlyoutSeparator />
+          <MenuFlyoutSubItem Text="Library">
+            <MenuFlyoutItem x:Name="BookmarkPageMenuItem" Text="Bookmark this page" KeyboardAcceleratorTextOverride="Ctrl+D" Click="MenuBookmark" />
+            <MenuFlyoutItem Text="Bookmarks" KeyboardAcceleratorTextOverride="Ctrl+Shift+B" Click="MenuBookmarks" />
+            <MenuFlyoutItem Text="Reading List" Click="MenuReadingList" />
+            <MenuFlyoutItem Text="Imported sessions…" Click="MenuImportedSessions" />
+            <MenuFlyoutItem Text="Imported download history…" Click="MenuImportedDownloads" />
+            <MenuFlyoutItem x:Name="AddReadingListMenuItem" Text="Add page to Reading List" Click="MenuAddReadingList" />
+            <MenuFlyoutItem Text="History" KeyboardAcceleratorTextOverride="Ctrl+H" Click="MenuHistory" />
+            <MenuFlyoutItem Text="Downloads" KeyboardAcceleratorTextOverride="Ctrl+J" Click="MenuDownloads" />
+          </MenuFlyoutSubItem>
+          <MenuFlyoutItem x:Name="FindMenuItem" Text="Find in page" KeyboardAcceleratorTextOverride="Ctrl+F" Click="MenuFind" />
+          <MenuFlyoutSubItem x:Name="PageToolsMenuGroup" Text="Page">
+            <MenuFlyoutItem x:Name="ZoomInMenuItem" Text="Zoom in" KeyboardAcceleratorTextOverride="Ctrl++" Click="MenuZoomIn" />
+            <MenuFlyoutItem x:Name="ZoomOutMenuItem" Text="Zoom out" KeyboardAcceleratorTextOverride="Ctrl+-" Click="MenuZoomOut" />
+            <MenuFlyoutItem x:Name="ZoomResetMenuItem" Text="Reset zoom (100%)" KeyboardAcceleratorTextOverride="Ctrl+0" Click="MenuZoomReset" />
+            <MenuFlyoutSeparator />
+            <MenuFlyoutItem x:Name="MuteTabMenuItem" Text="Mute tab" Click="MenuMute" />
+            <MenuFlyoutItem x:Name="DiscardTabMenuItem" Text="Discard tab" Click="MenuDiscard" />
+          </MenuFlyoutSubItem>
+          <MenuFlyoutItem Text="Site information and permissions" Click="MenuSiteInformation" />
+          <MenuFlyoutItem x:Name="PrintPageMenuItem" Text="Print…" KeyboardAcceleratorTextOverride="Ctrl+P" Click="MenuPrintPage" />
+          <MenuFlyoutItem x:Name="SavePagePDFMenuItem" Text="Save page as PDF…" Click="MenuSavePagePDF" />
+          <MenuFlyoutItem Text="Full screen" KeyboardAcceleratorTextOverride="F11" Click="MenuFullscreen" />
+          <MenuFlyoutSubItem x:Name="DeveloperToolsMenuGroup" Text="Developer tools">
+            <MenuFlyoutItem x:Name="PageSourceMenuItem" Text="Page source" KeyboardAcceleratorTextOverride="Ctrl+U" Click="MenuSource" />
+            <MenuFlyoutItem x:Name="InspectorMenuItem" Text="Web Inspector" KeyboardAcceleratorTextOverride="F12" Click="MenuInspector" />
+          </MenuFlyoutSubItem>
+          <MenuFlyoutSeparator />
+          <MenuFlyoutItem Text="Extensions" Click="MenuExtensions" />
+          <MenuFlyoutItem Text="Password manager…" Click="MenuPasswordManager" />
+          <MenuFlyoutItem Text="Saved addresses and contacts…" Click="MenuSavedAddresses" />
+          <MenuFlyoutItem x:Name="SavedFormValuesMenuItem" Text="Saved form values…" Click="MenuSavedFormValues" IsEnabled="False" />
+          <MenuFlyoutItem x:Name="FillFormValueMenuItem" Text="Fill saved form value…" Click="MenuFillFormValue" IsEnabled="False" />
+          <MenuFlyoutItem Text="Import browser data…" Click="MenuImportBrowserData" />
+          <MenuFlyoutItem Text="Profiles…" Click="MenuProfiles" />
+          <MenuFlyoutItem Text="Set up browser…" Click="MenuFirstLaunchSetup" />
+          <MenuFlyoutItem Text="Settings" Click="MenuSettings" />
+          <MenuFlyoutItem x:Name="SakerUpdateMenuItem" Text="Update Saker…" Click="MenuAboutSaker" Visibility="Collapsed" />
+          <MenuFlyoutItem Text="About Saker" Click="MenuAboutSaker" />
+          <MenuFlyoutItem Text="Report a bug or suggest a feature…" Click="MenuSakerFeedback" />
+          <MenuFlyoutSubItem Text="Clear browsing data">
+            <MenuFlyoutItem Text="Browsing history" Click="MenuClearHistory" />
+            <MenuFlyoutItem Text="Cookies and website data" Click="MenuClearData" />
+          </MenuFlyoutSubItem>
+        </MenuFlyout></Button.Flyout>
+      </Button>
+    </Grid>
+    <InfoBar x:Name="ErrorBar" Grid.Row="2" Margin="12,0,12,8" Severity="Error" IsOpen="False" IsClosable="False" Title="Can't open this page"><InfoBar.Content><StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="RetryButton" Content="Retry" Click="RetryClicked" /><Button Content="Edit address" Click="EditAddressClicked" /></StackPanel></InfoBar.Content></InfoBar>
+    <Grid x:Name="FindPanel" Grid.Row="3" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8" Margin="16,0,16,8" Visibility="Collapsed">
+      <TextBox x:Name="FindBox" PlaceholderText="Find in page" AutomationProperties.Name="Find in page" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanging="FindTextChanging" KeyDown="FindKeyDown" MinHeight="36" />
+      <TextBlock x:Name="FindStatus" Grid.Column="1" Text="Enter text to find" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+      <Button x:Name="FindPreviousButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="2" Click="FindPreviousClicked" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)"><FontIcon Glyph="&#xE70E;" FontSize="14" /></Button>
+      <Button x:Name="FindNextButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="3" Click="FindNextClicked" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)"><FontIcon Glyph="&#xE70D;" FontSize="14" /></Button>
+      <Button x:Name="FindCloseButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="4" Click="FindCloseClicked" AutomationProperties.Name="Close Find" ToolTipService.ToolTip="Close Find (Esc)"><FontIcon Glyph="&#xE711;" FontSize="14" /></Button>
+    </Grid>
+    <ProgressBar x:Name="LoadingBar" Grid.Row="4" Minimum="0" Maximum="100" Visibility="Collapsed" />
+    <Grid x:Name="WebViewport" Grid.Row="5" Background="Transparent" Loaded="ViewportLoaded" SizeChanged="ViewportSizeChanged" />
+    <TextBlock x:Name="StatusText" Grid.Row="6" Margin="12,2,12,3" Text="Starting WebKit…" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+  </Grid>
+</Window>
