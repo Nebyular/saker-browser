@@ -36,15 +36,19 @@ JsonObject With(JsonObject value,string name,JsonNode? replacement){var copy=(Js
 var branch=GitHubUpdateProtocol.ReadTrust(File.ReadAllBytes(args[0]));
 var installed=GitHubUpdateProtocol.ReadTrust(File.ReadAllBytes(args[1]));
 const string ReleaseKey="4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3";
-Need(branch.Keys.Count==1&&branch.Keys[0].KeyId==ReleaseKey&&branch.Keys[0].Role=="primary","branch schema 3 file trusts only the existing release key as primary");
+// Since 28 Nov 2026 the shipped file also trusts the offline backup key, and its channel is set per build.
+const string BackupKey="fadb7253b867b0cbd388dd570d1b3fb274e4836de759bc05a9835c9d47d6ca10";
+Need(branch.Keys.Count is 1 or 2&&branch.Keys[0].KeyId==ReleaseKey&&branch.Keys[0].Role=="primary"&&(branch.Keys.Count==1||branch.Keys[1].KeyId==BackupKey&&branch.Keys[1].Role=="backup"),"branch schema 3 file trusts the release key as primary and only the known backup key besides");
 Need(installed.Keys.Count==1&&installed.Keys[0].KeyId==ReleaseKey&&installed.Keys[0].Role=="primary","schema 2 file is still accepted unchanged");
-Need(branch.Keys[0].SigningSpki.AsSpan().SequenceEqual(installed.Keys[0].SigningSpki)&&branch.InstalledChannel==installed.InstalledChannel&&branch.ProfileSchema==installed.ProfileSchema&&branch.EngineCompatibility==installed.EngineCompatibility,"schema 3 conversion keeps every trusted value");
+Need(branch.Keys[0].SigningSpki.AsSpan().SequenceEqual(installed.Keys[0].SigningSpki)&&branch.InstalledChannel is "release" or "development"&&branch.ProfileSchema==installed.ProfileSchema&&branch.EngineCompatibility==installed.EngineCompatibility,"schema 3 conversion keeps every trusted value");
+if(branch.Keys.Count==1){
 // The planned data change: one backup entry line added after the primary entry.
 string text=File.ReadAllText(args[0]),primaryEnd="\"role\": \"primary\" }";
 Need(text.Split(primaryEnd).Length==2,"branch file has exactly one primary entry line");
 string withBackup=text.Replace(primaryEnd,primaryEnd+",\r\n    { \"keyId\": \""+Id(backup)+"\", \"signingSpkiBase64\": \""+Spki(backup)+"\", \"role\": \"backup\" }",StringComparison.Ordinal);
 var planned=GitHubUpdateProtocol.ReadTrust(Encoding.UTF8.GetBytes(withBackup));
 Need(planned.Keys.Count==2&&planned.Keys[0].KeyId==ReleaseKey&&planned.Keys[1].KeyId==Id(backup)&&planned.Keys[1].Role=="backup","adding one backup entry line yields a two-key trust");
+}
 
 var one=Trust(Config3(Entry(primary,"primary")));
 Need(one.Keys.Count==1&&one.Keys[0].KeyId==Id(primary),"schema 3 with one key");

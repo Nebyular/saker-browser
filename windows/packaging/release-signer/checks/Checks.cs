@@ -33,7 +33,8 @@ string[] Release = ["release"], Development = ["development"], Both = ["release"
 
 // ---- Shipped trust and the real key identity.
 var shipped = ReleaseSigner.ShippedTrust();
-Need(shipped.Keys.Count == 1 && shipped.Keys[0].Role == "primary" && shipped.Keys[0].KeyId == "4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3" && shipped.ProfileSchema == 8 && shipped.EngineCompatibility == "webkit-325461-profile8-v1", "shipped trust is SakerUpdates.json");
+// Since 28 Nov 2026 the shipped trust also lists the offline backup key fadb7253.
+Need(shipped.Keys.Count is 1 or 2 && shipped.Keys[0].Role == "primary" && shipped.Keys[0].KeyId == "4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3" && (shipped.Keys.Count == 1 || shipped.Keys[1].Role == "backup" && shipped.Keys[1].KeyId == "fadb7253b867b0cbd388dd570d1b3fb274e4836de759bc05a9835c9d47d6ca10") && shipped.ProfileSchema == 8 && shipped.EngineCompatibility == "webkit-325461-profile8-v1", "shipped trust is SakerUpdates.json");
 
 // ---- Payload fields, tag formats and Verify acceptance.
 var one = ReleaseSigner.Sign(key, trust, new Version(0, 1, 2), Release, input, now).Single();

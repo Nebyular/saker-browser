@@ -39,7 +39,8 @@ internal static class LegacyBundle
         var root = manifest.RootElement;
         Need(root.GetProperty("Kind").GetString() == "compiled-firefox-extensions-developer" &&
             root.GetProperty("Architecture").GetString() == "x64" && root.GetProperty("Configuration").GetString() == "Release" &&
-            root.GetProperty("EntryPoint").GetString() == "FluentWebKit.exe" && !root.GetProperty("ProductionAdmissionCreated").GetBoolean() &&
+            // Current Saker stages use SakerBrowser.exe; FluentWebKit.exe is the pre-rename name of older stages.
+            root.GetProperty("EntryPoint").GetString() is "SakerBrowser.exe" or "FluentWebKit.exe" && !root.GetProperty("ProductionAdmissionCreated").GetBoolean() &&
             root.GetProperty("NativeExtensionCreationABI").GetInt32() == 2 && root.GetProperty("PackagingRecipeChange").ValueKind == JsonValueKind.Null,
             "Exact test-admitted x64 stage required.");
         foreach (var flag in new[] { "runtimeTested", "initialStaticPreparation", "nativeGenerationDispatch", "retirementBarrier" })
