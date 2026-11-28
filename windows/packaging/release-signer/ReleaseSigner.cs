@@ -19,7 +19,7 @@ internal static class ReleaseSigner
 {
     internal const string MsiAsset = "Saker-x64.msi";
     internal const string LegacyAsset = "Saker-legacy-x64.zip";
-    // The first public build is dev-v0.1.0 (Jack, 28 Nov 2026): an empty repository
+    // The first public build is dev-v0.1.0 (project decision, 28 Nov 2026): an empty repository
     // starts at 0.1.0; after that every version is strictly above the highest
     // authentic release, so a published version is never reused or gone below.
     internal static readonly Version ProtocolFloor = new(0, 1, 0);
