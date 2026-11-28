@@ -11,10 +11,10 @@
     <AssemblyTitle>Saker</AssemblyTitle>
     <Company>Saker</Company>
     <Description>WebKit browser for Windows</Description>
-    <Version>0.1.1</Version>
-    <AssemblyVersion>0.1.1.0</AssemblyVersion>
-    <FileVersion>0.1.1.0</FileVersion>
-    <InformationalVersion>0.1.1 Alpha</InformationalVersion>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0 Alpha</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Saker.ico</ApplicationIcon>
@@ -55,10 +55,11 @@
     <Exec Command="&quot;$(NativeBuildPowerShell)&quot; -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)\..\scripts\build-extension-adapter.ps1&quot;" />
   </Target>
   <!-- A schema 3 SakerUpdates.json needs a helper that reads schema 3. Allow-list of approved schema 3
-       capable helpers (lower-case SHA-256, ';'-separated): R9 f6fdbddc... Add a later helper here only
-       after it is reviewed. Older helpers (R7, R8) read only schema 2 and would break every update. -->
+       capable helpers (lower-case SHA-256, ';'-separated): R10 92ddc8ed... Add a later helper here only
+       after it is reviewed. Older helpers (R7, R8) read only schema 2 and would break every update; R9
+       has the 0.1.1 version floor and would refuse the 0.1.0 releases, so it is not listed. -->
   <PropertyGroup>
-    <SakerSchema3UpdateHelpers>f6fdbddc51f6aed8cebff522b91b9082d1ace0c90a5f5bb8285231acd1a231fb</SakerSchema3UpdateHelpers>
+    <SakerSchema3UpdateHelpers>92ddc8edd76f7c2a9033c204e0f7e6cb2393f54f46e9e8d799a7c75f983f1af5</SakerSchema3UpdateHelpers>
   </PropertyGroup>
   <Target Name="CheckUpdateHelperTrustSchema" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' And Exists('Assets\SakerUpdates.json')">
     <PropertyGroup>
@@ -71,6 +72,6 @@
     <PropertyGroup Condition="'$(SakerUpdateTrustSchema3)' == 'True'">
       <SakerUpdateHelperApproved>$([System.String]::Concat(';', '$(SakerSchema3UpdateHelpers)', ';').Contains($([System.String]::Concat(';', $(SakerUpdateHelperSha256.ToLowerInvariant()), ';'))))</SakerUpdateHelperApproved>
     </PropertyGroup>
-    <Error Condition="'$(SakerUpdateTrustSchema3)' == 'True' And '$(SakerUpdateHelperApproved)' != 'True'" Text="Assets\SakerUpdates.json is schema 3 but Assets\UpdateHelper\SakerUpdateHelper.exe ($(SakerUpdateHelperSha256)) is not an approved schema 3 capable helper (SakerSchema3UpdateHelpers). Bundle helper R9 or a later reviewed helper and list its SHA-256." />
+    <Error Condition="'$(SakerUpdateTrustSchema3)' == 'True' And '$(SakerUpdateHelperApproved)' != 'True'" Text="Assets\SakerUpdates.json is schema 3 but Assets\UpdateHelper\SakerUpdateHelper.exe ($(SakerUpdateHelperSha256)) is not an approved schema 3 capable helper (SakerSchema3UpdateHelpers). Bundle helper R10 or a later reviewed helper and list its SHA-256." />
   </Target>
 </Project>

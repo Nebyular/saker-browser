@@ -27,7 +27,7 @@ function Rows([string]$Sql,[int]$Width){
  $result.ToArray()
 }
 $propertyRows=@(Rows 'SELECT `Property`,`Value` FROM `Property`' 2);$properties=@{};foreach($row in $propertyRows){$properties[$row[0]]=$row[1]}
-if($facts.ProductVersion-cnotmatch'^0\.1\.[1-9][0-9]*$'-or$properties.ProductName-cne('Saker '+$facts.ProductVersion+' Alpha')-or$properties.ProductVersion-cne$facts.ProductVersion-or$properties.ALLUSERS-cne'1'-or$facts.TargetDirectory-cne'C:\Program Files\Saker'){throw 'MSI product identity differs'}
+if($facts.ProductVersion-cnotmatch'^0\.1\.(0|[1-9][0-9]*)$'-or$properties.ProductName-cne('Saker '+$facts.ProductVersion+' Alpha')-or$properties.ProductVersion-cne$facts.ProductVersion-or$properties.ALLUSERS-cne'1'-or$facts.TargetDirectory-cne'C:\Program Files\Saker'){throw 'MSI product identity differs'}
 $fileRows=@(Rows 'SELECT `File`,`Component_`,`FileName`,`FileSize`,`Sequence` FROM `File`' 5)
 $componentRows=@(Rows 'SELECT `Component`,`Directory_`,`Attributes`,`KeyPath` FROM `Component`' 4)
 $links=@(Rows 'SELECT `Feature_`,`Component_` FROM `FeatureComponents`' 2)

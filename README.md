@@ -3,7 +3,7 @@
 Saker is a lightweight browser built on WebKit.
 
 - **Windows** (`windows/`): a C# WinUI 3 shell with real WebKit, reached through its C API, in a child window, plus a native
-  extension adapter for Firefox-style extensions. Current release: **Saker 0.1.1 Alpha, Windows x64**.
+  extension adapter for Firefox-style extensions. Current release: **Saker 0.1.0 Alpha, Windows x64** (first public development release).
 - **macOS** (`macos/`, planned): a native macOS app on the system WebKit. It shares no code with the Windows app.
 
 Shared features and their status on each platform are tracked in [FEATURES.md](FEATURES.md).

@@ -8,7 +8,7 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ReviewedNativeToolSHA256,
  [Parameter(Mandatory)][string]$IconPath,
  [Parameter(Mandatory)][string]$OutputDirectory,
- [ValidatePattern('^0\.1\.[1-9][0-9]*$')][string]$ProductVersion='0.1.1'
+ [ValidatePattern('^0\.1\.(0|[1-9][0-9]*)$')][string]$ProductVersion='0.1.0'
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'MsiAuthor.psm1') -Force

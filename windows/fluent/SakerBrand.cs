@@ -11,8 +11,8 @@ namespace SakerBrowser;
 internal static class SakerBrand
 {
     internal const string Name="Saker";
-    internal const string Version="0.1.1";
-    internal const string DisplayVersion="0.1.1 Alpha";
+    internal const string Version="0.1.0";
+    internal const string DisplayVersion="0.1.0 Alpha";
     internal static string IconPath=>Path.Combine(AppContext.BaseDirectory,"Assets","Saker.ico");
     internal static string LogoPath=>Path.Combine(AppContext.BaseDirectory,"Assets","Saker.png");
     internal static string AboutLogoPath=>Path.Combine(AppContext.BaseDirectory,"Assets","SakerAbout.png");

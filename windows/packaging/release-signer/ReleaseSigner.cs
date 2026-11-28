@@ -19,10 +19,10 @@ internal static class ReleaseSigner
 {
     internal const string MsiAsset = "Saker-x64.msi";
     internal const string LegacyAsset = "Saker-legacy-x64.zip";
-    internal static readonly Version ProtocolFloor = new(0, 1, 1);
-    // Installed browsers are 0.1.1 and take only strictly newer versions, so an
-    // automatic version must be above it. An explicit 0.1.1 stays possible.
-    internal static readonly Version InstalledBaseline = new(0, 1, 1);
+    // The first public build is dev-v0.1.0 (Jack, 28 Nov 2026): an empty repository
+    // starts at 0.1.0; after that every version is strictly above the highest
+    // authentic release, so a published version is never reused or gone below.
+    internal static readonly Version ProtocolFloor = new(0, 1, 0);
     private static readonly Type[] Ignorable = [typeof(InvalidDataException), typeof(CryptographicException), typeof(JsonException), typeof(FormatException), typeof(InvalidOperationException), typeof(OverflowException), typeof(KeyNotFoundException), typeof(ArgumentException)];
 
     // The exact trust file shipped in the browser is compiled in.
@@ -118,13 +118,12 @@ internal static class ReleaseSigner
         if (asked != null)
         {
             version = asked;
-            GitHubUpdateProtocol.Need(version >= ProtocolFloor, "GitHub releases require version 0.1.1 or later.");
+            GitHubUpdateProtocol.Need(version >= ProtocolFloor, "GitHub releases require version 0.1.0 or later.");
             GitHubUpdateProtocol.Need(highest == null || version > highest, "Version " + requested + " is not strictly higher than the highest authentic release " + highest + ".");
         }
         else
         {
-            var floor = highest == null || highest < InstalledBaseline ? InstalledBaseline : highest;
-            version = new Version(floor.Major, floor.Minor, floor.Build + 1);
+            version = highest == null ? ProtocolFloor : new Version(highest.Major, highest.Minor, highest.Build + 1);
             // Skip versions whose tag is already taken by an unauthenticated release or bare tag.
             while (channels.Any(channel => existing.Contains(Tag(channel, version)))) version = new Version(version.Major, version.Minor, version.Build + 1);
             version = GitHubUpdateProtocol.Version3(version.ToString(3));

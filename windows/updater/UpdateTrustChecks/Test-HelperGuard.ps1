@@ -21,7 +21,7 @@ function Case($name, $schema, $helper, [bool]$expectError) {
   $script:passed++; "ok  $name"
 }
 $fake = Join-Path $Work 'not-approved.exe'; New-Item -ItemType Directory -Force $Work | Out-Null; [IO.File]::WriteAllBytes($fake, [byte[]](1..64))
-Case 'schema 3 with approved helper R9 builds (upper-case GetFileHash matched)' 3 $ApprovedHelper $false
+Case 'schema 3 with the approved helper builds (upper-case GetFileHash matched)' 3 $ApprovedHelper $false
 Case 'schema 3 with an unlisted helper (stands for R7, R8 or anything else) fails' 3 $fake $true
 Case 'schema 3 without a bundled helper fails' 3 $null $true
 Case 'schema 2 with any helper builds' 2 $fake $false

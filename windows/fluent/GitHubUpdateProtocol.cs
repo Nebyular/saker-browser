@@ -87,7 +87,10 @@ internal static class GitHubUpdateProtocol
         using var document=Document(payload,65536);var p=document.RootElement;
         Fields(p,"schemaVersion","product","repository","channel","tag","version","architecture","publishedUtc","expiresUtc","releaseNotes","profileSchema","engineCompatibility","msi","legacy");
         Need(p.GetProperty("schemaVersion").GetInt32()==2&&Text(p,"product",32)=="Saker"&&Text(p,"repository",80)==Repository&&Text(p,"channel",16)==expectedChannel&&Text(p,"architecture",16)=="x64","Update product, repository, channel or architecture differs.");
-        var version=Version3(Text(p,"version",32));Need(version>=new Version(0,1,1),"GitHub releases require the profile-guard baseline or later.");string tag=Text(p,"tag",64);
+        // The first public build is 0.1.0 (dev-v0.1.0). The floor used to be 0.1.1
+        // to keep out the old private 0.1.0 without the profile guard; that build
+        // was never published or signed on GitHub, and only new builds are signed.
+        var version=Version3(Text(p,"version",32));Need(version>=new Version(0,1,0),"GitHub releases require version 0.1.0 or later.");string tag=Text(p,"tag",64);
         Need(tag==(expectedChannel=="release"?"v":"dev-v")+version.ToString(3)&&(expectedTag==null||tag==expectedTag),"Signed release tag differs.");
         var published=DateTimeOffset.Parse(Text(p,"publishedUtc",40),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);var expires=DateTimeOffset.Parse(Text(p,"expiresUtc",40),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);var now=utcNow??DateTimeOffset.UtcNow;
         Need(published.Offset==TimeSpan.Zero&&expires.Offset==TimeSpan.Zero&&published<=now.AddMinutes(5)&&expires>now&&expires>published&&expires<=published.AddDays(120),"Update information expired or has invalid dates.");

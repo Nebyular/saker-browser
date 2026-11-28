@@ -116,10 +116,13 @@ ListedRelease Listed(string tag, string channel, Version version, RSA? signer = 
     return new ListedRelease(tag, manifest);
 }
 Version Next(IReadOnlyCollection<ListedRelease> list, string[] channels, string? requested = null, IEnumerable<string>? tags = null) => ReleaseSigner.Next(trust, list, tags ?? [], requested, channels).Version;
-Need(Next([], Release) == new Version(0, 1, 2) && Next([], Both) == new Version(0, 1, 2), "GS3: empty repository starts above the installed 0.1.1 baseline");
-Need(Next([], Release, tags: ["v0.1.2"]) == new Version(0, 1, 3), "GS3: automatic floor still skips taken tags");
+// Before the renumbering (28 Nov): an empty repository started above the installed 0.1.1 baseline, at 0.1.2.
+Need(Next([], Release) == new Version(0, 1, 0) && Next([], Development) == new Version(0, 1, 0) && Next([], Both) == new Version(0, 1, 0), "GS3: an empty repository starts at the first public version 0.1.0");
+Need(Next([], Release, tags: ["v0.1.0"]) == new Version(0, 1, 1) && Next([], Development, tags: ["dev-v0.1.0", "dev-v0.1.1"]) == new Version(0, 1, 2), "GS3: the first version still skips taken tags");
+Need(Next([Listed("dev-v0.1.0", "development", new(0, 1, 0))], Development) == new Version(0, 1, 1) && Next([Listed("dev-v0.1.0", "development", new(0, 1, 0))], Release) == new Version(0, 1, 1), "after dev-v0.1.0 the next version is 0.1.1 on either channel, never 0.1.0 again");
+Reject("an explicit 0.1.0 after dev-v0.1.0 is refused (never reused)", () => Next([Listed("dev-v0.1.0", "development", new(0, 1, 0))], Development, "0.1.0"), "not strictly higher");
 Need(Next([Listed("v0.1.1", "release", new(0, 1, 1))], Release) == new Version(0, 1, 2), "an authentic 0.1.1 baseline release gives 0.1.2");
-Need(Next([], Both, "0.1.5") == new Version(0, 1, 5) && Next([], Release, "0.1.1") == new Version(0, 1, 1), "explicit versions on an empty repository (0.1.1 only explicitly)");
+Need(Next([], Both, "0.1.5") == new Version(0, 1, 5) && Next([], Release, "0.1.0") == new Version(0, 1, 0), "explicit versions on an empty repository, from the 0.1.0 floor");
 var releaseOnly = new[] { Listed("v0.1.3", "release", new(0, 1, 3)), Listed("v0.1.2", "release", new(0, 1, 2)) };
 Need(Next(releaseOnly, Release) == new Version(0, 1, 4) && Next(releaseOnly, Development) == new Version(0, 1, 4), "release-only: next above highest for either channel");
 var devOnly = new[] { Listed("dev-v0.2.0", "development", new(0, 2, 0)) };
@@ -161,7 +164,7 @@ Reject("explicit version on the other channel's highest refused", () => Next(dev
 Reject("explicit existing release tag refused", () => Next(releaseOnly, Release, "0.1.9", ["v0.1.9"]), "already exists");
 Reject("explicit existing development tag refused for both", () => Next(releaseOnly, Both, "0.1.9", ["dev-v0.1.9"]), "already exists");
 Reject("explicit tag of an unauthenticated release refused", () => Next([.. releaseOnly, .. ignored], Release, "9.0.0"), "already exists");
-Reject("below the 0.1.1 floor refused", () => Next([], Release, "0.1.0"));
+Reject("below the 0.1.0 floor refused", () => Next([], Release, "0.0.9"));
 foreach (var text in new[] { "01.2.3", "1.2", "1.2.3.4", "256.0.0", "v1.2.3", "" }) Reject("non-MSI version " + text + " refused", () => Next([], Release, text));
 Reject("unknown channel refused", () => ReleaseSigner.Channels("stable"));
 // ---- GS9: a "both" run that stopped after dev-vX completes vX at the same version.

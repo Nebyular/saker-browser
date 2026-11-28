@@ -137,7 +137,10 @@ Reject("envelope extra field",()=>Verify(two,Bytes(With(JsonNode.Parse(Envelope(
 void Payloads(string name,string field,JsonNode? value)=>Reject("backup-signed "+name,()=>Verify(two,Envelope(With(Payload(),field,value),backup)));
 Payloads("development channel","channel","development");
 Payloads("foreign tag","tag","v0.2.1");
-Payloads("pre-baseline version","version","0.1.0");
+Payloads("pre-baseline version","version","0.0.9");
+// The 0.1.0 floor (first public build dev-v0.1.0): 0.1.0 accepted, 0.0.9 refused, also with a matching tag.
+Need(Verify(two,Envelope(Payload("0.1.0"),backup)).Version==new Version(0,1,0),"version 0.1.0 (tag v0.1.0) accepted at the floor");
+Reject("version 0.0.9 (tag v0.0.9) refused below the floor",()=>Verify(two,Envelope(Payload("0.0.9"),backup)));
 Payloads("non-canonical version","version","01.2.0");
 Payloads("expired metadata","expiresUtc",now.AddMinutes(-1).ToString("o"));
 Payloads("future publication","publishedUtc",now.AddMinutes(10).ToString("o"));
