@@ -1,0 +1,254 @@
+# Signs and publishes a Saker for Windows release.
+#
+# Prepare ONE draft release with exactly two assets, Saker-x64.msi and
+# Saker-legacy-x64.zip (built and checked locally), and the release notes as its
+# body. Then run this workflow by hand from main. Nothing else starts it: signing
+# always runs the signer and workflow from main, never from a tag or a branch.
+#
+# Job "inspect" has no signing key. It checks the MSI identity and the legacy
+# ZIP closure, chooses the version and writes every hash to the run summary.
+# Job "sign" runs in the protected environment "release-signing": it waits for
+# the maintainer's approval, who approves exactly the hashes shown by "inspect".
+#
+# Concurrency: one signing or re-signing run at a time (shared group, no
+# cancellation), so a version is never signed twice. GitHub keeps at most ONE
+# pending run per group: starting a third run cancels the one still waiting. A
+# run waiting for approval also holds the group. If a run disappears, check the
+# Actions page and start it again.
+#
+# Resumable: if "both" stopped after dev-vX was published, run it again with the
+# same draft. The signer sees that build already signed as dev-vX and completes
+# vX at the same version.
+
+name: Windows release signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Update channel: release, development or both (both = vX.Y.Z and dev-vX.Y.Z for one build)"
+        type: choice
+        options: [release, development, both]
+        default: release
+      version:
+        description: "Optional explicit version N.N.N (must be strictly higher than every signed release, or the version of a half-finished run of this build)"
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: saker-update-signing
+  cancel-in-progress: false
+
+env:
+  SIGNER_PROJECT: windows/packaging/release-signer/Saker.ReleaseSigner.csproj
+  CHECKS_PROJECT: windows/packaging/release-signer/checks/Saker.ReleaseSigner.Checks.csproj
+
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    # Draft releases and their assets are visible only to a token with push
+    # access; GitHub has no read-only scope for drafts. This job writes nothing,
+    # and the token is passed only to the one step that calls the GitHub API.
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.target.outputs.release_id }}
+      channel: ${{ steps.target.outputs.channel }}
+      version: ${{ steps.plan.outputs.version }}
+      tags: ${{ steps.plan.outputs.tags }}
+      msi_asset: ${{ steps.target.outputs.msi_asset }}
+      legacy_asset: ${{ steps.target.outputs.legacy_asset }}
+      msi_sha256: ${{ steps.inspect.outputs.msi_sha256 }}
+      legacy_sha256: ${{ steps.inspect.outputs.legacy_sha256 }}
+      tool_sha256: ${{ steps.inspect.outputs.tool_sha256 }}
+      stage_sha256: ${{ steps.inspect.outputs.stage_sha256 }}
+      notes_sha256: ${{ steps.target.outputs.notes_sha256 }}
+    steps:
+      - name: Refuse anything but main
+        shell: pwsh
+        env:
+          REF: ${{ github.ref }}
+        run: if ($env:REF -cne 'refs/heads/main') { throw "Signing runs only from main, not $env:REF." }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: windows/global.json
+      - name: Build and check the signer
+        shell: pwsh
+        run: |
+          dotnet publish $env:SIGNER_PROJECT -c Release -o "$env:RUNNER_TEMP/signer" --nologo
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet run --project $env:CHECKS_PROJECT -c Release -- "$env:RUNNER_TEMP/checks-fixtures"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Find and download the draft
+        id: target
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $drafts = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.draft })
+          if ($drafts.Count -ne 1) { throw "Exactly one draft release must hold the build; found $($drafts.Count)." }
+          $release = $drafts[0]
+          $names = @($release.assets | ForEach-Object name | Sort-Object)
+          if (($names -join ',') -cne 'Saker-legacy-x64.zip,Saker-x64.msi') { throw "The draft must hold exactly Saker-x64.msi and Saker-legacy-x64.zip; found: $($names -join ', ')." }
+          $msi = $release.assets | Where-Object name -ceq 'Saker-x64.msi'; $zip = $release.assets | Where-Object name -ceq 'Saker-legacy-x64.zip'
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/in" | Out-Null
+          foreach ($asset in @($msi, $zip)) {
+            gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)" --output (Join-Path "$env:RUNNER_TEMP/in" $asset.name)
+            if ($LASTEXITCODE) { throw "Download of $($asset.name) failed." }
+          }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP/in/notes.txt", [string]$release.body, [Text.UTF8Encoding]::new($false))
+          $notesHash = (Get-FileHash "$env:RUNNER_TEMP/in/notes.txt" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "release_id=$($release.id)`nchannel=$env:INPUT_CHANNEL`nmsi_asset=$($msi.id)`nlegacy_asset=$($zip.id)`nnotes_sha256=$notesHash" >> $env:GITHUB_OUTPUT
+      - name: Inspect the build (no key)
+        id: inspect
+        shell: pwsh
+        run: |
+          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" inspect --msi "$env:RUNNER_TEMP/in/Saker-x64.msi" --legacy "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          $result = ($json -join "`n") | ConvertFrom-Json
+          $result | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/inspect.json" -Encoding utf8NoBOM
+          "msi_version=$($result.version)`nmsi_sha256=$($result.msiSha256)`nlegacy_sha256=$($result.legacySha256)`ntool_sha256=$($result.toolSha256)`nstage_sha256=$($result.stageManifestSha256)" >> $env:GITHUB_OUTPUT
+      - name: Choose the version and channels
+        id: plan
+        shell: pwsh
+        env:
+          CHANNEL: ${{ steps.target.outputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+          MSI_VERSION: ${{ steps.inspect.outputs.msi_version }}
+        run: |
+          $arguments = @('next-version', '--channel', $env:CHANNEL, '--msi', "$env:RUNNER_TEMP/in/Saker-x64.msi", '--legacy', "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip")
+          if ($env:INPUT_VERSION) { $arguments += @('--version', $env:INPUT_VERSION) }
+          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" @arguments
+          if ($LASTEXITCODE) { exit 1 }
+          $plan = ($json -join "`n") | ConvertFrom-Json
+          if ($plan.version -cne $env:MSI_VERSION) { throw "The next version is $($plan.version) but the MSI is $env:MSI_VERSION; rebuild the MSI or pass that version." }
+          $result = Get-Content "$env:RUNNER_TEMP/inspect.json" -Raw | ConvertFrom-Json
+          "version=$($plan.version)`ntags=$($plan.tags -join ' ')" >> $env:GITHUB_OUTPUT
+          @(
+            "## Saker $($plan.version): signs $($plan.tags -join ' and '). Approve only if these match your local build",
+            '', '| Item | SHA-256 | Bytes |', '| --- | --- | --- |',
+            "| Saker-x64.msi | ``$($result.msiSha256)`` | $($result.msiBytes) |",
+            "| Saker-legacy-x64.zip | ``$($result.legacySha256)`` | $($result.legacyBytes) |",
+            "| stage manifest | ``$($result.stageManifestSha256)`` | |",
+            "| tools/WebKitDevelopment.exe | ``$($result.toolSha256)`` | |",
+            '', 'MSI identity (UpgradeCode, Manufacturer, ProductName, ProductVersion) and the full legacy ZIP closure were verified.'
+          ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+  sign:
+    needs: inspect
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    environment: release-signing # required reviewer: the maintainer; deployment branch: main
+    permissions:
+      contents: write # upload the manifest, set the tag, publish
+    steps:
+      - name: Refuse anything but main
+        shell: pwsh
+        env:
+          REF: ${{ github.ref }}
+        run: if ($env:REF -cne 'refs/heads/main') { throw "Signing runs only from main, not $env:REF." }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: windows/global.json
+      - name: Build the signer
+        shell: pwsh
+        run: |
+          dotnet publish $env:SIGNER_PROJECT -c Release -o "$env:RUNNER_TEMP/signer" --nologo
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Download the approved build again
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
+          MSI_ASSET: ${{ needs.inspect.outputs.msi_asset }}
+          LEGACY_ASSET: ${{ needs.inspect.outputs.legacy_asset }}
+          NOTES_SHA256: ${{ needs.inspect.outputs.notes_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/in" | Out-Null
+          gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$env:MSI_ASSET" --output "$env:RUNNER_TEMP/in/Saker-x64.msi"
+          if ($LASTEXITCODE) { exit 1 }
+          gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$env:LEGACY_ASSET" --output "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID" | ConvertFrom-Json
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP/in/notes.txt", [string]$release.body, [Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash "$env:RUNNER_TEMP/in/notes.txt" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:NOTES_SHA256) { throw 'The release notes changed after inspection; run the workflow again.' }
+      - name: Sign and verify with the browser's protocol
+        # The only step with the secret, and it has no GitHub token.
+        shell: pwsh
+        env:
+          SAKER_UPDATE_SIGNING_KEY: ${{ secrets.SAKER_UPDATE_SIGNING_KEY }} # read and cleared by the signer; never printed
+          CHANNEL: ${{ needs.inspect.outputs.channel }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          TAGS: ${{ needs.inspect.outputs.tags }}
+          MSI_SHA256: ${{ needs.inspect.outputs.msi_sha256 }}
+          LEGACY_SHA256: ${{ needs.inspect.outputs.legacy_sha256 }}
+          TOOL_SHA256: ${{ needs.inspect.outputs.tool_sha256 }}
+          STAGE_SHA256: ${{ needs.inspect.outputs.stage_sha256 }}
+        run: |
+          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" sign --channel $env:CHANNEL --version $env:VERSION `
+            --msi "$env:RUNNER_TEMP/in/Saker-x64.msi" --msi-sha256 $env:MSI_SHA256 `
+            --legacy "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip" --legacy-sha256 $env:LEGACY_SHA256 `
+            --tool-sha256 $env:TOOL_SHA256 --stage-manifest-sha256 $env:STAGE_SHA256 `
+            --notes-file "$env:RUNNER_TEMP/in/notes.txt" --expiry-days 120 --key env --output "$env:RUNNER_TEMP/out"
+          if ($LASTEXITCODE) { exit 1 }
+          $result = ($json -join "`n") | ConvertFrom-Json
+          # The approved plan, nothing else, is signed.
+          if (($result.tags -join ' ') -cne $env:TAGS) { throw "Signed $($result.tags -join ' ') but $env:TAGS was approved." }
+      - name: Upload the manifests, tag and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.inspect.outputs.release_id }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          TAGS: ${{ needs.inspect.outputs.tags }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY; $manifest = 'Saker-update-x64.json'
+          function Add-Asset($id, $path, $name, $type) {
+            gh api -X POST "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$name" -H "Content-Type: $type" --input $path | Out-Null
+            if ($LASTEXITCODE) { throw "Upload of $name failed." }
+          }
+          function Publish-Release($id, $tag) {
+            $development = $tag.StartsWith('dev-v')
+            $latest = if ($development) { 'false' } else { 'true' }; $pre = if ($development) { 'true' } else { 'false' }
+            $name = if ($development) { "Saker $env:VERSION (development)" } else { "Saker $env:VERSION" }
+            gh api -X PATCH "repos/$repo/releases/$id" -f tag_name=$tag -f name=$name -F draft=false -F prerelease=$pre -f make_latest=$latest | Out-Null
+            if ($LASTEXITCODE) { throw "Publishing $tag failed." }
+          }
+          $tags = @($env:TAGS -split ' ')
+          if ($tags.Count -eq 2) {
+            # Both channels: a copy of the draft (same MSI and ZIP bytes) becomes dev-vX first.
+            $draft = gh api "repos/$repo/releases/$env:RELEASE_ID" | ConvertFrom-Json
+            $devTag = $tags | Where-Object { $_.StartsWith('dev-v') }
+            @{ tag_name = $devTag; target_commitish = $draft.target_commitish; name = "Saker $env:VERSION (development)"; body = [string]$draft.body; draft = $true; prerelease = $true } |
+              ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/dev-release.json" -Encoding utf8NoBOM
+            $dev = gh api -X POST "repos/$repo/releases" --input "$env:RUNNER_TEMP/dev-release.json" | ConvertFrom-Json
+            if ($LASTEXITCODE) { throw "Creating $devTag failed." }
+            try {
+              Add-Asset $dev.id "$env:RUNNER_TEMP/in/Saker-x64.msi" 'Saker-x64.msi' 'application/x-msi'
+              Add-Asset $dev.id "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip" 'Saker-legacy-x64.zip' 'application/zip'
+              Add-Asset $dev.id "$env:RUNNER_TEMP/out/$devTag/$manifest" $manifest 'application/json'
+              Publish-Release $dev.id $devTag
+            } catch {
+              # Leave no second draft behind: a rerun must find exactly one draft and then resumes.
+              # Only a release that is still a draft is removed; a published one stays.
+              if ((gh api "repos/$repo/releases/$($dev.id)" | ConvertFrom-Json).draft) { gh api -X DELETE "repos/$repo/releases/$($dev.id)" | Out-Null }
+              throw
+            }
+            $tags = @($tags | Where-Object { $_ -cne $devTag })
+          }
+          # The draft itself becomes the remaining tag (vX, or the single requested channel).
+          Add-Asset $env:RELEASE_ID "$env:RUNNER_TEMP/out/$($tags[0])/$manifest" $manifest 'application/json'
+          Publish-Release $env:RELEASE_ID $tags[0]

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SakerUpdateHelper</AssemblyName>
+    <SakerBrowserSourceDirectory Condition="'$(SakerBrowserSourceDirectory)' == ''">$(MSBuildThisFileDirectory)..\..\fluent</SakerBrowserSourceDirectory>
+    <Version>0.1.1</Version>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="checks/**/*.cs" />
+    <Compile Include="$(SakerBrowserSourceDirectory)\SakerBrowserHostIdentity.cs" Link="SakerBrowserHostIdentity.cs" />
+    <Compile Include="$(SakerBrowserSourceDirectory)\GitHubUpdateProtocol.cs" Link="GitHubUpdateProtocol.cs" />
+    <Compile Include="$(SakerBrowserSourceDirectory)\GitHubProfileCompatibility.cs" Link="GitHubProfileCompatibility.cs" />
+  </ItemGroup>
+</Project>

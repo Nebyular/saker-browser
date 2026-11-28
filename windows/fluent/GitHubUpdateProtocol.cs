@@ -7,8 +7,9 @@ using System.Text.RegularExpressions;
 namespace SakerBrowser;
 
 internal sealed record SakerReleaseFile(string Path,string Sha256,long Bytes,string AssetName);
-internal sealed record SakerRelease(Version Version,string Notes,DateTimeOffset PublishedUtc,DateTimeOffset ExpiresUtc,SakerReleaseFile Msi,SakerReleaseFile Legacy,string StageManifestSha256,string ToolSha256,byte[] Envelope,string Channel,string Tag,int ProfileSchema,string EngineCompatibility);
-internal sealed record GitHubUpdateTrust(string KeyId,byte[] SigningSpki,string InstalledChannel,int ProfileSchema,string EngineCompatibility);
+internal sealed record SakerRelease(Version Version,string Notes,DateTimeOffset PublishedUtc,DateTimeOffset ExpiresUtc,SakerReleaseFile Msi,SakerReleaseFile Legacy,string StageManifestSha256,string ToolSha256,byte[] Envelope,string Channel,string Tag,int ProfileSchema,string EngineCompatibility,string KeyId);
+internal sealed record GitHubUpdateKey(string KeyId,byte[] SigningSpki,string Role);
+internal sealed record GitHubUpdateTrust(IReadOnlyList<GitHubUpdateKey> Keys,string InstalledChannel,int ProfileSchema,string EngineCompatibility);
 
 // Compiled into both the browser and its detached helper. GitHub is a locator,
 // never the authority for a version, channel, compatibility or artifact digest.
@@ -48,22 +49,41 @@ internal static class GitHubUpdateProtocol
     internal static string Compatibility(string text){Need(Regex.IsMatch(text,"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",RegexOptions.CultureInvariant),"Invalid engine compatibility identity.");return text;}
     internal static GitHubUpdateTrust ReadTrust(byte[] bytes)
     {
-        using var document=Document(bytes,16384);var value=document.RootElement;
-        Fields(value,"schemaVersion","repository","keyId","signingSpkiBase64","installedChannel","profileSchema","engineCompatibility");
-        Need(value.GetProperty("schemaVersion").GetInt32()==2&&Text(value,"repository",80)==Repository,"Update configuration identity differs.");
-        string keyId=Digest(Text(value,"keyId",64));byte[] spki=Convert.FromBase64String(Text(value,"signingSpkiBase64",4096));
-        Need(spki.Length is >=256 and <=2048&&Convert.ToHexStringLower(SHA256.HashData(spki))==keyId,"Update trust key differs.");
-        using(var rsa=RSA.Create()){rsa.ImportSubjectPublicKeyInfo(spki,out int used);Need(used==spki.Length&&rsa.KeySize>=3072,"Unsupported update key.");}
+        using var document=Document(bytes,16384);var value=document.RootElement;int version=value.GetProperty("schemaVersion").GetInt32();
+        // Schema 2 (one key) stays readable for existing installations. Schema 3
+        // trusts a primary and an optional offline backup key.
+        if(version==2)Fields(value,"schemaVersion","repository","keyId","signingSpkiBase64","installedChannel","profileSchema","engineCompatibility");
+        else{Need(version==3,"Update configuration identity differs.");Fields(value,"schemaVersion","repository","keys","installedChannel","profileSchema","engineCompatibility");}
+        Need(Text(value,"repository",80)==Repository,"Update configuration identity differs.");
+        static GitHubUpdateKey Key(JsonElement entry,string role){
+            string keyId=Digest(Text(entry,"keyId",64));byte[] spki=Convert.FromBase64String(Text(entry,"signingSpkiBase64",4096));
+            Need(spki.Length is >=256 and <=2048&&Convert.ToHexStringLower(SHA256.HashData(spki))==keyId,"Update trust key differs.");
+            // Canonical DER (as .NET exports it) and the fixed exponent make the keyId a function
+            // of the modulus alone, so distinct keyIds are distinct keys. e=65537 also refuses e=1
+            // (trivial forgery) and other weak exponents.
+            using(var rsa=RSA.Create()){rsa.ImportSubjectPublicKeyInfo(spki,out int used);Need(used==spki.Length&&rsa.KeySize>=3072&&rsa.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(spki)&&rsa.ExportParameters(false).Exponent.AsSpan().SequenceEqual(new byte[]{1,0,1}),"Unsupported update key.");}
+            return new(keyId,spki,role);
+        }
+        GitHubUpdateKey[] keys;
+        if(version==2)keys=[Key(value,"primary")];
+        else{
+            var list=value.GetProperty("keys");Need(list.ValueKind==JsonValueKind.Array&&list.GetArrayLength() is 1 or 2,"Update trust keys differ.");
+            keys=list.EnumerateArray().Select(entry=>{Fields(entry,"keyId","signingSpkiBase64","role");return Key(entry,Text(entry,"role",16));}).ToArray();
+            Need(keys.All(k=>k.Role is "primary" or "backup")&&keys.Count(k=>k.Role=="primary")==1&&keys.Select(k=>k.Role).Distinct().Count()==keys.Length&&keys.Select(k=>k.KeyId).Distinct().Count()==keys.Length,"Update trust keys differ.");
+        }
         int schema=value.GetProperty("profileSchema").GetInt32();Need(schema is >0 and <=10000,"Invalid installed profile schema.");
-        return new(keyId,spki,Channel(Text(value,"installedChannel",16)),schema,Compatibility(Text(value,"engineCompatibility",128)));
+        return new(keys,Channel(Text(value,"installedChannel",16)),schema,Compatibility(Text(value,"engineCompatibility",128)));
     }
     internal static SakerRelease Verify(GitHubUpdateTrust trust,byte[] bytes,string expectedChannel,string? expectedTag=null,DateTimeOffset? utcNow=null)
     {
         Channel(expectedChannel);using var envelope=Document(bytes,131072);var e=envelope.RootElement;
-        Fields(e,"schemaVersion","keyId","payload","signature");Need(e.GetProperty("schemaVersion").GetInt32()==1&&Text(e,"keyId",64)==trust.KeyId,"Update signature identity differs.");
+        Fields(e,"schemaVersion","keyId","payload","signature");string keyId=Text(e,"keyId",64);
+        // Any trusted key may sign; only that key's SPKI verifies this envelope.
+        var key=trust.Keys.SingleOrDefault(k=>k.KeyId==keyId)??throw new InvalidDataException("Update signature identity differs.");
+        Need(e.GetProperty("schemaVersion").GetInt32()==1,"Update signature identity differs.");
         byte[] payload=Convert.FromBase64String(Text(e,"payload",100000)),signature=Convert.FromBase64String(Text(e,"signature",2048));
         Need(payload.Length is >0 and <=65536&&signature.Length is >=256 and <=1024,"Update signature size differs.");
-        using(var rsa=RSA.Create()){rsa.ImportSubjectPublicKeyInfo(trust.SigningSpki,out _);Need(rsa.VerifyData(payload,signature,HashAlgorithmName.SHA256,RSASignaturePadding.Pss),"Update signature verification failed.");}
+        using(var rsa=RSA.Create()){rsa.ImportSubjectPublicKeyInfo(key.SigningSpki,out _);Need(rsa.VerifyData(payload,signature,HashAlgorithmName.SHA256,RSASignaturePadding.Pss),"Update signature verification failed.");}
         using var document=Document(payload,65536);var p=document.RootElement;
         Fields(p,"schemaVersion","product","repository","channel","tag","version","architecture","publishedUtc","expiresUtc","releaseNotes","profileSchema","engineCompatibility","msi","legacy");
         Need(p.GetProperty("schemaVersion").GetInt32()==2&&Text(p,"product",32)=="Saker"&&Text(p,"repository",80)==Repository&&Text(p,"channel",16)==expectedChannel&&Text(p,"architecture",16)=="x64","Update product, repository, channel or architecture differs.");
@@ -80,7 +100,7 @@ internal static class GitHubUpdateProtocol
             return new(path,sha,size,name);
         }
         var legacy=p.GetProperty("legacy");
-        return new(version,Text(p,"releaseNotes",8000),published,expires,Artifact(p.GetProperty("msi"),false),Artifact(legacy,true),Digest(Text(legacy,"stageManifestSha256",64)),Digest(Text(legacy,"toolSha256",64)),bytes,expectedChannel,tag,schema,Compatibility(Text(p,"engineCompatibility",128)));
+        return new(version,Text(p,"releaseNotes",8000),published,expires,Artifact(p.GetProperty("msi"),false),Artifact(legacy,true),Digest(Text(legacy,"stageManifestSha256",64)),Digest(Text(legacy,"toolSha256",64)),bytes,expectedChannel,tag,schema,Compatibility(Text(p,"engineCompatibility",128)),key.KeyId);
     }
     internal static bool IsExplicitRevert(GitHubUpdateTrust trust,SakerRelease target,Version current,bool requested)
     {

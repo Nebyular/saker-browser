@@ -1,0 +1,32 @@
+name: Features list
+
+on:
+  pull_request:
+    paths:
+      - features.yaml
+      - FEATURES.md
+      - tools/features/**
+      - .github/workflows/features.yml
+  push:
+    paths:
+      - features.yaml
+      - FEATURES.md
+      - tools/features/**
+      - .github/workflows/features.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check FEATURES.md is valid and current
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-virtualenv -r tools/features/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" tools/features/generate.py --check

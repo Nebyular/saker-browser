@@ -77,8 +77,9 @@ internal sealed class GitHubUpdateClient : IDisposable
                     // selected newest release. A conflict aborts discovery;
                     // never catch it as an ignorable malformed candidate. All
                     // decoded signed metadata must agree. Envelope bytes are
-                    // excluded because RSA-PSS signatures are randomized.
-                    if(authenticated.TryGetValue(candidate.Version,out var prior))GitHubUpdateProtocol.Need((prior with{Envelope=candidate.Envelope})==candidate,"Conflicting authenticated release metadata.");
+                    // excluded because RSA-PSS signatures are randomized; the
+                    // signing key is excluded so the rule holds across keys.
+                    if(authenticated.TryGetValue(candidate.Version,out var prior))GitHubUpdateProtocol.Need((prior with{Envelope=candidate.Envelope,KeyId=candidate.KeyId})==candidate,"Conflicting authenticated release metadata.");
                     else authenticated.Add(candidate.Version,candidate);
                     if(selected==null||candidate.Version>selected.Version)selected=candidate;
                 }

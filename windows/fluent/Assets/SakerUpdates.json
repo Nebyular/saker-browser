@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "repository": "Nebyular/saker-browser",
-  "keyId": "4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3",
-  "signingSpkiBase64": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA5WOiKCDdVaiuEjthY7L72G8QmDgnPHUSbyity2JwUgqjBMH6AwsDG30CHNF9Gq6nb8epRoiztWpRjFLRq/IXb/Oy0wgmCbxTQNbULXrFdC1qnwWIQVdKXLrXogsGjrlguzgEdmGDhfBSQZMMw43NFl1r9m8/pG9ZTTlWolKc5Dfhq0p0/I+vEa5k7rqkPGIrADj8tNCDKQtbdwZTIzaqyQZYmAuuLUV8GYPnOdHTV9QkP5cd9X+VSOdCDYB3QflMpjgaf2Xei0pFrCzVwY4ihHFaek9RnstvJeoOEHyesp/OTd07/e5iOPegfzFBQ8mcU/74LG+S0lwh6MC2f+9WpY2ncPlkSRBdw3lDZtiEdeaKCLOfW4+xxWTaJjLiwt2XM96Wttm7UKRzwJLtdWMZfHkp+ExL6pI1JWbiW7GxwJpdrAw3m24yhKhF0hH3DEOv9SNoh9cQMGN6+w+WE2ild3ATq9ez468oD5qlJKv2RwVuPoUXAjiJ8chURJqFc4EFAgMBAAE=",
+  "keys": [
+    { "keyId": "4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3", "signingSpkiBase64": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA5WOiKCDdVaiuEjthY7L72G8QmDgnPHUSbyity2JwUgqjBMH6AwsDG30CHNF9Gq6nb8epRoiztWpRjFLRq/IXb/Oy0wgmCbxTQNbULXrFdC1qnwWIQVdKXLrXogsGjrlguzgEdmGDhfBSQZMMw43NFl1r9m8/pG9ZTTlWolKc5Dfhq0p0/I+vEa5k7rqkPGIrADj8tNCDKQtbdwZTIzaqyQZYmAuuLUV8GYPnOdHTV9QkP5cd9X+VSOdCDYB3QflMpjgaf2Xei0pFrCzVwY4ihHFaek9RnstvJeoOEHyesp/OTd07/e5iOPegfzFBQ8mcU/74LG+S0lwh6MC2f+9WpY2ncPlkSRBdw3lDZtiEdeaKCLOfW4+xxWTaJjLiwt2XM96Wttm7UKRzwJLtdWMZfHkp+ExL6pI1JWbiW7GxwJpdrAw3m24yhKhF0hH3DEOv9SNoh9cQMGN6+w+WE2ild3ATq9ez468oD5qlJKv2RwVuPoUXAjiJ8chURJqFc4EFAgMBAAE=", "role": "primary" }
+  ],
   "installedChannel": "release",
   "profileSchema": 8,
   "engineCompatibility": "webkit-325461-profile8-v1"

@@ -28,11 +28,20 @@ Shared features and their status on each platform are tracked in [FEATURES.md](F
 ## Building (Windows)
 
 `windows/` holds the app (`fluent/`, solution `SakerBrowser.sln`, Release/x64 in Visual Studio), the native extension adapter
-(`native/`), the build, stage and launch scripts (`scripts/`) and MSI packaging (`packaging/msi/`).
+(`native/`), the build, stage and launch scripts (`scripts/`), MSI packaging (`packaging/msi/`), the release signer
+(`packaging/release-signer/`) and the update helper source (`updater/SakerUpdateHelper/`).
 
 Not included yet:
 - The WebKit engine build: Saker uses its own Windows build of WebKit with project changes. Building the app needs that engine.
-- `fluent/Assets/UpdateHelper/SakerUpdateHelper.exe`: the prebuilt update helper is not in the repository; supply it before building.
+- `fluent/Assets/UpdateHelper/SakerUpdateHelper.exe`: publish it from `updater/SakerUpdateHelper/` (self-contained win-x64 single
+  file) and place it there. The build only accepts approved helpers listed in `SakerBrowser.csproj` (`SakerSchema3UpdateHelpers`).
+
+## Releases (maintainers)
+
+Releases are signed by the **Windows release** workflow (`.github/workflows/windows-release.yml`), started by hand from `main`.
+Upload `Saker-x64.msi` and `Saker-legacy-x64.zip` to a draft release; the workflow picks the next version, checks the files, waits
+for approval in the `release-signing` environment, signs `Saker-update-x64.json`, verifies it and publishes. A weekly workflow
+re-signs a release before its signed manifest expires.
 
 ## Licence
 

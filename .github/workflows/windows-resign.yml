@@ -1,0 +1,188 @@
+# Keeps the newest Windows release on each channel from expiring.
+#
+# Signed manifests expire at most 120 days after signing, and browsers ignore an
+# expired one. Weekly, job "check" (no key, read-only) finds the newest authentic
+# release per channel and any half-finished swap. When a newest release expires
+# within 30 days, or a swap needs finishing, job "resign" (protected environment
+# "release-signing", needs the maintainer's approval) re-signs that release's own
+# manifest: same version, tag, MSI, ZIP, notes and compatibility, new dates only.
+#
+# Conflict rule: the client compares the authenticated manifests listed for one
+# channel and version in a single check, and counts a release only with exactly
+# one asset named Saker-update-x64.json. A version is one tag and one release,
+# so replacing the manifest inside that release never shows two.
+#
+# The swap (GitHub cannot replace an asset name atomically, and refuses a second
+# asset with the same name):
+#   1. upload the new manifest as Saker-update-x64.json.new;
+#   2. download it back and verify it (keyless): same release, later expiry;
+#   3. rename the old manifest to .old, then rename .new to the real name;
+#   4. delete .old.
+# The old manifest is never deleted before the new one is in place. Between the
+# two renames (one API call) the release has no manifest: clients skip it for
+# that moment, or a client that listed it just before gets one failed hourly
+# check. Every interrupted state is finished by the next run's recovery step,
+# before it chooses what to re-sign, so a rerun targets the same release.
+
+name: Windows release re-signing
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: saker-update-signing
+  cancel-in-progress: false
+
+env:
+  SIGNER_PROJECT: windows/packaging/release-signer/Saker.ReleaseSigner.csproj
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    outputs:
+      due: ${{ steps.status.outputs.due }}
+      recover: ${{ steps.status.outputs.recover }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: windows/global.json
+      - name: Find expiring releases and half-finished swaps
+        id: status
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dotnet publish $env:SIGNER_PROJECT -c Release -o "$env:RUNNER_TEMP/signer" --nologo
+          if ($LASTEXITCODE) { exit 1 }
+          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" status
+          if ($LASTEXITCODE) { exit 1 }
+          $status = ($json -join "`n") | ConvertFrom-Json
+          $due = @(foreach ($channel in 'release', 'development') { $newest = $status.$channel; if ($newest -and $newest.daysLeft -lt 30) { $newest.tag } })
+          $releases = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json | ForEach-Object { $_ }
+          $recover = @($releases | Where-Object { -not $_.draft -and ($_.assets.name -ccontains 'Saker-update-x64.json.new' -or $_.assets.name -ccontains 'Saker-update-x64.json.old') } | ForEach-Object tag_name)
+          "due=$($due -join ' ')`nrecover=$($recover -join ' ')" >> $env:GITHUB_OUTPUT
+          "Due for re-signing: $(if ($due) { $due -join ', ' } else { 'none' }). Half-finished swaps: $(if ($recover) { $recover -join ', ' } else { 'none' })." >> $env:GITHUB_STEP_SUMMARY
+
+  resign:
+    needs: check
+    if: github.ref == 'refs/heads/main' && (needs.check.outputs.due != '' || needs.check.outputs.recover != '')
+    runs-on: windows-2025
+    environment: release-signing # required reviewer: the maintainer; deployment branch: main
+    permissions:
+      contents: write # replace the manifest asset
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: windows/global.json
+      - name: Build the signer
+        shell: pwsh
+        run: |
+          dotnet publish $env:SIGNER_PROJECT -c Release -o "$env:RUNNER_TEMP/signer" --nologo
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Define the swap helpers
+        shell: pwsh
+        run: |
+          @'
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY; $manifest = 'Saker-update-x64.json'; $signer = "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe"
+          function Get-Release($tag) { gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json }
+          function Get-Asset($release, $name) { @($release.assets | Where-Object name -ceq $name) }
+          function Save-Asset($asset, $path) { gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($asset.id)" --output $path; if ($LASTEXITCODE) { throw "Download of $($asset.name) failed." } }
+          function Rename-Asset($asset, $name) { gh api -X PATCH "repos/$repo/releases/assets/$($asset.id)" -f name=$name | Out-Null; if ($LASTEXITCODE) { throw "Renaming $($asset.name) failed." } }
+          function Remove-Asset($asset) { gh api -X DELETE "repos/$repo/releases/assets/$($asset.id)" | Out-Null; if ($LASTEXITCODE) { throw "Deleting $($asset.name) failed." } }
+          # Resolves whatever an interrupted swap left (manifest, .old, .new in any mix). The
+          # keyless "choose" keeps the authentic copy with the latest expiry (all copies must be
+          # one release; a lone .new must be fresh), then the others are removed. The copy holding
+          # the real name is deleted only after the kept one took that name (a one-call gap).
+          function Complete-Swap($tag) {
+            $release = Get-Release $tag
+            $slots = @{ manifest = @(Get-Asset $release $manifest); old = @(Get-Asset $release "$manifest.old"); new = @(Get-Asset $release "$manifest.new") }
+            if ($slots.old.Count -eq 0 -and $slots.new.Count -eq 0) { return }
+            $work = "$env:RUNNER_TEMP/swap-$tag"; New-Item -ItemType Directory -Force $work | Out-Null
+            $arguments = @('choose', '--tag', $tag)
+            foreach ($slot in 'manifest', 'old', 'new') { if ($slots[$slot].Count -eq 1) { Save-Asset $slots[$slot][0] "$work/$slot.json"; $arguments += @("--$slot", "$work/$slot.json") } }
+            $json = & $signer @arguments
+            if ($LASTEXITCODE) { throw "No safe manifest could be chosen for $tag; nothing was changed. Check the release by hand." }
+            $keep = (($json -join "`n") | ConvertFrom-Json).keep
+            foreach ($slot in 'old', 'new') { if ($slot -ne $keep -and $slots[$slot].Count -eq 1) { Remove-Asset $slots[$slot][0] } }
+            if ($keep -eq 'manifest') { return }
+            $aside = if ($keep -eq 'old') { "$manifest.new" } else { "$manifest.old" } # a name freed above
+            if ($slots.manifest.Count -eq 1) { Rename-Asset $slots.manifest[0] $aside }
+            Rename-Asset $slots[$keep][0] $manifest
+            if ($slots.manifest.Count -eq 1) { Remove-Asset $slots.manifest[0] }
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP/swap.ps1" -Encoding utf8NoBOM
+      - name: Recover interrupted swaps
+        if: needs.check.outputs.recover != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVER: ${{ needs.check.outputs.recover }}
+        run: |
+          . "$env:RUNNER_TEMP/swap.ps1"
+          foreach ($tag in $env:RECOVER -split ' ') {
+            if ($tag -notmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$') { throw "Unexpected tag $tag." }
+            Complete-Swap $tag
+          }
+      - name: Choose and download the manifests to re-sign
+        id: targets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . "$env:RUNNER_TEMP/swap.ps1"
+          # Chosen again after recovery, so a rerun after a failed swap targets the same newest release.
+          $status = ((& $signer status) -join "`n") | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit 1 }
+          $due = @(foreach ($channel in 'release', 'development') { $newest = $status.$channel; if ($newest -and $newest.daysLeft -lt 30) { $newest.tag } })
+          foreach ($tag in $due) {
+            if ($tag -notmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$') { throw "Unexpected tag $tag." }
+            $current = @(Get-Asset (Get-Release $tag) $manifest)
+            if ($current.Count -ne 1) { throw "$tag must hold exactly one manifest." }
+            Save-Asset $current[0] "$env:RUNNER_TEMP/old-$tag.json"
+          }
+          "tags=$($due -join ' ')" >> $env:GITHUB_OUTPUT
+      - name: Re-sign and verify
+        # The only step with the secret, and it has no GitHub token.
+        if: steps.targets.outputs.tags != ''
+        shell: pwsh
+        env:
+          SAKER_UPDATE_SIGNING_KEY: ${{ secrets.SAKER_UPDATE_SIGNING_KEY }} # read and cleared by the signer; never printed
+          TAGS: ${{ steps.targets.outputs.tags }}
+        # The signer is the only process started here; it clears the key from its own copy
+        # of the environment. Nothing in this step reads or prints the key.
+        run: |
+          foreach ($tag in $env:TAGS -split ' ') {
+            if ($tag -notmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$') { throw "Unexpected tag $tag." }
+            & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" resign --tag $tag --manifest "$env:RUNNER_TEMP/old-$tag.json" --expiry-days 120 --key env --output "$env:RUNNER_TEMP/out-$tag"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Swap the manifests in place
+        if: steps.targets.outputs.tags != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ steps.targets.outputs.tags }}
+        run: |
+          . "$env:RUNNER_TEMP/swap.ps1"
+          foreach ($tag in $env:TAGS -split ' ') {
+            $release = Get-Release $tag
+            gh api -X POST "https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$manifest.new" -H 'Content-Type: application/json' --input "$env:RUNNER_TEMP/out-$tag/$tag/$manifest" | Out-Null
+            if ($LASTEXITCODE) { throw "Upload for $tag failed." }
+            Complete-Swap $tag # keeps the uploaded copy only if it is the same release with a later expiry
+            Save-Asset (@(Get-Asset (Get-Release $tag) $manifest))[0] "$env:RUNNER_TEMP/kept-$tag.json"
+            if ((Get-FileHash "$env:RUNNER_TEMP/kept-$tag.json").Hash -ne (Get-FileHash "$env:RUNNER_TEMP/out-$tag/$tag/$manifest").Hash) { throw "The re-signed manifest for $tag was not kept; the previous one stays." }
+          }

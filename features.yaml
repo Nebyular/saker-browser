@@ -1,0 +1,1557 @@
+# Saker feature list: one list for Windows and macOS, and the roadmap.
+# Edit this file, then run: uv run --with pyyaml python tools/features/generate.py
+# FEATURES.md is generated from it; do not edit FEATURES.md by hand.
+#
+# Status rules: a Windows feature is `done` or `partial` only with evidence, and its notes name the
+# evidence (a document in the project's private docs folder). `unknown` means nothing has been measured.
+# macOS is `planned` unless WebKit cannot do it (`n/a`).
+
+schema: 1
+
+statuses:
+  done: {marker: "✅", label: "Done", meaning: "Works in the current release, with evidence."}
+  partial: {marker: "🟡", label: "Partial", meaning: "Works with known gaps, or only some of it is built."}
+  planned: {marker: "🗓️", label: "Planned", meaning: "Not built yet; on the roadmap."}
+  n/a: {marker: "➖", label: "Not applicable", meaning: "The engine or platform cannot do it, or Saker deliberately leaves it out."}
+  unknown: {marker: "❔", label: "Unknown", meaning: "Not measured or tested yet."}
+
+areas:
+  - {id: browsing, title: "Browsing core", order: 1}
+  - {id: tabs, title: "Tabs", order: 2}
+  - {id: data, title: "Browsing data", order: 3}
+  - {id: import, title: "Import from other browsers", order: 4}
+  - {id: passwords, title: "Passwords and autofill", order: 5}
+  - {id: privacy, title: "Privacy", order: 6}
+  - {id: security, title: "Security", order: 7}
+  - {id: networking, title: "Networking", order: 8}
+  - {id: extensions, title: "Extensions", order: 9}
+  - {id: profiles, title: "Profiles", order: 10}
+  - {id: updates, title: "Updates", order: 11}
+  - {id: media, title: "Media", order: 12}
+  - {id: web, title: "Web platform", order: 13}
+  - {id: os, title: "Operating system integration", order: 14}
+  - {id: tools, title: "Built-in tools", order: 15}
+  - {id: sync, title: "Sync", order: 16}
+  - {id: languages, title: "Languages", order: 17}
+  - {id: accessibility, title: "Accessibility", order: 18}
+  - {id: reliability, title: "Reliability", order: 19}
+  - {id: management, title: "Management", order: 20}
+  - {id: distribution, title: "Distribution", order: 21}
+  - {id: quality, title: "Quality targets", order: 22}
+  - {id: developer, title: "Developer", order: 23}
+
+features:
+
+  # ---------------------------------------------------------------- Browsing core
+  - id: browsing.address-bar
+    area: browsing
+    title: Address bar and search
+    description: Type an address or a search; Saker tells them apart and sends searches to the chosen provider.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Address/search classification, provider settings, address drafts and error recovery (implemented-capabilities.md B02, B16)."}
+    macos: {status: planned}
+  - id: browsing.suggestions
+    area: browsing
+    title: Address suggestions
+    description: Suggestions from your history and bookmarks as you type.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Local history and bookmark suggestions (implemented-capabilities.md B17)."}
+    macos: {status: planned}
+    privacy: Local suggestions never leave the device.
+  - id: browsing.find
+    area: browsing
+    title: Find in page
+    description: Search the page, with next and previous results.
+    scope: shared
+    priority: must
+    windows: {status: done, engine: own-webkit, notes: "Engine Find with next/previous (implemented-capabilities.md B06)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: browsing.zoom
+    area: browsing
+    title: Page zoom
+    description: Zoom each tab in and out, and reset it.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Per-tab zoom and reset; zoom survives session restore (implemented-capabilities.md B07)."}
+    macos: {status: planned}
+  - id: browsing.print
+    area: browsing
+    title: Print and save as PDF
+    description: Print a page or save it as a PDF, with a print preview.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Native print preview and print-to-PDF through WebKit print layout; still in alpha validation (saker-feature-changelog.md, documents-and-printing.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: browsing.page-dialogs
+    area: browsing
+    title: Page dialogs
+    description: Website alert, confirm and prompt dialogs, and the warning before leaving a page with unsaved changes.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09)."}
+    macos: {status: planned}
+  - id: browsing.popups
+    area: browsing
+    title: Pop-ups and website-opened tabs
+    description: Websites can open related tabs; unwanted pop-ups are held back.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Website-created tabs and pop-up policy (implemented-capabilities.md B10)."}
+    macos: {status: planned}
+  - id: browsing.downloads
+    area: browsing
+    title: Downloads
+    description: A downloads panel with progress, retry, cancel, copy link and show in folder.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). The list covers the current session; imported download history is a separate archive."}
+    macos: {status: planned}
+  - id: browsing.uploads
+    area: browsing
+    title: File uploads
+    description: Choose files to upload with the system file picker.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Upload/file chooser (implemented-capabilities.md B12)."}
+    macos: {status: planned}
+  - id: browsing.http-auth
+    area: browsing
+    title: Website sign-in prompts
+    description: HTTP Basic and Digest sign-in prompts, with cancel.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Basic/Digest authentication handling (implemented-capabilities.md B14). Proxy authentication not covered."}
+    macos: {status: planned}
+  - id: browsing.context-menu
+    area: browsing
+    title: Page and link context menus
+    description: Right-click actions for pages, links and images.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Page/link context actions (implemented-capabilities.md B24)."}
+    macos: {status: planned}
+  - id: browsing.start-page
+    area: browsing
+    title: Start page with favourites
+    description: A start and home page that shows your favourites.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Favorites start/home page (implemented-capabilities.md B27)."}
+    macos: {status: planned}
+  - id: browsing.local-files
+    area: browsing
+    title: Open local files
+    description: Open HTML and other files from disk.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Local file opening (implemented-capabilities.md B28)."}
+    macos: {status: planned}
+  - id: browsing.form-controls
+    area: browsing
+    title: Native form controls
+    description: Website buttons, fields, menus and date and colour pickers look and behave like the system's own.
+    scope: shared
+    priority: should
+    windows: {status: done, engine: own-webkit, notes: "Windows 11 styled controls and native date/colour pickers, light and dark (website-controls.md, saker-feature-changelog.md)."}
+    macos: {status: planned, engine: system-webkit, notes: "The system WebKit draws native macOS controls."}
+
+  # ---------------------------------------------------------------- Tabs
+  - id: tabs.basic
+    area: tabs
+    title: Tabs and keyboard shortcuts
+    description: Independent tabs with the usual keyboard shortcuts.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Independent tabs and shortcuts (implemented-capabilities.md B03)."}
+    macos: {status: planned}
+  - id: tabs.manage
+    area: tabs
+    title: Reorder, duplicate, search and close tabs
+    description: Drag tabs to reorder, duplicate a tab, search open tabs and close several at once.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Tab reorder, duplicate, search and bulk close (implemented-capabilities.md B04)."}
+    macos: {status: planned}
+  - id: tabs.pin
+    area: tabs
+    title: Pinned tabs
+    description: Pin tabs so they stay at the start of the tab strip.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md)."}
+    macos: {status: planned}
+  - id: tabs.mute
+    area: tabs
+    title: Mute a tab
+    description: Silence a tab that plays sound.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Audio mute (implemented-capabilities.md B26)."}
+    macos: {status: planned}
+  - id: tabs.sleep
+    area: tabs
+    title: Sleeping tabs
+    description: Unused tabs are put to sleep to save memory and power, and wake when you return.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Manual discard/restore with activity guards only; automatic sleeping is not built (implemented-capabilities.md B29, resource-controls.md, performance-and-power.md)."}
+    macos: {status: planned}
+  - id: tabs.reopen
+    area: tabs
+    title: Reopen closed tabs
+    description: Bring back recently closed tabs with their back and forward history.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Works within the window; the list is memory-only and is lost on restart (implemented-capabilities.md B05)."}
+    macos: {status: planned}
+  - id: tabs.session-restore
+    area: tabs
+    title: Session restore
+    description: Tabs and windows come back when Saker starts; background tabs load only when selected.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Session metadata and startup restoration with deferred background tabs, tested with 500 tabs (implemented-capabilities.md B21, performance-and-power.md). Form contents are not restored."}
+    macos: {status: planned}
+  - id: tabs.groups
+    area: tabs
+    title: Tab groups
+    description: Group tabs under a name and colour, and collapse a group.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "No tab groups in the shell (gap-analysis.md)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Browsing data
+  - id: data.history
+    area: data
+    title: History
+    description: Search your browsing history and delete entries.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Persistent history with search and deletion (implemented-capabilities.md B19)."}
+    macos: {status: planned}
+  - id: data.bookmarks
+    area: data
+    title: Bookmarks and favourites
+    description: Bookmarks in folders, with search and a favourites start page.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Bookmarks, folders and search (implemented-capabilities.md B18)."}
+    macos: {status: planned}
+  - id: data.reading-list
+    area: data
+    title: Reading List
+    description: Save pages to read later, mark them read or unread, and search them.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Reading List with read/unread state, search, editing and import (implemented-capabilities.md B31, reading-list.md). No offline copies."}
+    macos: {status: planned}
+  - id: data.export
+    area: data
+    title: Export bookmarks and data
+    description: Export bookmarks, history and other data in standard formats for use in another browser.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Import exists; no export route is documented (browser-import.md)."}
+    macos: {status: planned}
+  - id: data.clear
+    area: data
+    title: Clear browsing data
+    description: Clear history, cookies, cache and other data by category and time range.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Category-based clearing; all-site and all-time support is narrower than other browsers (implemented-capabilities.md B23)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Import (browser x data type)
+  # Windows imports from Chrome and Edge profiles or their exports, and from Safari's export ZIP.
+  - {id: import.chrome.bookmarks, area: import, title: "Chrome: bookmarks", description: "Import bookmarks and folders from Chrome.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.history, area: import, title: "Chrome: history", description: "Import browsing history from Chrome.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.tabs, area: import, title: "Chrome: open tabs and sessions", description: "Import a saved Chrome session and open its tabs.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Explicitly selected cleartext session files only; encrypted sessions are refused (browser-import.md, session-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.autofill, area: import, title: "Chrome: addresses and form data", description: "Import saved addresses and form entries from Chrome.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Specific Web Data schema versions only (browser-import.md, address-import.md, chromium-form-history.md)."}, macos: {status: planned}}
+  - {id: import.chrome.settings, area: import, title: "Chrome: search engines and settings", description: "Import the search engine choice, custom search engines and download folder from Chrome.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Four built-in search providers, custom engines and download folder; other settings are not imported (search-provider-import.md, custom-search-engines.md)."}, macos: {status: planned}}
+  - {id: import.chrome.extensions, area: import, title: "Chrome: extension list", description: "See which extensions you used in Chrome, to find Saker equivalents.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Inventory only; no package conversion or extension data (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.reading-list, area: import, title: "Chrome: Reading List", description: "Import Chrome's Reading List.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Through a companion export; no direct profile adapter (reading-list.md, browser-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.downloads, area: import, title: "Chrome: download history", description: "Import the list of past downloads from Chrome.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Opt-in, into a separate searchable archive; files are not copied (download-history-import.md)."}, macos: {status: planned}}
+  - {id: import.chrome.cookies, area: import, title: "Chrome: cookies and sign-ins", description: "Stay signed in to websites after switching from Chrome.", scope: shared, priority: later,
+     windows: {status: planned, notes: "No adapter; Chrome encrypts cookies and device-bound sessions need fresh sign-in (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.bookmarks, area: import, title: "Edge: bookmarks", description: "Import favourites and folders from Edge.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.history, area: import, title: "Edge: history", description: "Import browsing history from Edge.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.tabs, area: import, title: "Edge: open tabs and sessions", description: "Import a saved Edge session and open its tabs.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Cleartext session files only (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.autofill, area: import, title: "Edge: addresses and form data", description: "Import saved addresses and form entries from Edge.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Specific Web Data schema versions only (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.settings, area: import, title: "Edge: search engines and settings", description: "Import the search engine choice, custom search engines and download folder from Edge.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Same subset as Chrome (search-provider-import.md, custom-search-engines.md)."}, macos: {status: planned}}
+  - {id: import.edge.extensions, area: import, title: "Edge: extension list", description: "See which extensions you used in Edge.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Inventory only (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.reading-list, area: import, title: "Edge: Reading List", description: "Import Edge's reading list.", scope: shared, priority: later,
+     windows: {status: unknown, notes: "The companion route was tested with Chrome only (reading-list.md)."}, macos: {status: planned}}
+  - {id: import.edge.downloads, area: import, title: "Edge: download history", description: "Import the list of past downloads from Edge.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Opt-in separate archive (download-history-import.md)."}, macos: {status: planned}}
+  - {id: import.edge.cookies, area: import, title: "Edge: cookies and sign-ins", description: "Stay signed in to websites after switching from Edge.", scope: shared, priority: later,
+     windows: {status: planned, notes: "No adapter (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.firefox.bookmarks, area: import, title: "Firefox: bookmarks", description: "Import bookmarks and folders from Firefox.", scope: shared, priority: must,
+     windows: {status: planned, notes: "No Firefox data importer yet (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.firefox.history, area: import, title: "Firefox: history", description: "Import browsing history from Firefox.", scope: shared, priority: must,
+     windows: {status: planned}, macos: {status: planned}}
+  - {id: import.firefox.tabs, area: import, title: "Firefox: open tabs and sessions", description: "Import Firefox's saved session.", scope: shared, priority: should,
+     windows: {status: planned}, macos: {status: planned}}
+  - {id: import.firefox.autofill, area: import, title: "Firefox: addresses and form data", description: "Import saved addresses and form entries from Firefox.", scope: shared, priority: should,
+     windows: {status: planned}, macos: {status: planned}}
+  - {id: import.firefox.settings, area: import, title: "Firefox: search engines and settings", description: "Import search engines and basic settings from Firefox.", scope: shared, priority: should,
+     windows: {status: planned}, macos: {status: planned}}
+  - {id: import.firefox.extensions, area: import, title: "Firefox: extensions", description: "Bring over Firefox extensions that Saker can run.", scope: windows, counterpart: import.safari-mac.extensions, priority: later,
+     windows: {status: planned, notes: "Saker can install Firefox packages from AMO; no migration from a Firefox profile yet (browser-import.md)."}, macos: {status: n/a}}
+  - {id: import.firefox.cookies, area: import, title: "Firefox: cookies and sign-ins", description: "Stay signed in to websites after switching from Firefox.", scope: shared, priority: later,
+     windows: {status: planned}, macos: {status: planned}}
+  - {id: import.safari.bookmarks, area: import, title: "Safari: bookmarks", description: "Import bookmarks from Safari.", scope: shared, priority: must,
+     windows: {status: partial, notes: "From Safari's export ZIP (browser-import.md)."}, macos: {status: planned, notes: "Read Safari's data directly, with the user's permission."}}
+  - {id: import.safari.history, area: import, title: "Safari: history", description: "Import browsing history from Safari.", scope: shared, priority: must,
+     windows: {status: partial, notes: "From Safari's export ZIP; Safari exports only the latest visit per page (browser-import.md)."}, macos: {status: planned}}
+  - {id: import.safari.reading-list, area: import, title: "Safari: Reading List", description: "Import Safari's Reading List.", scope: shared, priority: should,
+     windows: {status: partial, notes: "From Safari's export (browser-import.md, reading-list.md)."}, macos: {status: planned}}
+  - {id: import.safari.autofill, area: import, title: "Safari: addresses", description: "Import addresses from Safari and Contacts.", scope: shared, priority: should,
+     windows: {status: partial, notes: "From a Contacts vCard 3 export (browser-import.md, address-import.md)."}, macos: {status: planned}}
+  - {id: import.safari.extensions, area: import, title: "Safari: extension list", description: "See which extensions you used in Safari.", scope: windows, counterpart: import.safari-mac.extensions, priority: later,
+     windows: {status: partial, notes: "Inventory from the export ZIP (browser-import.md)."}, macos: {status: n/a}}
+  - {id: import.safari-mac.extensions, area: import, title: "Safari: web extensions", description: "Use the Safari web extensions you already have installed.", scope: macos, counterpart: import.safari.extensions, priority: should,
+     windows: {status: n/a}, macos: {status: planned, notes: "Through the system's web extension support."}, depends_on: [extensions.safari]}
+  - {id: import.safari.tabs, area: import, title: "Safari: open tabs", description: "Import Safari's open tabs.", scope: shared, priority: later,
+     windows: {status: n/a, notes: "Safari's export ZIP has no tabs (browser-import.md)."}, macos: {status: planned}}
+  - id: import.passwords
+    area: import
+    title: Passwords from other browsers
+    description: Move saved passwords into your password manager.
+    scope: shared
+    priority: must
+    windows: {status: n/a, notes: "By design Saker keeps no passwords; import them into your password manager (browser-import.md, implemented-capabilities.md)."}
+    macos: {status: n/a, notes: "Same design: passwords live in the password manager."}
+    depends_on: [passwords.extension-managers]
+
+  # ---------------------------------------------------------------- Passwords and autofill
+  - id: passwords.extension-managers
+    area: passwords
+    title: Password manager extensions
+    description: Save and fill passwords with an established password manager such as 1Password or Bitwarden.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "1Password save and basic autofill confirmed in focused use; Bitwarden stays disabled until missing APIs exist (1password-integration.md, gap-analysis.md)."}
+    macos: {status: planned, notes: "Through Safari web extensions or the system's password AutoFill."}
+  - id: passwords.desktop-connection
+    area: passwords
+    title: Password manager desktop app connection
+    description: Unlock the browser extension with the password manager's desktop app.
+    scope: shared
+    priority: should
+    windows: {status: partial, notes: "1Password desktop connection through native messaging; pairing is still being validated (1password-integration.md, saker-feature-changelog.md)."}
+    macos: {status: planned}
+  - id: passwords.builtin
+    area: passwords
+    title: Built-in password manager
+    description: A password store inside the browser.
+    scope: shared
+    priority: later
+    windows: {status: n/a, notes: "Retired by design; Saker relies on external password managers (implemented-capabilities.md, browser-import.md)."}
+    macos: {status: n/a, notes: "Same design."}
+  - id: passwords.passkeys
+    area: passwords
+    title: Passkeys through a password manager
+    description: Sign in with passkeys stored in your password manager.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Not accepted for 1Password; needs WebAuthn bridging (gap-analysis.md)."}
+    macos: {status: planned}
+    depends_on: [web.webauthn]
+  - id: passwords.addresses
+    area: passwords
+    title: Address and form autofill
+    description: Fill saved addresses and form values.
+    scope: shared
+    priority: should
+    windows: {status: partial, notes: "Encrypted contact and form-value storage with explicit fill; automatic address autofill is not built (implemented-capabilities.md B30, saved-form-values.md)."}
+    macos: {status: planned}
+  - id: passwords.payment
+    area: passwords
+    title: Payment card autofill
+    description: Fill payment cards from your password manager or wallet.
+    scope: shared
+    priority: later
+    windows: {status: n/a, notes: "Built-in card storage retired; cards come from the password manager (implemented-capabilities.md)."}
+    macos: {status: planned, notes: "Apple Pay on the web is a separate option on the system WebKit."}
+
+  # ---------------------------------------------------------------- Privacy
+  - id: privacy.telemetry
+    area: privacy
+    title: No telemetry
+    description: Saker sends no usage data; reports are sent only when you choose to.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "No automatic telemetry, upload or log attachment (saker-feedback.md)."}
+    macos: {status: planned}
+    privacy: No analytics or usage pings.
+  - id: privacy.crash-reports
+    area: privacy
+    title: Crash reports you choose to send
+    description: After a crash, you can choose to send a report; nothing is sent automatically.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "No crash reporter; renderer crashes recover locally (implemented-capabilities.md B11)."}
+    macos: {status: planned}
+    privacy: Opt-in per report; reports must not contain page contents or addresses unless shown to the user.
+  - id: privacy.third-party-cookies
+    area: privacy
+    title: Third-party cookie blocking
+    description: Block cookies from sites other than the one you are visiting.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit, notes: "The system WebKit blocks third-party cookies by default."}
+  - id: privacy.partitioning
+    area: privacy
+    title: Storage partitioning
+    description: Embedded sites get separate storage on each site, so they cannot track you across sites.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: privacy.tracking-protection
+    area: privacy
+    title: Tracker and ad blocking
+    description: Block trackers and ads, with an established content blocker.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "uBlock Origin installs, blocks and shows its popup; requests from workers, WebSockets and beacons are not filtered (gap-analysis.md, published-ublock-origin-runtime.md)."}
+    macos: {status: planned, notes: "Safari content blockers and web extensions."}
+  - id: privacy.fingerprinting
+    area: privacy
+    title: Fingerprinting protection
+    description: Reduce the details websites can use to recognise your device.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: privacy.gpc
+    area: privacy
+    title: Global Privacy Control
+    description: Tell websites not to sell or share your data.
+    scope: shared
+    priority: should
+    spec: https://privacycg.github.io/gpc-spec/
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: privacy.referrer
+    area: privacy
+    title: Referrer trimming
+    description: Send only the site, not the full address, when you follow a link to another site.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: privacy.private-windows
+    area: privacy
+    title: Private windows
+    description: Browse without saving history, cookies or site data after the window closes.
+    scope: shared
+    priority: must
+    windows: {status: planned, notes: "Needs non-persistent data stores per private window and a private-window mode (gap-analysis.md)."}
+    macos: {status: planned}
+  - id: privacy.site-data
+    area: privacy
+    title: Per-site permissions and data
+    description: See and change each site's permissions, and reset them.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Site information and remembered per-site permissions with reset; in alpha validation (site-information-permissions.md, saker-feature-changelog.md). Per-site data removal is not separate yet."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Security
+  - id: security.engine-updates
+    area: security
+    title: Engine security updates
+    description: WebKit security fixes reach Saker users quickly and on a regular schedule.
+    scope: shared
+    priority: must
+    windows: {status: planned, engine: own-webkit, notes: "Saker ships its own pinned WebKit build; no regular cadence for merging upstream security fixes is set yet (project-status.md). Planned: merge and release upstream security fixes on a fixed schedule, with out-of-band releases for exploited bugs."}
+    macos: {status: planned, engine: system-webkit, notes: "Apple patches the system WebKit through macOS and Safari updates; Saker inherits them."}
+    differences: Windows carries the whole engine-update burden; macOS gets it from the OS.
+  - id: security.sandbox
+    area: security
+    title: Renderer sandbox
+    description: Web content runs in a locked-down process that cannot read your files or start programs.
+    scope: shared
+    priority: must
+    windows: {status: done, engine: own-webkit, notes: "Renderers run in an AppContainer with zero capabilities and low integrity, with launch hardening (windows-renderer-sandbox.md). Full site isolation is not established."}
+    macos: {status: planned, engine: system-webkit, notes: "The system WebKit sandboxes its processes."}
+  - id: security.site-isolation
+    area: security
+    title: Site isolation
+    description: Each site runs in its own process.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Cross-process frames exist; full site isolation not established (windows-renderer-sandbox.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: security.verified-extensions
+    area: security
+    title: Verified extension reads
+    description: Extension files are checked for tampering each time they are read.
+    scope: windows
+    priority: must
+    windows: {status: done, notes: "Package hashing and identity checks at use (saker-feature-changelog.md, extension-verified-reads-design.md). Further fixes are adopted in source and not yet released (project-status.md)."}
+    macos: {status: n/a, notes: "The system manages Safari web extension signing."}
+  - id: security.https-only
+    area: security
+    title: HTTPS-only mode
+    description: Upgrade every connection to HTTPS, and warn before loading an insecure page.
+    scope: shared
+    priority: must
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: security.certificates
+    area: security
+    title: Connection and certificate details
+    description: See a site's connection security and certificate chain.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Site information shows transport, mixed-content and legacy-TLS state and the real certificate chain; in alpha validation (site-information-permissions.md, saker-feature-changelog.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: security.cert-errors
+    area: security
+    title: Certificate error pages
+    description: A clear warning page when a site's certificate is invalid.
+    scope: shared
+    priority: must
+    windows: {status: unknown, notes: "Not measured."}
+    macos: {status: planned}
+  - id: security.client-certs
+    area: security
+    title: Client certificates
+    description: Sign in to sites that ask for a certificate from your system store or smart card.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "A separate capability check in the backlog (functionality-backlog.md F09, F35)."}
+    macos: {status: planned}
+  - id: security.hsts
+    area: security
+    title: HSTS
+    description: Sites that require HTTPS are always loaded over HTTPS.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: security.mixed-content
+    area: security
+    title: Mixed-content blocking
+    description: Block insecure scripts and frames on secure pages, and upgrade insecure images.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Site information reports mixed content (site-information-permissions.md); blocking behaviour not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: security.safe-browsing
+    area: security
+    title: Dangerous site warnings
+    description: Warn before opening known phishing and malware sites.
+    scope: shared
+    priority: should
+    windows: {status: planned}
+    macos: {status: planned, notes: "The system WebKit can use Safe Browsing through Apple's service."}
+    privacy: Must use a privacy-preserving lookup (hashed prefixes), not full addresses.
+    licensing: Any blocklist service must allow use in a third-party browser.
+  - id: security.download-reputation
+    area: security
+    title: Download safety
+    description: Mark downloads as coming from the internet, and warn about dangerous files.
+    scope: shared
+    priority: should
+    windows: {status: partial, notes: "Completed files get Internet-zone Mark of the Web metadata and Windows association checks; no reputation service (file-exchange.md, downloads-toolbar.md)."}
+    macos: {status: planned, notes: "Quarantine attribute and Gatekeeper."}
+
+  # ---------------------------------------------------------------- Networking
+  - id: networking.http2
+    area: networking
+    title: HTTP/2
+    description: Faster page loads over HTTP/2.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "curl network backend; not measured (gpl-publication-plan.md lists it for acceptance)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: networking.http3
+    area: networking
+    title: HTTP/3 (QUIC)
+    description: HTTP/3 where sites offer it.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Needs a curl/ngtcp2 rebuild; not measured (gpl-publication-plan.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: networking.ipv6
+    area: networking
+    title: IPv6
+    description: Connect over IPv6 networks.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: networking.doh
+    area: networking
+    title: Encrypted DNS (DNS over HTTPS)
+    description: Look up sites over encrypted DNS, using the system setting or a chosen provider.
+    scope: shared
+    priority: should
+    windows: {status: planned}
+    macos: {status: planned, notes: "The system's encrypted DNS settings apply."}
+  - id: networking.proxy
+    area: networking
+    title: Proxy support
+    description: Use the system proxy, PAC scripts and authenticated proxies.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "System proxy/PAC and authenticated proxy in the backlog (functionality-backlog.md F35)."}
+    macos: {status: planned}
+  - id: networking.resilience
+    area: networking
+    title: Network changes and offline
+    description: Recover cleanly from VPN changes, going offline and DNS failures.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Backlog item (functionality-backlog.md F35)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Extensions
+  - id: extensions.firefox
+    area: extensions
+    title: Firefox extensions (WebExtensions)
+    description: Install Firefox-style extensions from addons.mozilla.org or a file.
+    scope: windows
+    counterpart: extensions.safari
+    priority: must
+    windows: {status: partial, notes: "About 11 of 51 API namespaces supported and 19 partial; MV2 pages work, MV3 pages embedded in websites do not (gap-analysis.md)."}
+    macos: {status: n/a, notes: "macOS uses Safari web extensions."}
+  - id: extensions.safari
+    area: extensions
+    title: Safari web extensions
+    description: Install Safari web extensions from the App Store.
+    scope: macos
+    counterpart: extensions.firefox
+    priority: must
+    windows: {status: n/a, notes: "Windows uses Firefox extensions."}
+    macos: {status: planned, engine: system-webkit, notes: "Through the system WebKit's web extension support (WKWebExtension)."}
+  - id: extensions.store
+    area: extensions
+    title: Extension store and review
+    description: Find, review permissions for and install extensions, with a first-launch catalogue.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Local and official AMO registry, capability review and provider choice (implemented-capabilities.md E01, first-launch-extension-catalog.md)."}
+    macos: {status: planned}
+  - id: extensions.toolbar
+    area: extensions
+    title: Toolbar buttons and popups
+    description: Pin extension buttons to the toolbar and open their popups and options.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "action/browserAction with popups, badges and pinning; enable/disable missing (gap-analysis.md, implemented-capabilities.md E07)."}
+    macos: {status: planned}
+  - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Persistent and event pages; MV3 add-ons that also declare service_worker are wrongly disabled; module backgrounds unverified (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.tabs, area: extensions, title: "API: tabs and windows", description: "Extensions can list, open, move and watch tabs and windows.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Core operations and events; missing captureVisibleTab, discard, zoom, goBack/goForward and windows.remove (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.storage, area: extensions, title: "API: storage", description: "Extension local, sync, session and managed storage.", scope: windows, priority: must,
+     windows: {status: partial, notes: "local and session supported; sync is a local replica only; managed is always empty (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.content-scripts, area: extensions, title: "API: content scripts and scripting", description: "Extensions can run scripts and styles in pages.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Static ISOLATED and MAIN worlds; programmatic and registered scripts are ISOLATED only; Xray helpers missing (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.user-scripts, area: extensions, title: "API: userScripts", description: "User script managers such as Tampermonkey and Violentmonkey.", scope: windows, priority: should,
+     windows: {status: planned, notes: "No namespace (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.web-request, area: extensions, title: "API: webRequest", description: "Extensions can inspect, block and change network requests.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Blocking, redirects, headers and filterResponseData for frame requests; workers, WebSockets, beacons and sync XHR not covered (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.dnr, area: extensions, title: "API: declarativeNetRequest", description: "Rule-based request blocking for MV3 extensions.", scope: windows, priority: must,
+     windows: {status: partial, notes: "modifyHeaders on session rules only; block/redirect/upgrade need content extensions in the engine (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.ui, area: extensions, title: "API: menus, commands, notifications", description: "Extension context menus, keyboard shortcuts and notifications.", scope: windows, priority: must,
+     windows: {status: partial, notes: "commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.sidebar, area: extensions, title: "API: sidebarAction and pageAction", description: "Extension sidebars and address-bar buttons.", scope: windows, priority: should,
+     windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: n/a}, depends_on: [tools.sidebar]}
+  - {id: extensions.api.alarms-idle, area: extensions, title: "API: alarms, idle, dns, publicSuffix", description: "Timers, idle state and network helpers for extensions.", scope: windows, priority: should,
+     windows: {status: done, notes: "Supported, with idle wake (gap-analysis.md, extension-alarms.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.web-navigation, area: extensions, title: "API: webNavigation", description: "Extensions can follow page and frame navigation.", scope: windows, priority: should,
+     windows: {status: done, notes: "Eight events plus getFrame/getAllFrames; onTabReplaced missing (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.cookies, area: extensions, title: "API: cookies and containers", description: "Extensions can read cookies, and containers keep sites apart.", scope: windows, priority: should,
+     windows: {status: planned, notes: "Needs new engine cookie exports and per-container data stores (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.browser-data, area: extensions, title: "API: history, bookmarks, sessions, topSites", description: "Extensions can use the browser's own data.", scope: windows, priority: should,
+     windows: {status: planned, notes: "Shell-only work over existing features (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.downloads, area: extensions, title: "API: downloads", description: "Extensions can start and manage downloads.", scope: windows, priority: should,
+     windows: {status: partial, notes: "Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.identity, area: extensions, title: "API: identity", description: "Extensions can sign you in to their service.", scope: windows, priority: should,
+     windows: {status: planned, notes: "Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.privacy-proxy, area: extensions, title: "API: privacy, proxy, browsingData", description: "Extensions can change privacy settings, proxies and clear data.", scope: windows, priority: later,
+     windows: {status: partial, notes: "Five privacy settings only; proxy and browsingData missing (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.native-messaging, area: extensions, title: "API: native messaging", description: "Extensions can talk to a desktop app, such as a password manager.", scope: windows, priority: must,
+     windows: {status: partial, notes: "Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: windows, priority: should,
+     windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: windows, priority: later,
+     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: n/a}}
+
+  # ---------------------------------------------------------------- Profiles
+  - id: profiles.named
+    area: profiles
+    title: Named profiles
+    description: Keep browsing data, settings and extensions apart in separate profiles.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Named profiles from first-launch setup (saker-feature-changelog.md, first-launch-setup.md, profile-storage.md)."}
+    macos: {status: planned}
+  - id: profiles.guest
+    area: profiles
+    title: Guest profile
+    description: A temporary profile for someone else, removed on close.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+    depends_on: [privacy.private-windows]
+
+  # ---------------------------------------------------------------- Updates
+  - id: updates.channels
+    area: updates
+    title: Release and Development channels
+    description: Choose stable releases or development builds in Settings or About.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Built and shown in About; no signed GitHub release yet, so no real upgrade has run (saker-updates.md)."}
+    macos: {status: planned, notes: "Uses macos-vX.Y.Z tags."}
+  - id: updates.automatic
+    area: updates
+    title: Automatic updates
+    description: Check at launch and hourly; notify, or download and install on close.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Checks at launch and hourly; notify-only by default or automatic download (saker-updates.md). Not yet run against a published release."}
+    macos: {status: planned}
+    depends_on: [updates.signed]
+  - id: updates.return-to-release
+    area: updates
+    title: Return to Release
+    description: Move from a development build back to the stable release, with a profile backup.
+    scope: shared
+    priority: should
+    windows: {status: partial, notes: "Built with a profile backup step (saker-updates.md, saker-feature-changelog.md); not exercised with a published release."}
+    macos: {status: planned}
+    depends_on: [updates.channels]
+  - id: updates.signed
+    area: updates
+    title: Signed updates
+    description: Saker installs only updates whose manifest is signed by the project.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Signed manifest verification built; unsigned manifests are refused; no signed release published yet (saker-updates.md)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Media
+  - id: media.h264
+    area: media
+    title: "Codec: H.264"
+    description: Play H.264 video.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Media Foundation playback; progressive video and public YouTube play (windows-media-and-auth.md, project-status.md)."}
+    macos: {status: planned, engine: system-webkit}
+    licensing: Decoded by the OS (Media Foundation, VideoToolbox); Saker ships no H.264 decoder.
+  - id: media.hevc
+    area: media
+    title: "Codec: HEVC (H.265)"
+    description: Play HEVC video.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested; needs the Windows HEVC extension (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+    licensing: Windows decodes HEVC only with Microsoft's paid HEVC extension or hardware support.
+  - id: media.vp9
+    area: media
+    title: "Codec: VP9"
+    description: Play VP9 video.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.av1
+    area: media
+    title: "Codec: AV1"
+    description: Play AV1 video.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested; needs the Windows AV1 extension (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit, notes: "Hardware AV1 decode only on recent Apple Silicon."}
+  - id: media.aac
+    area: media
+    title: "Codec: AAC"
+    description: Play AAC audio.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "AAC append and playback pass in the MSE fixture (windows-media-and-auth.md, project-status.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.opus
+    area: media
+    title: "Codec: Opus"
+    description: Play Opus audio.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.hw-decode
+    area: media
+    title: Hardware video decoding
+    description: Decode video on the GPU to save power.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.mse
+    area: media
+    title: Media Source Extensions
+    description: Adaptive streaming used by YouTube and most video sites.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine; the MSE fixture passes sourceopen, append and play (project-status.md, windows-media-and-auth.md). Broad site playback not accepted."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.eme
+    area: media
+    title: Encrypted Media Extensions
+    description: The web API that protected streaming services use.
+    scope: shared
+    priority: should
+    windows: {status: planned, engine: own-webkit, notes: "Encrypted media is disabled in the engine build (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.widevine
+    area: media
+    title: "DRM: Widevine"
+    description: Play Widevine-protected streams (Netflix, Disney+, Spotify and others on Chromium and Firefox).
+    scope: shared
+    priority: later
+    windows: {status: n/a, engine: own-webkit, notes: "Not available to a self-built WebKit without a licence from Google (windows-media-and-auth.md)."}
+    macos: {status: n/a, engine: system-webkit, notes: "The system WebKit uses FairPlay, not Widevine."}
+    licensing: Widevine needs a Google licence and a signed CDM; not available to independent WebKit builds.
+  - id: media.fairplay
+    area: media
+    title: "DRM: FairPlay"
+    description: Play FairPlay-protected streams.
+    scope: macos
+    counterpart: media.playready
+    priority: should
+    windows: {status: n/a, notes: "FairPlay is Apple-only."}
+    macos: {status: planned, engine: system-webkit, notes: "Comes with the macOS system WebKit."}
+    licensing: Provided by Apple with the system WebKit; no separate licence for the browser.
+    depends_on: [media.eme]
+  - id: media.playready
+    area: media
+    title: "DRM: PlayReady"
+    description: Play PlayReady-protected streams through Windows.
+    scope: windows
+    counterpart: media.fairplay
+    priority: later
+    windows: {status: planned, engine: own-webkit, notes: "No PlayReady integration (windows-media-and-auth.md)."}
+    macos: {status: n/a}
+    licensing: Uses Windows' built-in PlayReady through Media Foundation; services decide whether to accept a non-Edge browser.
+    depends_on: [media.eme]
+  - id: media.captions
+    area: media
+    title: Captions and subtitles
+    description: Show captions on video, following system caption style settings.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.autoplay
+    area: media
+    title: Autoplay control
+    description: Block video with sound from playing on its own, per site.
+    scope: shared
+    priority: should
+    windows: {status: unknown, notes: "No autoplay policy setting documented; not measured."}
+    macos: {status: planned}
+  - id: media.fullscreen
+    area: media
+    title: Fullscreen
+    description: Browser fullscreen and page (video) fullscreen.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Browser and page fullscreen work; fullscreen inside a cross-process frame painted white in testing (implemented-capabilities.md B26, project-status.md)."}
+    macos: {status: planned}
+  - id: media.pip
+    area: media
+    title: Picture-in-picture
+    description: Keep a video playing in a floating window with controls and a return-to-tab button.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Floating resizable player with controls and Back to tab (picture-in-picture.md, saker-feature-changelog.md). Dragging, high-DPI and background-tab cases not yet tested."}
+    macos: {status: planned, engine: system-webkit}
+  - id: media.background-audio
+    area: media
+    title: Background audio and media keys
+    description: Keep audio playing in the background, controlled by keyboard media keys and the system media overlay.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "No system media controls integration documented."}
+    macos: {status: planned, notes: "Now Playing and media keys."}
+  - id: media.web-audio
+    area: media
+    title: Web Audio
+    description: The Web Audio API for games, music and calls.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine with WASAPI output; the API starts, audible output not yet accepted (windows-media-and-auth.md, project-status.md)."}
+    macos: {status: planned, engine: system-webkit}
+
+  # ---------------------------------------------------------------- Web platform
+  - id: web.webrtc
+    area: web
+    title: WebRTC
+    description: Video calls and real-time connections in the browser.
+    scope: shared
+    priority: must
+    windows: {status: planned, engine: own-webkit, notes: "Not enabled; Windows libwebrtc prerequisite in progress (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+    depends_on: [web.camera-mic]
+  - id: web.camera-mic
+    area: web
+    title: Camera and microphone
+    description: Websites can use your camera and microphone, with permission.
+    scope: shared
+    priority: must
+    windows: {status: planned, engine: own-webkit, notes: "MediaStream is disabled; a camera reader is in source (windows-media-and-auth.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.screen-capture
+    area: web
+    title: Screen sharing
+    description: Share a window or screen in a call.
+    scope: shared
+    priority: should
+    windows: {status: planned, engine: own-webkit, notes: "Backlog item (functionality-backlog.md)."}
+    macos: {status: planned, engine: system-webkit}
+    depends_on: [web.webrtc]
+  - id: web.webgl
+    area: web
+    title: WebGL
+    description: 3D graphics in web pages.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "WebGL renders in app checks (project-status.md, windows-renderer-sandbox.md); conformance not run."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.webgpu
+    area: web
+    title: WebGPU
+    description: Modern GPU graphics and compute in web pages.
+    scope: shared
+    priority: later
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.webauthn
+    area: web
+    title: WebAuthn and passkeys
+    description: Sign in with passkeys, Windows Hello, Touch ID or a security key.
+    scope: shared
+    priority: must
+    windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine through Windows webauthn.dll; no full sign-in ceremony accepted yet (windows-media-and-auth.md, project-status.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.service-workers
+    area: web
+    title: Service workers
+    description: Offline support and background work for web apps.
+    scope: shared
+    priority: must
+    windows: {status: planned, engine: own-webkit, notes: "Kept off in the current engine configuration (project-status.md). Dedicated workers pass WPT (web-platform-tests.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.push
+    area: web
+    title: Web push notifications
+    description: Websites can send notifications when they are closed, with permission.
+    scope: shared
+    priority: should
+    windows: {status: planned, engine: own-webkit}
+    macos: {status: planned, engine: system-webkit}
+    depends_on: [web.service-workers, os.notifications]
+  - id: web.notifications
+    area: web
+    title: Web notifications
+    description: Websites can show notifications while open, with permission.
+    scope: shared
+    priority: should
+    windows: {status: partial, engine: own-webkit, notes: "Notification permission is wired through site permissions (site-information-permissions.md); system toasts not documented."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.installable-apps
+    area: web
+    title: Installable web apps
+    description: Install a website as an app with its own window.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "Feasibility project (functionality-backlog.md O08)."}
+    macos: {status: planned, notes: "Add to Dock."}
+    depends_on: [web.service-workers]
+  - id: web.storage-quotas
+    area: web
+    title: Storage quotas and persistence
+    description: Websites get fair storage space, and can ask to keep it.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.geolocation
+    area: web
+    title: Geolocation
+    description: Websites can ask for your location.
+    scope: shared
+    priority: should
+    windows: {status: partial, engine: own-webkit, notes: "Windows Geolocator starts only after the site permission is granted (site-information-permissions.md); in alpha validation."}
+    macos: {status: planned, engine: system-webkit}
+    privacy: Location is requested from the OS only after the user allows the site.
+  - id: web.clipboard
+    area: web
+    title: Clipboard API
+    description: Websites can copy and paste, with your permission for reading.
+    scope: shared
+    priority: should
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.gamepad
+    area: web
+    title: Gamepad
+    description: Use game controllers in web games.
+    scope: shared
+    priority: later
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.file-system
+    area: web
+    title: File system access (origin private)
+    description: Web apps can store files in a private sandboxed file system.
+    scope: shared
+    priority: later
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+    differences: WebKit implements the origin private file system but not the showOpenFilePicker/showSaveFilePicker pickers.
+  - id: web.device-apis
+    area: web
+    title: WebUSB, Web Bluetooth and Web Serial
+    description: Websites talking directly to USB, Bluetooth and serial devices.
+    scope: shared
+    priority: later
+    windows: {status: n/a, engine: own-webkit, notes: "Not implemented in WebKit."}
+    macos: {status: n/a, engine: system-webkit, notes: "Not implemented in WebKit."}
+  - id: web.fonts-emoji
+    area: web
+    title: Fonts and colour emoji
+    description: System fonts, web fonts and colour emoji render correctly.
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Web fonts render in app checks (project-status.md); colour emoji not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.hdr
+    area: web
+    title: HDR video and images
+    description: Show HDR content on HDR displays.
+    scope: shared
+    priority: later
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.color-scheme
+    area: web
+    title: Light and dark websites
+    description: Websites follow the system light or dark setting (prefers-color-scheme).
+    scope: shared
+    priority: must
+    windows: {status: unknown, engine: own-webkit, notes: "Native form controls draw light and dark (website-controls.md); prefers-color-scheme not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: web.workers
+    area: web
+    title: Dedicated workers
+    description: Websites can run scripts in background threads.
+    scope: shared
+    priority: must
+    windows: {status: done, engine: own-webkit, notes: "17 worker test URLs, 98/98 subtests pass (web-platform-tests.md)."}
+    macos: {status: planned, engine: system-webkit}
+
+  # ---------------------------------------------------------------- OS integration
+  - id: os.default-browser
+    area: os
+    title: Default browser
+    description: Set Saker as the default browser, and open links from other apps.
+    scope: shared
+    priority: must
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: os.handlers
+    area: os
+    title: Protocol and file handlers
+    description: Open web links and HTML and PDF files in Saker, and hand mailto and other links to the right app.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Outgoing external-protocol handoff with control (implemented-capabilities.md B15); registering Saker as a handler is not built."}
+    macos: {status: planned}
+    depends_on: [os.default-browser]
+  - id: os.jump-list
+    area: os
+    title: Taskbar jump list
+    description: New window, new private window and recent sites from the taskbar.
+    scope: windows
+    counterpart: os.dock-menu
+    priority: should
+    windows: {status: planned}
+    macos: {status: n/a}
+  - id: os.dock-menu
+    area: os
+    title: Dock menu
+    description: New window and new private window from the Dock.
+    scope: macos
+    counterpart: os.jump-list
+    priority: should
+    windows: {status: n/a}
+    macos: {status: planned}
+  - id: os.notifications
+    area: os
+    title: System notifications
+    description: Website and extension notifications appear in the system notification centre.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Extension notifications are shown inside the browser today (implemented-capabilities.md E04)."}
+    macos: {status: planned}
+  - id: os.share
+    area: os
+    title: Share
+    description: Share a page through the system share sheet.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: os.biometrics
+    area: os
+    title: Windows Hello and Touch ID
+    description: Use the system's biometric sign-in for passkeys and for protecting saved data.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Windows Hello reaches websites through WebAuthn (web.webauthn); no other use yet."}
+    macos: {status: planned}
+    depends_on: [web.webauthn]
+  - id: os.spellcheck
+    area: os
+    title: System spellcheck
+    description: Spelling suggestions in text fields from the system spellchecker.
+    scope: shared
+    priority: must
+    windows: {status: planned, notes: "Disabled in the current WebKit build; Windows hooks are stubs (browser-import.md)."}
+    macos: {status: planned, engine: system-webkit, notes: "The system WebKit uses NSSpellChecker."}
+  - id: os.dictation
+    area: os
+    title: Dictation
+    description: Speak into text fields with system dictation or voice typing.
+    scope: shared
+    priority: later
+    windows: {status: unknown, notes: "Windows voice typing not tested."}
+    macos: {status: planned}
+  - id: os.power
+    area: os
+    title: Power-aware scheduling
+    description: Saker uses less power on battery and when idle.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Idle shell polling stops; Windows power notifications and EcoQoS diagnostics (performance-and-power.md). Battery life not measured."}
+    macos: {status: planned, notes: "App Nap and Low Power Mode."}
+  - id: os.handoff
+    area: os
+    title: Handoff and Continuity
+    description: Continue a page on another Apple device.
+    scope: macos
+    priority: later
+    windows: {status: n/a}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Built-in tools
+  - id: tools.pdf
+    area: tools
+    title: PDF viewer
+    description: Read PDFs in a tab.
+    scope: shared
+    priority: must
+    windows: {status: planned, notes: "No built-in viewer (the engine has no PDF plugin); PDFs download and can open in the system PDF app (documents-and-printing.md)."}
+    macos: {status: planned, engine: system-webkit, notes: "The system WebKit shows PDFs with PDFKit."}
+  - id: tools.reader
+    area: tools
+    title: Reader mode
+    description: Show an article without clutter.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Backlog item (functionality-backlog.md O01)."}
+    macos: {status: planned}
+  - id: tools.translation
+    area: tools
+    title: Page translation
+    description: Translate a page into your language.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "Feasibility project (functionality-backlog.md O08)."}
+    macos: {status: planned, notes: "The system Translation framework can translate on device."}
+    privacy: Prefer on-device translation; never send pages to a service without asking.
+  - id: tools.screenshots
+    area: tools
+    title: Page screenshots
+    description: Capture the visible page or the whole page.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "Screenshot capture exists only for feedback reports (saker-feedback.md)."}
+    macos: {status: planned}
+  - id: tools.vertical-tabs
+    area: tools
+    title: Vertical tabs
+    description: Show tabs in a list down the side of the window.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: tools.split-view
+    area: tools
+    title: Split view
+    description: Show two tabs side by side in one window.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: tools.sidebar
+    area: tools
+    title: Sidebar
+    description: A side panel for bookmarks, history, Reading List and extensions.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "No sidebar UI (gap-analysis.md)."}
+    macos: {status: planned}
+  - id: tools.search-engines
+    area: tools
+    title: Search engine choice
+    description: Choose a search engine at first launch, and add custom ones.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Choice in first-launch setup and Settings, plus custom engines (first-launch-setup.md, custom-search-engines.md)."}
+    macos: {status: planned}
+  - id: tools.suggestion-privacy
+    area: tools
+    title: Search suggestion privacy
+    description: Search suggestions from the provider are off unless you turn them on.
+    scope: shared
+    priority: should
+    windows: {status: unknown, notes: "Local suggestions only are documented (implemented-capabilities.md B17); provider suggestions not documented."}
+    macos: {status: planned}
+    privacy: Typing in the address bar must not reach a search provider without consent.
+
+  # ---------------------------------------------------------------- Sync
+  - id: sync.e2ee
+    area: sync
+    title: End-to-end encrypted sync
+    description: Sync bookmarks, history, open tabs and settings between devices, encrypted so only you can read them.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "Feasibility project (functionality-backlog.md O08); extension storage.sync is local only (gap-analysis.md)."}
+    macos: {status: planned}
+    privacy: Keys stay on the user's devices; the server stores ciphertext only.
+  - id: sync.cross-platform
+    area: sync
+    title: Sync between Windows and macOS
+    description: The same sync account works on both platforms.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+    depends_on: [sync.e2ee]
+
+  # ---------------------------------------------------------------- Languages
+  - id: languages.ui
+    area: languages
+    title: Interface translations
+    description: Saker's own interface in your language.
+    scope: shared
+    priority: should
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: languages.rtl
+    area: languages
+    title: Right-to-left layout
+    description: Interface and pages work in Arabic, Hebrew and other right-to-left languages.
+    scope: shared
+    priority: should
+    windows: {status: unknown, notes: "Not measured."}
+    macos: {status: planned}
+  - id: languages.ime
+    area: languages
+    title: Input methods (IME)
+    description: Type Chinese, Japanese, Korean and other languages with system input methods.
+    scope: shared
+    priority: must
+    windows: {status: unknown, notes: "Listed as unfinished acceptance work (functionality-backlog.md F33, next-milestones.md)."}
+    macos: {status: planned}
+  - id: languages.spellcheck
+    area: languages
+    title: Spellcheck languages
+    description: Check spelling in several languages.
+    scope: shared
+    priority: should
+    windows: {status: planned}
+    macos: {status: planned}
+    depends_on: [os.spellcheck]
+
+  # ---------------------------------------------------------------- Accessibility
+  - id: accessibility.keyboard
+    area: accessibility
+    title: Keyboard access
+    description: Reach every control with the keyboard, with visible focus.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33)."}
+    macos: {status: planned}
+  - id: accessibility.screen-readers
+    area: accessibility
+    title: Screen readers
+    description: Narrator, NVDA, JAWS and VoiceOver can read the interface and pages.
+    scope: shared
+    priority: must
+    windows: {status: unknown, notes: "Narrator page semantics not verified (functionality-backlog.md F33, next-milestones.md)."}
+    macos: {status: planned, notes: "VoiceOver."}
+  - id: accessibility.contrast
+    area: accessibility
+    title: High contrast and text size
+    description: The interface follows contrast themes and larger text settings.
+    scope: shared
+    priority: must
+    windows: {status: unknown, notes: "Not verified (functionality-backlog.md F33)."}
+    macos: {status: planned, notes: "Increase Contrast and Dynamic Type equivalents."}
+
+  # ---------------------------------------------------------------- Reliability
+  - id: reliability.renderer-crash
+    area: reliability
+    title: Renderer crash recovery
+    description: A crashed page shows a message and reloads; other tabs keep working.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Renderer failure and reload recovery (implemented-capabilities.md B11)."}
+    macos: {status: planned}
+  - id: reliability.session-recovery
+    area: reliability
+    title: Crash and session recovery
+    description: After Saker or Windows crashes, your tabs come back.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Session metadata restores at startup; damaged profile files are set aside (implemented-capabilities.md B21, profile-storage.md). Recovery after a hard crash not measured."}
+    macos: {status: planned}
+  - id: reliability.extension-faults
+    area: reliability
+    title: Extension fault isolation
+    description: A broken or damaged extension is turned off on its own without taking down the browser.
+    scope: windows
+    priority: must
+    windows: {status: done, notes: "A locked or damaged package takes only its own extension out (project-status.md, extension-verified-reads-design.md)."}
+    macos: {status: n/a, notes: "The system manages Safari web extensions."}
+  - id: reliability.hangs
+    area: reliability
+    title: Hang detection
+    description: Detect an unresponsive page and offer to stop it.
+    scope: shared
+    priority: should
+    windows: {status: unknown, notes: "Not measured."}
+    macos: {status: planned}
+  - id: reliability.memory-pressure
+    area: reliability
+    title: Memory pressure handling
+    description: Free memory when the system runs low, starting with background tabs.
+    scope: shared
+    priority: should
+    windows: {status: planned, notes: "Depends on automatic tab sleeping (performance-and-power.md)."}
+    macos: {status: planned}
+    depends_on: [tabs.sleep]
+
+  # ---------------------------------------------------------------- Management
+  - id: management.group-policy
+    area: management
+    title: Group Policy
+    description: Administrators set Saker's settings through Group Policy and Intune.
+    scope: windows
+    counterpart: management.macos-profiles
+    priority: later
+    windows: {status: planned}
+    macos: {status: n/a}
+  - id: management.macos-profiles
+    area: management
+    title: Configuration profiles
+    description: Administrators set Saker's settings through macOS configuration profiles and MDM.
+    scope: macos
+    counterpart: management.group-policy
+    priority: later
+    windows: {status: n/a}
+    macos: {status: planned}
+  - id: management.extensions
+    area: management
+    title: Managed extensions
+    description: Administrators can install, allow or block extensions.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: planned}
+  - id: management.storage
+    area: management
+    title: Managed extension storage
+    description: Administrators can configure extensions through storage.managed.
+    scope: shared
+    priority: later
+    windows: {status: planned, notes: "The API exists but no policy source is configured, so it is always empty (gap-analysis.md)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Distribution
+  - id: distribution.msi
+    area: distribution
+    title: MSI installer
+    description: Install, upgrade and uninstall with a Windows Installer package.
+    scope: windows
+    counterpart: distribution.dmg
+    priority: must
+    windows: {status: done, notes: "x64 MSI install, close and uninstall pass (saker-packaging.md, windows-renderer-sandbox.md)."}
+    macos: {status: n/a}
+  - id: distribution.code-signing
+    area: distribution
+    title: Signed Windows installer
+    description: The installer and app carry an Authenticode signature.
+    scope: windows
+    counterpart: distribution.dmg
+    priority: must
+    windows: {status: planned, notes: "The alpha MSI is unsigned; updates are protected by the signed manifest instead (saker-packaging.md, saker-updates.md)."}
+    macos: {status: n/a}
+  - id: distribution.dmg
+    area: distribution
+    title: Signed and notarised DMG
+    description: A disk image signed with a Developer ID and notarised by Apple.
+    scope: macos
+    counterpart: distribution.msi
+    priority: must
+    windows: {status: n/a}
+    macos: {status: planned}
+  - id: distribution.windows-arch
+    area: distribution
+    title: Windows x64 and ARM64
+    description: Native builds for x64 and ARM64 PCs.
+    scope: windows
+    counterpart: distribution.mac-arch
+    priority: must
+    windows: {status: partial, notes: "x64 only; native ARM64 is unbuilt, and x64 emulation on ARM is not validated (saker-arm64-packaging.md)."}
+    macos: {status: n/a}
+  - id: distribution.mac-arch
+    area: distribution
+    title: Apple Silicon and Intel
+    description: A universal app for Apple Silicon and Intel Macs.
+    scope: macos
+    counterpart: distribution.windows-arch
+    priority: must
+    windows: {status: n/a}
+    macos: {status: planned}
+  - id: distribution.min-os
+    area: distribution
+    title: Minimum OS version
+    description: The oldest operating system version Saker supports.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "Windows 11 (saker-feature-changelog.md)."}
+    macos: {status: planned, notes: "To be decided; the system WebKit version follows the OS."}
+    differences: On macOS the minimum OS also fixes the oldest WebKit Saker runs on.
+
+  # ---------------------------------------------------------------- Quality targets
+  - id: quality.wpt
+    area: quality
+    title: Web Platform Tests pass rate
+    description: Track the share of Web Platform Tests that pass.
+    scope: shared
+    priority: must
+    test: https://wpt.fyi/
+    windows: {status: partial, engine: own-webkit, notes: "Selected subsets only, for example 44 URLs with 1743/1743 subtests passing; no whole-suite rate (web-platform-tests.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: quality.speedometer
+    area: quality
+    title: Speedometer
+    description: Responsiveness benchmark score.
+    scope: shared
+    priority: must
+    test: https://browserbench.org/Speedometer3.1/
+    windows: {status: partial, engine: own-webkit, notes: "Speedometer 3.1 about 21.0 against Edge 28.0 on the same machine; about 25% behind (performance-and-power.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: quality.jetstream
+    area: quality
+    title: JetStream
+    description: JavaScript and WebAssembly benchmark score.
+    scope: shared
+    priority: should
+    test: https://browserbench.org/JetStream/
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: quality.motionmark
+    area: quality
+    title: MotionMark
+    description: Graphics benchmark score.
+    scope: shared
+    priority: should
+    test: https://browserbench.org/MotionMark/
+    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    macos: {status: planned, engine: system-webkit}
+  - id: quality.startup
+    area: quality
+    title: Startup time
+    description: Time from launch to a usable window.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Measured in focused runs (about 1.1 s warm relaunch); a slow first acquisition after a long gap is open (startup-responsiveness.md, project-status.md)."}
+    macos: {status: planned}
+  - id: quality.idle-memory
+    area: quality
+    title: Idle memory and CPU
+    description: Memory and CPU used with tabs open and nothing happening.
+    scope: shared
+    priority: must
+    windows: {status: partial, notes: "Exploratory: about 121 MiB private working set with one tab, 322 MiB and 1.2% of a core with ten tabs, above the 1% CPU target (project-status.md, performance-and-power.md)."}
+    macos: {status: planned}
+
+  # ---------------------------------------------------------------- Developer
+  - id: developer.inspector
+    area: developer
+    title: Web Inspector
+    description: Inspect elements, styles and the box model with F12 or Inspect Element.
+    scope: shared
+    priority: must
+    windows: {status: done, engine: own-webkit, notes: "F12 and Inspect Element work in the installed build (page-tools.md)."}
+    macos: {status: planned, engine: system-webkit}
+  - id: developer.view-source
+    area: developer
+    title: View source
+    description: Show a page's source.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Page source (implemented-capabilities.md B25)."}
+    macos: {status: planned}
+  - id: developer.feedback
+    area: developer
+    title: Send feedback
+    description: Send a report, with an optional screenshot you can preview, to the developers.
+    scope: shared
+    priority: should
+    windows: {status: partial, notes: "Off until a development server is configured; never sent automatically (saker-feedback.md). No public feedback route yet."}
+    macos: {status: planned}
+  - id: developer.webdriver
+    area: developer
+    title: WebDriver automation
+    description: Drive Saker from test tools through WebDriver.
+    scope: shared
+    priority: later
+    windows: {status: partial, notes: "Used internally to run Web Platform Tests (web-platform-tests.md); not a supported user feature."}
+    macos: {status: planned}
