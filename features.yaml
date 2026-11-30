@@ -50,7 +50,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Address/search classification, provider settings, address drafts and error recovery (implemented-capabilities.md B02, B16)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Address/search classification matching Windows, the chosen provider (none by default), address drafts and error messages (test record 2026-11-29-m4-settings-and-data.md)."}
   - id: browsing.suggestions
     area: browsing
     title: Address suggestions
@@ -58,7 +58,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Local history and bookmark suggestions (implemented-capabilities.md B17)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "History and bookmark suggestions with keyboard selection (test record 2026-11-29-m3-browsing-data.md)."}
     privacy: Local suggestions never leave the device.
   - id: browsing.find
     area: browsing
@@ -67,7 +67,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, engine: own-webkit, notes: "Engine Find with next/previous (implemented-capabilities.md B06)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Find bar with next/previous and not-found state (test record 2026-11-29-m2-everyday-browsing.md)."}
   - id: browsing.zoom
     area: browsing
     title: Page zoom
@@ -75,7 +75,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Per-tab zoom and reset; zoom survives session restore (implemented-capabilities.md B07)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Per-tab zoom with indicator and reset (test record 2026-11-29-m2-everyday-browsing.md). Zoom does not persist yet (no session restore)."}
   - id: browsing.print
     area: browsing
     title: Print and save as PDF
@@ -83,7 +83,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Native print preview and print-to-PDF through WebKit print layout; still in alpha validation (saker-feature-changelog.md, documents-and-printing.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "System print panel with preview and PDF menu (test record 2026-11-29-m4-settings-and-data.md). Saving a PDF and printing to paper not yet checked."}
   - id: browsing.page-dialogs
     area: browsing
     title: Page dialogs
@@ -91,7 +91,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09)."}
-    macos: {status: planned}
+    macos: {status: partial, engine: system-webkit, notes: "alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md). No warning before leaving a page with unsaved changes."}
+    differences: "macOS: the system WebKit has no public API for the beforeunload prompt, so Saker cannot warn before leaving a page with unsaved changes."
   - id: browsing.popups
     area: browsing
     title: Pop-ups and website-opened tabs
@@ -99,7 +100,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Website-created tabs and pop-up policy (implemented-capabilities.md B10)."}
-    macos: {status: planned}
+    macos: {status: partial, engine: system-webkit, notes: "Website-opened tabs from a click; opens without a click are blocked by WebKit, with no notice or way to allow them yet (test record 2026-11-28-m1-browser-shell.md)."}
   - id: browsing.downloads
     area: browsing
     title: Downloads
@@ -107,7 +108,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). The list covers the current session; imported download history is a separate archive."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). The list covers the current session."}
   - id: browsing.uploads
     area: browsing
     title: File uploads
@@ -115,7 +116,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Upload/file chooser (implemented-capabilities.md B12)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "System file picker as a sheet (test record 2026-11-29-m2-everyday-browsing.md)."}
   - id: browsing.http-auth
     area: browsing
     title: Website sign-in prompts
@@ -123,7 +124,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Basic/Digest authentication handling (implemented-capabilities.md B14). Proxy authentication not covered."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Basic and Digest prompts with cancel, retry message and plain-HTTP warning (test record 2026-11-29-m2-everyday-browsing.md). Proxy authentication not covered."}
   - id: browsing.context-menu
     area: browsing
     title: Page and link context menus
@@ -131,7 +132,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Page/link context actions (implemented-capabilities.md B24)."}
-    macos: {status: planned}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit page, link and image menus, with links opening in tabs (test record 2026-11-29-m2-everyday-browsing.md). Saving a linked file or image is missing: WebKit gives those downloads only to a private delegate."}
   - id: browsing.start-page
     area: browsing
     title: Start page with favourites
@@ -139,7 +140,16 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Favorites start/home page (implemented-capabilities.md B27)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Blank tabs show shortcuts and the first eight bookmarks as favourites, as on Windows (test record 2026-11-29-m4-settings-and-data.md)."}
+  - id: browsing.first-launch-setup
+    area: browsing
+    title: First-launch setup
+    description: A step-by-step setup at first launch for data, search, password manager, ad blocker, add-ons and startup, which can be finished later and reopened.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "Eight steps from profile to ready, with resume and a menu entry (first-launch-setup.md, first-launch-extension-catalog.md)."}
+    macos: {status: done, notes: "Eight steps: your profile, bookmarks, search, passwords, ad blocking, useful extensions, startup, ready; installed Safari extensions can be turned on and well-known ones link to the App Store; Finish later resumes at the same step; Saker › Set Up Saker… reopens it. (test record 2026-11-30-m12-setup-wizard.md)."}
+    differences: "macOS: no PDF or download-folder step, because PDFs open in the tab and downloads go to Downloads; extensions come from the App Store, so setup turns on installed ones and links to the App Store instead of installing."
   - id: browsing.local-files
     area: browsing
     title: Open local files
@@ -147,7 +157,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Local file opening (implemented-capabilities.md B28)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "File › Open File… and files sent by other apps; WebKit may read only the chosen file (test record 2026-11-29-m6-system-integration.md)."}
   - id: browsing.form-controls
     area: browsing
     title: Native form controls
@@ -155,7 +165,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, engine: own-webkit, notes: "Windows 11 styled controls and native date/colour pickers, light and dark (website-controls.md, saker-feature-changelog.md)."}
-    macos: {status: planned, engine: system-webkit, notes: "The system WebKit draws native macOS controls."}
+    macos: {status: partial, engine: system-webkit, notes: "The system WebKit draws native macOS controls; select menus open (test record 2026-11-29-m2-everyday-browsing.md). Date and colour pickers not yet checked."}
 
   # ---------------------------------------------------------------- Tabs
   - id: tabs.basic
@@ -165,7 +175,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Independent tabs and shortcuts (implemented-capabilities.md B03)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Tabs with ⌘T, ⌘W, ⌘N, ⌘L, ⌘[ ⌘], ⌃Tab, ⌘1–9; ⌘-click and middle-click open background tabs, ⌘⇧-click a foreground tab (test record 2026-11-28-m1-browser-shell.md)."}
   - id: tabs.manage
     area: tabs
     title: Reorder, duplicate, search and close tabs
@@ -173,7 +183,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Tab reorder, duplicate, search and bulk close (implemented-capabilities.md B04)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Drag to reorder, duplicate, search tabs (⇧⌘A), close other tabs and tabs to the right (test record 2026-11-29-m5-tabs-and-windows.md)."}
   - id: tabs.pin
     area: tabs
     title: Pinned tabs
@@ -181,7 +191,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Pin and unpin from the tab menu; pinned tabs stay first and are restored with the session (test record 2026-11-29-m5-tabs-and-windows.md)."}
   - id: tabs.mute
     area: tabs
     title: Mute a tab
@@ -189,7 +199,8 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Audio mute (implemented-capabilities.md B26)."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "Speaker on tabs playing sound, crossed out when muted; mute from the speaker, the tab menu or Window › Mute Tab (⌃⌘M); kept through sleep and restarts and reported to extensions (test record 2026-11-30-m14-tab-mute.md)."}
+    differences: "macOS: the system WebKit has no public mute, so Saker uses WebKit's private page-mute state; a future macOS could remove it."
   - id: tabs.sleep
     area: tabs
     title: Sleeping tabs
@@ -197,7 +208,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Manual discard/restore with activity guards only; automatic sleeping is not built (implemented-capabilities.md B29, resource-controls.md, performance-and-power.md)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Sleep Tab, and automatic sleeping of background tabs unused for a set time (60 minutes by default); tabs playing media stay awake (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: tabs.reopen
     area: tabs
     title: Reopen closed tabs
@@ -205,7 +216,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Works within the window; the list is memory-only and is lost on restart (implemented-capabilities.md B05)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "⌘⇧T reopens the last 10 closed tabs of the window with back/forward history; the list is memory-only, as on Windows (test record 2026-11-29-m3-browsing-data.md)."}
   - id: tabs.session-restore
     area: tabs
     title: Session restore
@@ -213,7 +224,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Session metadata and startup restoration with deferred background tabs, tested with 500 tabs (implemented-capabilities.md B21, performance-and-power.md). Form contents are not restored."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Windows and tabs come back with back/forward history; background tabs load when selected; can be turned off in Settings (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md). Only small sessions tested."}
   - id: tabs.groups
     area: tabs
     title: Tab groups
@@ -231,7 +242,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Persistent history with search and deletion (implemented-capabilities.md B19)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Searchable history with delete and Clear History; kept 90 days by default or until cleared, up to 50,000 visits (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md)."}
   - id: data.bookmarks
     area: data
     title: Bookmarks and favourites
@@ -239,7 +250,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Bookmarks, folders and search (implemented-capabilities.md B18)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md). No favourites start page yet."}
   - id: data.reading-list
     area: data
     title: Reading List
@@ -247,7 +258,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Reading List with read/unread state, search, editing and import (implemented-capabilities.md B31, reading-list.md). No offline copies."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Add to Reading List (⇧⌘D); a Reading List window with All/Unread/Read, search, open (marks read), mark read or unread, edit and delete; Safari's Reading List imported from its export. No offline copies (test record 2026-11-30-m13-safety-reading-import.md)."}
   - id: data.export
     area: data
     title: Export bookmarks and data
@@ -255,7 +266,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Import exists; no export route is documented (browser-import.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Bookmarks export to the standard bookmark HTML file (test record 2026-11-29-m7-capabilities.md). History export is not built."}
   - id: data.clear
     area: data
     title: Clear browsing data
@@ -263,14 +274,14 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Category-based clearing; all-site and all-time support is narrower than other browsers (implemented-capabilities.md B23)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "History, cookies and website data, and cached files, over five time ranges (test record 2026-11-29-m4-settings-and-data.md); history range clearing unit-tested."}
 
   # ---------------------------------------------------------------- Import (browser x data type)
   # Windows imports from Chrome and Edge profiles or their exports, and from Safari's export ZIP.
   - {id: import.chrome.bookmarks, area: import, title: "Chrome: bookmarks", description: "Import bookmarks and folders from Chrome.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
   - {id: import.chrome.history, area: import, title: "Chrome: history", description: "Import browsing history from Chrome.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md)."}, macos: {status: partial, notes: "Chrome's history JSON export (Browser History) through File › Import Browsing Data; tested with invented data. Reading Chrome's own profile database is not built (test record 2026-11-30-m13-safety-reading-import.md)."}}
   - {id: import.chrome.tabs, area: import, title: "Chrome: open tabs and sessions", description: "Import a saved Chrome session and open its tabs.", scope: shared, priority: should,
      windows: {status: partial, notes: "Explicitly selected cleartext session files only; encrypted sessions are refused (browser-import.md, session-import.md)."}, macos: {status: planned}}
   - {id: import.chrome.autofill, area: import, title: "Chrome: addresses and form data", description: "Import saved addresses and form entries from Chrome.", scope: shared, priority: should,
@@ -286,7 +297,7 @@ features:
   - {id: import.chrome.cookies, area: import, title: "Chrome: cookies and sign-ins", description: "Stay signed in to websites after switching from Chrome.", scope: shared, priority: later,
      windows: {status: planned, notes: "No adapter; Chrome encrypts cookies and device-bound sessions need fresh sign-in (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.bookmarks, area: import, title: "Edge: bookmarks", description: "Import favourites and folders from Edge.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
   - {id: import.edge.history, area: import, title: "Edge: history", description: "Import browsing history from Edge.", scope: shared, priority: must,
      windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.tabs, area: import, title: "Edge: open tabs and sessions", description: "Import a saved Edge session and open its tabs.", scope: shared, priority: should,
@@ -304,7 +315,7 @@ features:
   - {id: import.edge.cookies, area: import, title: "Edge: cookies and sign-ins", description: "Stay signed in to websites after switching from Edge.", scope: shared, priority: later,
      windows: {status: planned, notes: "No adapter (browser-import.md)."}, macos: {status: planned}}
   - {id: import.firefox.bookmarks, area: import, title: "Firefox: bookmarks", description: "Import bookmarks and folders from Firefox.", scope: shared, priority: must,
-     windows: {status: planned, notes: "No Firefox data importer yet (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: planned, notes: "No Firefox data importer yet (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
   - {id: import.firefox.history, area: import, title: "Firefox: history", description: "Import browsing history from Firefox.", scope: shared, priority: must,
      windows: {status: planned}, macos: {status: planned}}
   - {id: import.firefox.tabs, area: import, title: "Firefox: open tabs and sessions", description: "Import Firefox's saved session.", scope: shared, priority: should,
@@ -318,17 +329,17 @@ features:
   - {id: import.firefox.cookies, area: import, title: "Firefox: cookies and sign-ins", description: "Stay signed in to websites after switching from Firefox.", scope: shared, priority: later,
      windows: {status: planned}, macos: {status: planned}}
   - {id: import.safari.bookmarks, area: import, title: "Safari: bookmarks", description: "Import bookmarks from Safari.", scope: shared, priority: must,
-     windows: {status: partial, notes: "From Safari's export ZIP (browser-import.md)."}, macos: {status: planned, notes: "Read Safari's data directly, with the user's permission."}}
+     windows: {status: partial, notes: "From Safari's export ZIP (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
   - {id: import.safari.history, area: import, title: "Safari: history", description: "Import browsing history from Safari.", scope: shared, priority: must,
-     windows: {status: partial, notes: "From Safari's export ZIP; Safari exports only the latest visit per page (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "From Safari's export ZIP; Safari exports only the latest visit per page (browser-import.md)."}, macos: {status: partial, notes: "From Safari's export ZIP or its History.json (schema version 1), as on Windows: the latest visit per page; visits older than the history setting are left out. Tested with invented files; a real Safari export is not yet verified (test record 2026-11-30-m13-safety-reading-import.md)."}}
   - {id: import.safari.reading-list, area: import, title: "Safari: Reading List", description: "Import Safari's Reading List.", scope: shared, priority: should,
-     windows: {status: partial, notes: "From Safari's export (browser-import.md, reading-list.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "From Safari's export (browser-import.md, reading-list.md)."}, macos: {status: partial, notes: "From the com.apple.ReadingList folder in Safari's bookmarks export, imported as unread. Tested with invented files (test record 2026-11-30-m13-safety-reading-import.md)."}}
   - {id: import.safari.autofill, area: import, title: "Safari: addresses", description: "Import addresses from Safari and Contacts.", scope: shared, priority: should,
      windows: {status: partial, notes: "From a Contacts vCard 3 export (browser-import.md, address-import.md)."}, macos: {status: planned}}
   - {id: import.safari.extensions, area: import, title: "Safari: extension list", description: "See which extensions you used in Safari.", scope: windows, counterpart: import.safari-mac.extensions, priority: later,
      windows: {status: partial, notes: "Inventory from the export ZIP (browser-import.md)."}, macos: {status: n/a}}
   - {id: import.safari-mac.extensions, area: import, title: "Safari: web extensions", description: "Use the Safari web extensions you already have installed.", scope: macos, counterpart: import.safari.extensions, priority: should,
-     windows: {status: n/a}, macos: {status: planned, notes: "Through the system's web extension support."}, depends_on: [extensions.safari]}
+     windows: {status: n/a}, macos: {status: partial, notes: "Installed Safari web extensions are listed in Settings › Extensions and first-launch setup and can be turned on (test record 2026-11-30-m10-safari-extensions.md)."}, depends_on: [extensions.safari]}
   - {id: import.safari.tabs, area: import, title: "Safari: open tabs", description: "Import Safari's open tabs.", scope: shared, priority: later,
      windows: {status: n/a, notes: "Safari's export ZIP has no tabs (browser-import.md)."}, macos: {status: planned}}
   - id: import.passwords
@@ -400,7 +411,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "No automatic telemetry, upload or log attachment (saker-feedback.md)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md)."}
     privacy: No analytics or usage pings.
   - id: privacy.crash-reports
     area: privacy
@@ -418,7 +429,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit, notes: "The system WebKit blocks third-party cookies by default."}
+    macos: {status: done, engine: system-webkit, notes: "A cross-site iframe cannot set or read cookies (test record 2026-11-29-m7-capabilities.md)."}
   - id: privacy.partitioning
     area: privacy
     title: Storage partitioning
@@ -426,7 +437,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Cross-site iframe storage is partitioned from the same site at top level (test record 2026-11-29-m7-capabilities.md)."}
   - id: privacy.tracking-protection
     area: privacy
     title: Tracker and ad blocking
@@ -451,7 +462,7 @@ features:
     priority: should
     spec: https://privacycg.github.io/gpc-spec/
     windows: {status: planned}
-    macos: {status: planned}
+    macos: {status: planned, engine: system-webkit, notes: "navigator.globalPrivacyControl is undefined in the system WebKit (test record 2026-11-29-m7-capabilities.md)."}
   - id: privacy.referrer
     area: privacy
     title: Referrer trimming
@@ -467,7 +478,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, notes: "Needs non-persistent data stores per private window and a private-window mode (gap-analysis.md)."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "⇧⌘N; each private window has its own in-memory website data, records no history and is never restored (test record 2026-11-29-m5-tabs-and-windows.md)."}
   - id: privacy.site-data
     area: privacy
     title: Per-site permissions and data
@@ -475,7 +486,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Site information and remembered per-site permissions with reset; in alpha validation (site-information-permissions.md, saker-feature-changelog.md). Per-site data removal is not separate yet."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Settings › Websites lists remembered permissions and the sites storing data, each removable (test record 2026-11-29-m9-site-permissions.md)."}
 
   # ---------------------------------------------------------------- Security
   - id: security.engine-updates
@@ -518,7 +529,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned}
-    macos: {status: planned}
+    macos: {status: done, notes: "Setting (off by default): http pages are tried over https; without a secure version Saker asks before opening the http page (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: security.certificates
     area: security
     title: Connection and certificate details
@@ -526,7 +537,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Site information shows transport, mixed-content and legacy-TLS state and the real certificate chain; in alpha validation (site-information-permissions.md, saker-feature-changelog.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Padlock shows secure, partly insecure or not secure; Show Certificate opens the macOS certificate panel with the chain (test record 2026-11-29-m6-system-integration.md)."}
   - id: security.cert-errors
     area: security
     title: Certificate error pages
@@ -534,7 +545,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, notes: "Not measured."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "Untrusted certificates show This connection is not private, with no bypass (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: security.client-certs
     area: security
     title: Client certificates
@@ -558,7 +569,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Site information reports mixed content (site-information-permissions.md); blocking behaviour not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Insecure scripts are blocked on secure pages; insecure images appear upgraded (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: security.safe-browsing
     area: security
     title: Dangerous site warnings
@@ -566,7 +577,8 @@ features:
     scope: shared
     priority: should
     windows: {status: planned}
-    macos: {status: planned, notes: "The system WebKit can use Safe Browsing through Apple's service."}
+    macos: {status: done, engine: system-webkit, notes: "WebKit's Safe Browsing warnings, through Apple's service: a known phishing test page shows the Deceptive Website Warning. Settings › Privacy & Security › Warn about dangerous websites (on by default) (test record 2026-11-30-m13-safety-reading-import.md)."}
+    differences: "macOS: the App Sandbox needs a lookup exception for Safari's Safe Browsing service, approved 2026-11-30."
     privacy: Must use a privacy-preserving lookup (hashed prefixes), not full addresses.
     licensing: Any blocklist service must allow use in a third-party browser.
   - id: security.download-reputation
@@ -646,7 +658,8 @@ features:
     counterpart: extensions.firefox
     priority: must
     windows: {status: n/a, notes: "Windows uses Firefox extensions."}
-    macos: {status: planned, engine: system-webkit, notes: "Through the system WebKit's web extension support (WKWebExtension)."}
+    macos: {status: partial, engine: system-webkit, notes: "Installed Safari web extensions are found and run through WKWebExtension: blocking rules (uBlock Origin Lite), content scripts, options pages, private-window access, tab and window events. Native messaging to the extension's app is not available (test record 2026-11-30-m10-safari-extensions.md)."}
+    differences: "macOS: extensions that talk to their own app (native messaging, for example 1Password) do not fully work, because the system WebKit gives other browsers no public way to reach those apps."
   - id: extensions.store
     area: extensions
     title: Extension store and review
@@ -654,7 +667,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Local and official AMO registry, capability review and provider choice (implemented-capabilities.md E01, first-launch-extension-catalog.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Settings › Extensions lists Safari web extensions installed from the App Store; turning one on shows a review of its permissions and website access first (test record 2026-11-30-m10-safari-extensions.md)."}
+    differences: "macOS: extensions are installed from the App Store; Saker has no catalogue of its own, and first-launch setup suggests a few well-known Safari extensions by linking to their App Store pages."
   - id: extensions.toolbar
     area: extensions
     title: Toolbar buttons and popups
@@ -662,7 +676,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "action/browserAction with popups, badges and pinning; enable/disable missing (gap-analysis.md, implemented-capabilities.md E07)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off; pinning or hiding buttons is not yet available (test record 2026-11-30-m10-safari-extensions.md)."}
   - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: windows, priority: must,
      windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: windows, priority: must,
@@ -712,7 +726,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Named profiles from first-launch setup (saker-feature-changelog.md, first-launch-setup.md, profile-storage.md)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Create, rename and switch profiles (Saker › Profiles…, Switch to Profile, setup's first step); each has its own history, bookmarks, Reading List, settings, session, extensions and WebKit website data; switching saves and restarts Saker, as on Windows; up to 32 (test record 2026-11-30-m15-named-profiles.md)."}
   - id: profiles.guest
     area: profiles
     title: Guest profile
@@ -767,7 +781,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Media Foundation playback; progressive video and public YouTube play (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
     licensing: Decoded by the OS (Media Foundation, VideoToolbox); Saker ships no H.264 decoder.
   - id: media.hevc
     area: media
@@ -776,7 +790,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested; needs the Windows HEVC extension (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
     licensing: Windows decodes HEVC only with Microsoft's paid HEVC extension or hardware support.
   - id: media.vp9
     area: media
@@ -785,7 +799,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.av1
     area: media
     title: "Codec: AV1"
@@ -793,7 +807,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested; needs the Windows AV1 extension (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit, notes: "Hardware AV1 decode only on recent Apple Silicon."}
+    macos: {status: planned, engine: system-webkit, notes: "Not reported by the system WebKit on the test Mac, which has no AV1 decoder (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.aac
     area: media
     title: "Codec: AAC"
@@ -801,7 +815,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "AAC append and playback pass in the MSE fixture (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.opus
     area: media
     title: "Codec: Opus"
@@ -809,7 +823,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.hw-decode
     area: media
     title: Hardware video decoding
@@ -825,7 +839,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine; the MSE fixture passes sourceopen, append and play (project-status.md, windows-media-and-auth.md). Broad site playback not accepted."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "MediaSource and ManagedMediaSource present and accept the main codecs (test record 2026-11-29-m7-capabilities.md); streaming playback not yet tested."}
   - id: media.eme
     area: media
     title: Encrypted Media Extensions
@@ -833,7 +847,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, engine: own-webkit, notes: "Encrypted media is disabled in the engine build (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "FairPlay key system access granted (test record 2026-11-29-m7-capabilities.md); protected playback not yet tested."}
   - id: media.widevine
     area: media
     title: "DRM: Widevine"
@@ -851,7 +865,7 @@ features:
     counterpart: media.playready
     priority: should
     windows: {status: n/a, notes: "FairPlay is Apple-only."}
-    macos: {status: planned, engine: system-webkit, notes: "Comes with the macOS system WebKit."}
+    macos: {status: partial, engine: system-webkit, notes: "com.apple.fps key system access granted (test record 2026-11-29-m7-capabilities.md); protected playback not yet tested."}
     licensing: Provided by Apple with the system WebKit; no separate licence for the browser.
     depends_on: [media.eme]
   - id: media.playready
@@ -880,7 +894,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, notes: "No autoplay policy setting documented; not measured."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "Media with sound waits for a click by default, muted autoplay works; switch in Settings (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.fullscreen
     area: media
     title: Fullscreen
@@ -888,7 +902,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Browser and page fullscreen work; fullscreen inside a cross-process frame painted white in testing (implemented-capabilities.md B26, project-status.md)."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "Window full screen (macOS) and page element full screen with Escape to leave (test record 2026-11-29-m6-system-integration.md)."}
   - id: media.pip
     area: media
     title: Picture-in-picture
@@ -896,7 +910,8 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Floating resizable player with controls and Back to tab (picture-in-picture.md, saker-feature-changelog.md). Dragging, high-DPI and background-tab cases not yet tested."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Websites' picture-in-picture requests open the system's floating player; leaving it with the video still playing selects the video's tab and window; a tab in picture in picture never sleeps. The player's own return and close buttons were not clicked in testing (test record 2026-11-30-m11-pip-and-branding.md)."}
+    differences: "macOS: uses the system's picture-in-picture window and its controls (play/pause, return, close) rather than a player of Saker's own. The system WebKit enables it only through a private preference, so a future macOS could remove it."
   - id: media.background-audio
     area: media
     title: Background audio and media keys
@@ -912,7 +927,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine with WASAPI output; the API starts, audible output not yet accepted (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "AudioContext runs (test record 2026-11-29-m7-capabilities.md)."}
 
   # ---------------------------------------------------------------- Web platform
   - id: web.webrtc
@@ -922,7 +937,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "Not enabled; Windows libwebrtc prerequisite in progress (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "RTCPeerConnection present (test record 2026-11-29-m7-capabilities.md); camera and microphone go through the per-site prompt (test record 2026-11-29-m9-site-permissions.md). A call not yet tested."}
     depends_on: [web.camera-mic]
   - id: web.camera-mic
     area: web
@@ -931,7 +946,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "MediaStream is disabled; a camera reader is in source (windows-media-and-auth.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Per-site prompt (Allow once, Block, Not now, Remember for this site) after macOS grants the app access; Block and remembered Block tested (test record 2026-11-29-m9-site-permissions.md). Granting and the microphone not yet tested."}
   - id: web.screen-capture
     area: web
     title: Screen sharing
@@ -939,7 +954,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, engine: own-webkit, notes: "Backlog item (functionality-backlog.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: planned, engine: system-webkit, notes: "getDisplayMedia is absent in Saker so far (test record 2026-11-29-m7-capabilities.md)."}
     depends_on: [web.webrtc]
   - id: web.webgl
     area: web
@@ -948,7 +963,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "WebGL renders in app checks (project-status.md, windows-renderer-sandbox.md); conformance not run."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "WebGL and WebGL2 contexts created (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.webgpu
     area: web
     title: WebGPU
@@ -956,7 +971,7 @@ features:
     scope: shared
     priority: later
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebGPU adapter obtained (test record 2026-11-29-m7-capabilities.md); rendering not yet tested."}
   - id: web.webauthn
     area: web
     title: WebAuthn and passkeys
@@ -964,7 +979,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine through Windows webauthn.dll; no full sign-in ceremony accepted yet (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebAuthn API present; sign-in with a passkey not yet tested (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.service-workers
     area: web
     title: Service workers
@@ -972,7 +987,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "Kept off in the current engine configuration (project-status.md). Dedicated workers pass WPT (web-platform-tests.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "A service worker registers on a secure local origin (test record 2026-11-29-m7-capabilities.md); offline and fetch handling not yet tested."}
   - id: web.push
     area: web
     title: Web push notifications
@@ -980,7 +995,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, engine: own-webkit}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: planned, engine: system-webkit, notes: "The Push API is not exposed to Saker's web views (test record 2026-11-29-m7-capabilities.md)."}
     depends_on: [web.service-workers, os.notifications]
   - id: web.notifications
     area: web
@@ -1006,7 +1021,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "storage.estimate reports about 19 GB; persist() returns false (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.geolocation
     area: web
     title: Geolocation
@@ -1014,7 +1029,8 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, engine: own-webkit, notes: "Windows Geolocator starts only after the site permission is granted (site-information-permissions.md); in alpha validation."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: n/a, engine: system-webkit, notes: "The system WebKit refuses location requests in apps on macOS; granting needs private API (test record 2026-11-29-m9-site-permissions.md)."}
+    differences: "macOS: websites cannot get the location, because the system WebKit offers no public way for a browser app to allow it."
     privacy: Location is requested from the OS only after the user allows the site.
   - id: web.clipboard
     area: web
@@ -1023,7 +1039,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Clipboard API present (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.gamepad
     area: web
     title: Gamepad
@@ -1031,7 +1047,7 @@ features:
     scope: shared
     priority: later
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Gamepad API present (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.file-system
     area: web
     title: File system access (origin private)
@@ -1039,7 +1055,7 @@ features:
     scope: shared
     priority: later
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Origin private file system write and read back (test record 2026-11-29-m7-capabilities.md)."}
     differences: WebKit implements the origin private file system but not the showOpenFilePicker/showSaveFilePicker pickers.
   - id: web.device-apis
     area: web
@@ -1056,7 +1072,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Web fonts render in app checks (project-status.md); colour emoji not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "System fonts and colour emoji (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.hdr
     area: web
     title: HDR video and images
@@ -1072,7 +1088,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Native form controls draw light and dark (website-controls.md); prefers-color-scheme not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "Pages follow the system light or dark appearance (test record 2026-11-28-m1-browser-shell.md)."}
   - id: web.workers
     area: web
     title: Dedicated workers
@@ -1080,7 +1096,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, engine: own-webkit, notes: "17 worker test URLs, 98/98 subtests pass (web-platform-tests.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "A dedicated worker ran and replied (test record 2026-11-29-m7-capabilities.md)."}
 
   # ---------------------------------------------------------------- OS integration
   - id: os.default-browser
@@ -1090,7 +1106,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Saker declares http/https and opens links from other apps as tabs; Settings offers Make Saker the Default Browser (test record 2026-11-29-m6-system-integration.md). The button itself was not exercised."}
   - id: os.handlers
     area: os
     title: Protocol and file handlers
@@ -1098,7 +1114,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Outgoing external-protocol handoff with control (implemented-capabilities.md B15); registering Saker as a handler is not built."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Opens web links and HTML files from other apps; hands mailto: and other links to their app after confirmation, only for clicked or typed links (test record 2026-11-29-m6-system-integration.md). PDF files are not declared yet."}
     depends_on: [os.default-browser]
   - id: os.jump-list
     area: os
@@ -1117,7 +1133,7 @@ features:
     counterpart: os.jump-list
     priority: should
     windows: {status: n/a}
-    macos: {status: planned}
+    macos: {status: partial, notes: "New Window and New Private Window in the Dock menu (test record 2026-11-29-m8-security-and-resilience.md); not yet clicked in testing."}
   - id: os.notifications
     area: os
     title: System notifications
@@ -1150,7 +1166,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, notes: "Disabled in the current WebKit build; Windows hooks are stubs (browser-import.md)."}
-    macos: {status: planned, engine: system-webkit, notes: "The system WebKit uses NSSpellChecker."}
+    macos: {status: done, engine: system-webkit, notes: "Check Spelling While Typing on by default, with Edit › Spelling and Grammar (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: os.dictation
     area: os
     title: Dictation
@@ -1184,7 +1200,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, notes: "No built-in viewer (the engine has no PDF plugin); PDFs download and can open in the system PDF app (documents-and-printing.md)."}
-    macos: {status: planned, engine: system-webkit, notes: "The system WebKit shows PDFs with PDFKit."}
+    macos: {status: done, engine: system-webkit, notes: "PDFs open in WebKit's PDF view with zoom and download (test record 2026-11-29-m7-capabilities.md)."}
   - id: tools.reader
     area: tools
     title: Reader mode
@@ -1241,7 +1257,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Choice in first-launch setup and Settings, plus custom engines (first-launch-setup.md, custom-search-engines.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Choice at first launch and in Settings: none, DuckDuckGo, Google, Bing, Brave Search (test record 2026-11-29-m4-settings-and-data.md). Custom search engines are not built."}
   - id: tools.suggestion-privacy
     area: tools
     title: Search suggestion privacy
@@ -1341,7 +1357,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Renderer failure and reload recovery (implemented-capabilities.md B11)."}
-    macos: {status: planned}
+    macos: {status: done, engine: system-webkit, notes: "A crashed page shows Page renderer stopped with Reload page, keeping its address (test record 2026-11-29-m5-tabs-and-windows.md)."}
   - id: reliability.session-recovery
     area: reliability
     title: Crash and session recovery
@@ -1349,7 +1365,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Session metadata restores at startup; damaged profile files are set aside (implemented-capabilities.md B21, profile-storage.md). Recovery after a hard crash not measured."}
-    macos: {status: planned}
+    macos: {status: done, notes: "The session is saved continuously; after a forced kill, windows and tabs came back (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: reliability.extension-faults
     area: reliability
     title: Extension fault isolation
@@ -1457,7 +1473,7 @@ features:
     counterpart: distribution.windows-arch
     priority: must
     windows: {status: n/a}
-    macos: {status: planned}
+    macos: {status: n/a, notes: "Apple Silicon only: Saker needs macOS 27, which does not run on Intel Macs."}
   - id: distribution.min-os
     area: distribution
     title: Minimum OS version
@@ -1465,7 +1481,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Windows 11 (saker-feature-changelog.md)."}
-    macos: {status: planned, notes: "To be decided; the system WebKit version follows the OS."}
+    macos: {status: planned, notes: "macOS 27; the system WebKit version follows the OS."}
     differences: On macOS the minimum OS also fixes the oldest WebKit Saker runs on.
 
   # ---------------------------------------------------------------- Quality targets
@@ -1530,7 +1546,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, engine: own-webkit, notes: "F12 and Inspect Element work in the installed build (page-tools.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Pages can be inspected from Safari’s Develop menu when allowed in Settings (off by default) (test record 2026-11-29-m6-system-integration.md). Attaching from Safari not yet checked."}
+    differences: "macOS: the system WebKit has no public in-app inspector, so Web Inspector runs from Safari’s Develop menu instead of F12 or Inspect Element."
   - id: developer.view-source
     area: developer
     title: View source
@@ -1538,7 +1555,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Page source (implemented-capabilities.md B25)."}
-    macos: {status: planned}
+    macos: {status: done, notes: "View › View Source shows the original HTML from WebKit’s web archive (test record 2026-11-29-m6-system-integration.md)."}
   - id: developer.feedback
     area: developer
     title: Send feedback
