@@ -279,15 +279,15 @@ features:
   # ---------------------------------------------------------------- Import (browser x data type)
   # Windows imports from Chrome and Edge profiles or their exports, and from Safari's export ZIP.
   - {id: import.chrome.bookmarks, area: import, title: "Chrome: bookmarks", description: "Import bookmarks and folders from Chrome.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
+     windows: {status: partial, notes: "Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md)."}, macos: {status: partial, notes: "From the profile folder (Bookmarks JSON) through File › Import from Chrome or Edge, or an exported HTML file. The profile reader was checked against this Mac's real Chrome profile and with invented data (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.chrome.history, area: import, title: "Chrome: history", description: "Import browsing history from Chrome.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md)."}, macos: {status: partial, notes: "Chrome's history JSON export (Browser History) through File › Import Browsing Data; tested with invented data. Reading Chrome's own profile database is not built (test record 2026-11-30-m13-safety-reading-import.md)."}}
+     windows: {status: partial, notes: "Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md)."}, macos: {status: partial, notes: "Every visit from a private copy of the profile's History database (most recent 200,000), or Chrome's history JSON export. Read this Mac's real Chrome profile (47 visits shown for review, not imported) and imported invented data (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.chrome.tabs, area: import, title: "Chrome: open tabs and sessions", description: "Import a saved Chrome session and open its tabs.", scope: shared, priority: should,
      windows: {status: partial, notes: "Explicitly selected cleartext session files only; encrypted sessions are refused (browser-import.md, session-import.md)."}, macos: {status: planned}}
   - {id: import.chrome.autofill, area: import, title: "Chrome: addresses and form data", description: "Import saved addresses and form entries from Chrome.", scope: shared, priority: should,
      windows: {status: partial, notes: "Specific Web Data schema versions only (browser-import.md, address-import.md, chromium-form-history.md)."}, macos: {status: planned}}
   - {id: import.chrome.settings, area: import, title: "Chrome: search engines and settings", description: "Import the search engine choice, custom search engines and download folder from Chrome.", scope: shared, priority: should,
-     windows: {status: partial, notes: "Four built-in search providers, custom engines and download folder; other settings are not imported (search-provider-import.md, custom-search-engines.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Four built-in search providers, custom engines and download folder; other settings are not imported (search-provider-import.md, custom-search-engines.md)."}, macos: {status: partial, notes: "The stored default search engine from Preferences, only when exactly a built-in provider, as on Windows. Custom search engines and the download folder are not imported (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.chrome.extensions, area: import, title: "Chrome: extension list", description: "See which extensions you used in Chrome, to find Saker equivalents.", scope: shared, priority: later,
      windows: {status: partial, notes: "Inventory only; no package conversion or extension data (browser-import.md)."}, macos: {status: planned}}
   - {id: import.chrome.reading-list, area: import, title: "Chrome: Reading List", description: "Import Chrome's Reading List.", scope: shared, priority: later,
@@ -297,15 +297,15 @@ features:
   - {id: import.chrome.cookies, area: import, title: "Chrome: cookies and sign-ins", description: "Stay signed in to websites after switching from Chrome.", scope: shared, priority: later,
      windows: {status: planned, notes: "No adapter; Chrome encrypts cookies and device-bound sessions need fresh sign-in (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.bookmarks, area: import, title: "Edge: bookmarks", description: "Import favourites and folders from Edge.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified."}}
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same profile-folder reader as Chrome, or an exported HTML file; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.edge.history, area: import, title: "Edge: history", description: "Import browsing history from Edge.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same History reader as Chrome; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.edge.tabs, area: import, title: "Edge: open tabs and sessions", description: "Import a saved Edge session and open its tabs.", scope: shared, priority: should,
      windows: {status: partial, notes: "Cleartext session files only (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.autofill, area: import, title: "Edge: addresses and form data", description: "Import saved addresses and form entries from Edge.", scope: shared, priority: should,
      windows: {status: partial, notes: "Specific Web Data schema versions only (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.settings, area: import, title: "Edge: search engines and settings", description: "Import the search engine choice, custom search engines and download folder from Edge.", scope: shared, priority: should,
-     windows: {status: partial, notes: "Same subset as Chrome (search-provider-import.md, custom-search-engines.md)."}, macos: {status: planned}}
+     windows: {status: partial, notes: "Same subset as Chrome (search-provider-import.md, custom-search-engines.md)."}, macos: {status: partial, notes: "Same search-engine rule as Chrome; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md)."}}
   - {id: import.edge.extensions, area: import, title: "Edge: extension list", description: "See which extensions you used in Edge.", scope: shared, priority: later,
      windows: {status: partial, notes: "Inventory only (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.reading-list, area: import, title: "Edge: Reading List", description: "Import Edge's reading list.", scope: shared, priority: later,
@@ -919,7 +919,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "No system media controls integration documented."}
-    macos: {status: planned, notes: "Now Playing and media keys."}
+    macos: {status: partial, engine: system-webkit, notes: "WebKit makes Saker the system's Now Playing app with the page's title and duration (also in the sandbox) and supports the Media Session API; a pause command reached the page in a probe; audio keeps playing in background tabs. Pressing the media keys in Saker itself not yet checked (test record 2026-11-30-m16-access-import-media.md)."}
   - id: media.web-audio
     area: media
     title: Web Audio
@@ -1331,7 +1331,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Every toolbar control is also in a menu with shortcuts (downloads, connection information, tab search, extensions); sheets answer Return and Escape. Tab-key order with macOS Full Keyboard Access not yet walked through (test record 2026-11-30-m16-access-import-media.md)."}
   - id: accessibility.screen-readers
     area: accessibility
     title: Screen readers
@@ -1339,7 +1339,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, notes: "Narrator page semantics not verified (functionality-backlog.md F33, next-milestones.md)."}
-    macos: {status: planned, notes: "VoiceOver."}
+    macos: {status: partial, notes: "Every window's controls were checked for VoiceOver names and fixed where several looked alike (Remove, Options, private-window switches); setup steps and address suggestions are announced. Not yet checked by listening with VoiceOver itself (test record 2026-11-30-m16-access-import-media.md)."}
   - id: accessibility.contrast
     area: accessibility
     title: High contrast and text size

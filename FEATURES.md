@@ -32,7 +32,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Browsing core](#browsing-core) | 15 | 14 | 1 | 0 | 10 | 5 | 0 |
 | [Tabs](#tabs) | 8 | 5 | 2 | 1 | 6 | 1 | 1 |
 | [Browsing data](#browsing-data) | 5 | 3 | 1 | 1 | 3 | 2 | 0 |
-| [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 8 | 22 |
+| [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 11 | 19 |
 | [Passwords and autofill](#passwords-and-autofill) | 6 | 0 | 3 | 1 | 0 | 0 | 5 |
 | [Privacy](#privacy) | 10 | 1 | 2 | 3 | 5 | 0 | 5 |
 | [Security](#security) | 12 | 2 | 2 | 4 | 5 | 0 | 6 |
@@ -40,19 +40,19 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 3 | 0 |
 | [Profiles](#profiles) | 2 | 1 | 0 | 1 | 1 | 0 | 1 |
 | [Updates](#updates) | 4 | 0 | 4 | 0 | 0 | 0 | 4 |
-| [Media](#media) | 18 | 1 | 5 | 3 | 3 | 9 | 4 |
+| [Media](#media) | 18 | 1 | 5 | 3 | 3 | 10 | 3 |
 | [Web platform](#web-platform) | 20 | 1 | 4 | 6 | 5 | 8 | 5 |
 | [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 3 | 6 |
 | [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 1 | 1 | 7 |
 | [Sync](#sync) | 2 | 0 | 0 | 2 | 0 | 0 | 2 |
 | [Languages](#languages) | 4 | 0 | 0 | 2 | 0 | 0 | 4 |
-| [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 0 | 0 | 3 |
+| [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 0 | 2 | 1 |
 | [Reliability](#reliability) | 5 | 2 | 1 | 1 | 2 | 0 | 2 |
 | [Management](#management) | 4 | 0 | 0 | 3 | 0 | 0 | 3 |
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 0 | 0 | 2 |
 | [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 0 | 6 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **43** | **41** | **96** |
+| **Total** | **217** | **38** | **69** | **60** | **43** | **47** | **90** |
 
 ## Browsing core
 
@@ -101,20 +101,20 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Chrome: bookmarks**<br>Import bookmarks and folders from Chrome. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md).<br>**macOS:** From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified. |
-| **Chrome: history**<br>Import browsing history from Chrome. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md).<br>**macOS:** Chrome's history JSON export (Browser History) through File › Import Browsing Data; tested with invented data. Reading Chrome's own profile database is not built (test record 2026-11-30-m13-safety-reading-import.md). |
+| **Chrome: bookmarks**<br>Import bookmarks and folders from Chrome. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Exported HTML or profile bookmark JSON; encrypted bookmark files are left out. Tested with invented data, not yet with real profiles (browser-import.md).<br>**macOS:** From the profile folder (Bookmarks JSON) through File › Import from Chrome or Edge, or an exported HTML file. The profile reader was checked against this Mac's real Chrome profile and with invented data (test record 2026-11-30-m16-access-import-media.md). |
+| **Chrome: history**<br>Import browsing history from Chrome. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Read-only copy of the History database or Chrome's history JSON; invented-data tests (browser-import.md).<br>**macOS:** Every visit from a private copy of the profile's History database (most recent 200,000), or Chrome's history JSON export. Read this Mac's real Chrome profile (47 visits shown for review, not imported) and imported invented data (test record 2026-11-30-m16-access-import-media.md). |
 | **Chrome: open tabs and sessions**<br>Import a saved Chrome session and open its tabs. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Explicitly selected cleartext session files only; encrypted sessions are refused (browser-import.md, session-import.md). |
 | **Chrome: addresses and form data**<br>Import saved addresses and form entries from Chrome. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Specific Web Data schema versions only (browser-import.md, address-import.md, chromium-form-history.md). |
-| **Chrome: search engines and settings**<br>Import the search engine choice, custom search engines and download folder from Chrome. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Four built-in search providers, custom engines and download folder; other settings are not imported (search-provider-import.md, custom-search-engines.md). |
+| **Chrome: search engines and settings**<br>Import the search engine choice, custom search engines and download folder from Chrome. | Shared | 🟡 Partial | 🟡 Partial | Should | **Windows:** Four built-in search providers, custom engines and download folder; other settings are not imported (search-provider-import.md, custom-search-engines.md).<br>**macOS:** The stored default search engine from Preferences, only when exactly a built-in provider, as on Windows. Custom search engines and the download folder are not imported (test record 2026-11-30-m16-access-import-media.md). |
 | **Chrome: extension list**<br>See which extensions you used in Chrome, to find Saker equivalents. | Shared | 🟡 Partial | 🗓️ Planned | Later | **Windows:** Inventory only; no package conversion or extension data (browser-import.md). |
 | **Chrome: Reading List**<br>Import Chrome's Reading List. | Shared | 🟡 Partial | 🗓️ Planned | Later | **Windows:** Through a companion export; no direct profile adapter (reading-list.md, browser-import.md). |
 | **Chrome: download history**<br>Import the list of past downloads from Chrome. | Shared | 🟡 Partial | 🗓️ Planned | Later | **Windows:** Opt-in, into a separate searchable archive; files are not copied (download-history-import.md). |
 | **Chrome: cookies and sign-ins**<br>Stay signed in to websites after switching from Chrome. | Shared | 🗓️ Planned | 🗓️ Planned | Later | **Windows:** No adapter; Chrome encrypts cookies and device-bound sessions need fresh sign-in (browser-import.md). |
-| **Edge: bookmarks**<br>Import favourites and folders from Edge. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Same Chromium routes as Chrome (browser-import.md).<br>**macOS:** From the exported bookmark HTML file or Safari's export ZIP, with nested folders (test record 2026-11-29-m7-capabilities.md, test record 2026-11-30-m13-safety-reading-import.md). Tested with invented files; a real Safari export is not yet verified. |
-| **Edge: history**<br>Import browsing history from Edge. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Same Chromium routes as Chrome (browser-import.md). |
+| **Edge: bookmarks**<br>Import favourites and folders from Edge. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Same Chromium routes as Chrome (browser-import.md).<br>**macOS:** Same profile-folder reader as Chrome, or an exported HTML file; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md). |
+| **Edge: history**<br>Import browsing history from Edge. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Same Chromium routes as Chrome (browser-import.md).<br>**macOS:** Same History reader as Chrome; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md). |
 | **Edge: open tabs and sessions**<br>Import a saved Edge session and open its tabs. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Cleartext session files only (browser-import.md). |
 | **Edge: addresses and form data**<br>Import saved addresses and form entries from Edge. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Specific Web Data schema versions only (browser-import.md). |
-| **Edge: search engines and settings**<br>Import the search engine choice, custom search engines and download folder from Edge. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Same subset as Chrome (search-provider-import.md, custom-search-engines.md). |
+| **Edge: search engines and settings**<br>Import the search engine choice, custom search engines and download folder from Edge. | Shared | 🟡 Partial | 🟡 Partial | Should | **Windows:** Same subset as Chrome (search-provider-import.md, custom-search-engines.md).<br>**macOS:** Same search-engine rule as Chrome; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md). |
 | **Edge: extension list**<br>See which extensions you used in Edge. | Shared | 🟡 Partial | 🗓️ Planned | Later | **Windows:** Inventory only (browser-import.md). |
 | **Edge: Reading List**<br>Import Edge's reading list. | Shared | ❔ Unknown | 🗓️ Planned | Later | **Windows:** The companion route was tested with Chrome only (reading-list.md). |
 | **Edge: download history**<br>Import the list of past downloads from Edge. | Shared | 🟡 Partial | 🗓️ Planned | Later | **Windows:** Opt-in separate archive (download-history-import.md). |
@@ -254,7 +254,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Autoplay control**<br>Block video with sound from playing on its own, per site. | Shared | ❔ Unknown | ✅ Done | Should | **Windows:** No autoplay policy setting documented; not measured.<br>**macOS:** Media with sound waits for a click by default, muted autoplay works; switch in Settings (test record 2026-11-29-m7-capabilities.md). |
 | **Fullscreen**<br>Browser fullscreen and page (video) fullscreen. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Browser and page fullscreen work; fullscreen inside a cross-process frame painted white in testing (implemented-capabilities.md B26, project-status.md).<br>**macOS:** Window full screen (macOS) and page element full screen with Escape to leave (test record 2026-11-29-m6-system-integration.md). |
 | **Picture-in-picture**<br>Keep a video playing in a floating window with controls and a return-to-tab button. | Shared | ✅ Done | 🟡 Partial | Should | **Windows:** Floating resizable player with controls and Back to tab (picture-in-picture.md, saker-feature-changelog.md). Dragging, high-DPI and background-tab cases not yet tested.<br>**macOS:** Websites' picture-in-picture requests open the system's floating player; leaving it with the video still playing selects the video's tab and window; a tab in picture in picture never sleeps. The player's own return and close buttons were not clicked in testing (test record 2026-11-30-m11-pip-and-branding.md).<br>**Differences:** macOS: uses the system's picture-in-picture window and its controls (play/pause, return, close) rather than a player of Saker's own. The system WebKit enables it only through a private preference, so a future macOS could remove it. |
-| **Background audio and media keys**<br>Keep audio playing in the background, controlled by keyboard media keys and the system media overlay. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Windows:** No system media controls integration documented.<br>**macOS:** Now Playing and media keys. |
+| **Background audio and media keys**<br>Keep audio playing in the background, controlled by keyboard media keys and the system media overlay. | Shared | 🗓️ Planned | 🟡 Partial | Should | **Windows:** No system media controls integration documented.<br>**macOS:** WebKit makes Saker the system's Now Playing app with the page's title and duration (also in the sandbox) and supports the Media Session API; a pause command reached the page in a probe; audio keeps playing in background tabs. Pressing the media keys in Saker itself not yet checked (test record 2026-11-30-m16-access-import-media.md). |
 | **Web Audio**<br>The Web Audio API for games, music and calls. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Enabled in the current engine with WASAPI output; the API starts, audible output not yet accepted (windows-media-and-auth.md, project-status.md).<br>**macOS:** AudioContext runs (test record 2026-11-29-m7-capabilities.md). |
 
 ## Web platform
@@ -332,8 +332,8 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Keyboard access**<br>Reach every control with the keyboard, with visible focus. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33). |
-| **Screen readers**<br>Narrator, NVDA, JAWS and VoiceOver can read the interface and pages. | Shared | ❔ Unknown | 🗓️ Planned | Must | **Windows:** Narrator page semantics not verified (functionality-backlog.md F33, next-milestones.md).<br>**macOS:** VoiceOver. |
+| **Keyboard access**<br>Reach every control with the keyboard, with visible focus. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33).<br>**macOS:** Every toolbar control is also in a menu with shortcuts (downloads, connection information, tab search, extensions); sheets answer Return and Escape. Tab-key order with macOS Full Keyboard Access not yet walked through (test record 2026-11-30-m16-access-import-media.md). |
+| **Screen readers**<br>Narrator, NVDA, JAWS and VoiceOver can read the interface and pages. | Shared | ❔ Unknown | 🟡 Partial | Must | **Windows:** Narrator page semantics not verified (functionality-backlog.md F33, next-milestones.md).<br>**macOS:** Every window's controls were checked for VoiceOver names and fixed where several looked alike (Remove, Options, private-window switches); setup steps and address suggestions are announced. Not yet checked by listening with VoiceOver itself (test record 2026-11-30-m16-access-import-media.md). |
 | **High contrast and text size**<br>The interface follows contrast themes and larger text settings. | Shared | ❔ Unknown | 🗓️ Planned | Must | **Windows:** Not verified (functionality-backlog.md F33).<br>**macOS:** Increase Contrast and Dynamic Type equivalents. |
 
 ## Reliability
