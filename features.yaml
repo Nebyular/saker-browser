@@ -1502,7 +1502,7 @@ features:
     priority: must
     test: https://browserbench.org/Speedometer3.1/
     windows: {status: partial, engine: own-webkit, notes: "Speedometer 3.1 about 21.0 against Edge 28.0 on the same machine; about 25% behind (performance-and-power.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "Speedometer 3.1: 41.9 ± 4.4 (optimised build, 1200×800 window, extensions off, M-series Mac). No Safari comparison run (test record 2026-12-01-m18-measure-privacy-access.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "Speedometer 3.1: 41.9 ± 4.4 (optimised build, 1200×800 window, extensions off, M-series Mac). Against Safari 27.2 on the same Mac, both with their extensions on, one run each: Saker 38.3 ± 2.6, Safari 33.4 ± 3.0 (test record 2026-12-01-m19-safari-benchmarks.md)."}
   - id: quality.jetstream
     area: quality
     title: JetStream
@@ -1511,7 +1511,7 @@ features:
     priority: should
     test: https://browserbench.org/JetStream/
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: partial, engine: system-webkit, notes: "JetStream 3.0: 318.84 (optimised build, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "JetStream 3.0: 318.84 (optimised build, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md). Against Safari 27.2, both with extensions on, one run each: Saker 333.45, Safari 257.69 (test record 2026-12-01-m19-safari-benchmarks.md)."}
   - id: quality.motionmark
     area: quality
     title: MotionMark
