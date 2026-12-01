@@ -368,7 +368,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "1Password desktop connection through native messaging; pairing is still being validated (1password-integration.md, saker-feature-changelog.md)."}
-    macos: {status: planned}
+    macos: {status: planned, notes: "The Safari route is closed to other browsers: loading Safari extension add-ons needs an Apple-private entitlement. The Windows route (1Password's own browser helper) answers an unsandboxed caller but not one in the App Sandbox, and needs a Developer ID-signed Saker added in 1Password (research note 2026-12-01-1password-app-link.md)."}
   - id: passwords.builtin
     area: passwords
     title: Built-in password manager
