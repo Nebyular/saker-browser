@@ -368,7 +368,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "1Password desktop connection through native messaging; pairing is still being validated (1password-integration.md, saker-feature-changelog.md)."}
-    macos: {status: planned, notes: "The Safari route is closed to other browsers: loading Safari extension add-ons needs an Apple-private entitlement. The Windows route (1Password's own browser helper) answers an unsandboxed caller but not one in the App Sandbox, and needs a Developer ID-signed Saker added in 1Password (research note 2026-12-01-1password-app-link.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "1Password's Firefox extension, added from its package, reaches the 1Password app's host through Saker's native messaging helper; 1Password then refuses unsigned browsers (UnknownBrowser), so pairing needs a Developer ID-signed Saker added in 1Password (test record 2026-12-01-m20-native-messaging.md; research note 2026-12-01-1password-app-link.md)."}
   - id: passwords.builtin
     area: passwords
     title: Built-in password manager
@@ -659,7 +659,7 @@ features:
     priority: must
     windows: {status: n/a, notes: "Windows uses Firefox extensions."}
     macos: {status: partial, engine: system-webkit, notes: "Installed Safari web extensions are found and run through WKWebExtension: blocking rules (uBlock Origin Lite), content scripts, options pages, private-window access, tab and window events. Native messaging to the extension's app is not available (test record 2026-11-30-m10-safari-extensions.md)."}
-    differences: "macOS: extensions that talk to their own app (native messaging, for example 1Password) do not fully work, because the system WebKit gives other browsers no public way to reach those apps."
+    differences: "macOS: Safari web extensions cannot reach their own app (only Safari may load those add-ons). Extensions that need their desktop app, such as 1Password, run from their Firefox package instead, added in Settings › Extensions; Saker adds a script that stands in for extension APIs the system WebKit lacks."
   - id: extensions.store
     area: extensions
     title: Extension store and review
@@ -711,8 +711,8 @@ features:
      windows: {status: planned, notes: "Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.privacy-proxy, area: extensions, title: "API: privacy, proxy, browsingData", description: "Extensions can change privacy settings, proxies and clear data.", scope: windows, priority: later,
      windows: {status: partial, notes: "Five privacy settings only; proxy and browsingData missing (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.native-messaging, area: extensions, title: "API: native messaging", description: "Extensions can talk to a desktop app, such as a password manager.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.native-messaging, area: extensions, title: "API: native messaging", description: "Extensions can talk to a desktop app, such as a password manager.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md)."}, macos: {status: partial, engine: system-webkit, notes: "For extensions added from Firefox packages: connectNative and sendNativeMessage are relayed to Firefox-registered hosts through an XPC helper outside the App Sandbox; only hosts signed through Apple are started (test record 2026-12-01-m20-native-messaging.md)."}}
   - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: windows, priority: should,
      windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: windows, priority: later,
