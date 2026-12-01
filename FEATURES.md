@@ -34,7 +34,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Browsing data](#browsing-data) | 5 | 3 | 1 | 1 | 3 | 2 | 0 |
 | [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 11 | 19 |
 | [Passwords and autofill](#passwords-and-autofill) | 6 | 0 | 3 | 1 | 0 | 0 | 5 |
-| [Privacy](#privacy) | 10 | 1 | 2 | 3 | 5 | 0 | 5 |
+| [Privacy](#privacy) | 10 | 1 | 2 | 3 | 6 | 1 | 3 |
 | [Security](#security) | 12 | 2 | 2 | 4 | 5 | 0 | 6 |
 | [Networking](#networking) | 6 | 0 | 0 | 3 | 0 | 0 | 6 |
 | [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 3 | 0 |
@@ -45,14 +45,14 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 3 | 6 |
 | [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 1 | 1 | 7 |
 | [Sync](#sync) | 2 | 0 | 0 | 2 | 0 | 0 | 2 |
-| [Languages](#languages) | 4 | 0 | 0 | 2 | 0 | 0 | 4 |
-| [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 0 | 2 | 1 |
+| [Languages](#languages) | 4 | 0 | 0 | 2 | 0 | 0 | 3 |
+| [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 0 | 3 | 0 |
 | [Reliability](#reliability) | 5 | 2 | 1 | 1 | 2 | 0 | 2 |
 | [Management](#management) | 4 | 0 | 0 | 3 | 0 | 0 | 3 |
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 0 | 0 | 2 |
-| [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 0 | 6 |
+| [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 5 | 1 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **43** | **47** | **90** |
+| **Total** | **217** | **38** | **69** | **60** | **44** | **54** | **81** |
 
 ## Browsing core
 
@@ -84,7 +84,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Mute a tab**<br>Silence a tab that plays sound. | Shared | ✅ Done | ✅ Done | Should | **Windows:** Audio mute (implemented-capabilities.md B26).<br>**macOS:** Speaker on tabs playing sound, crossed out when muted; mute from the speaker, the tab menu or Window › Mute Tab (⌃⌘M); kept through sleep and restarts and reported to extensions (test record 2026-11-30-m14-tab-mute.md).<br>**Differences:** macOS: the system WebKit has no public mute, so Saker uses WebKit's private page-mute state; a future macOS could remove it. |
 | **Sleeping tabs**<br>Unused tabs are put to sleep to save memory and power, and wake when you return. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Manual discard/restore with activity guards only; automatic sleeping is not built (implemented-capabilities.md B29, resource-controls.md, performance-and-power.md).<br>**macOS:** Sleep Tab, and automatic sleeping of background tabs unused for a set time (60 minutes by default); tabs playing media stay awake (test record 2026-11-29-m8-security-and-resilience.md). |
 | **Reopen closed tabs**<br>Bring back recently closed tabs with their back and forward history. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Works within the window; the list is memory-only and is lost on restart (implemented-capabilities.md B05).<br>**macOS:** ⌘⇧T reopens the last 10 closed tabs of the window with back/forward history; the list is memory-only, as on Windows (test record 2026-11-29-m3-browsing-data.md). |
-| **Session restore**<br>Tabs and windows come back when Saker starts; background tabs load only when selected. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Session metadata and startup restoration with deferred background tabs, tested with 500 tabs (implemented-capabilities.md B21, performance-and-power.md). Form contents are not restored.<br>**macOS:** Windows and tabs come back with back/forward history; background tabs load when selected; can be turned off in Settings (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md). Only small sessions tested. |
+| **Session restore**<br>Tabs and windows come back when Saker starts; background tabs load only when selected. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Session metadata and startup restoration with deferred background tabs, tested with 500 tabs (implemented-capabilities.md B21, performance-and-power.md). Form contents are not restored.<br>**macOS:** Windows and tabs come back with back/forward history; background tabs load when selected; can be turned off in Settings (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md). Only small sessions tested. Closing the last window keeps its tabs for next time, as on Windows (test record 2026-12-01-m18-measure-privacy-access.md). |
 | **Tab groups**<br>Group tabs under a name and colour, and collapse a group. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Windows:** No tab groups in the shell (gap-analysis.md). |
 
 ## Browsing data
@@ -154,9 +154,9 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Crash reports you choose to send**<br>After a crash, you can choose to send a report; nothing is sent automatically. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Windows:** No crash reporter; renderer crashes recover locally (implemented-capabilities.md B11).<br>**Privacy:** Opt-in per report; reports must not contain page contents or addresses unless shown to the user. |
 | **Third-party cookie blocking**<br>Block cookies from sites other than the one you are visiting. | Shared | ❔ Unknown | ✅ Done | Must | **Windows:** Not measured.<br>**macOS:** A cross-site iframe cannot set or read cookies (test record 2026-11-29-m7-capabilities.md). |
 | **Storage partitioning**<br>Embedded sites get separate storage on each site, so they cannot track you across sites. | Shared | ❔ Unknown | ✅ Done | Must | **Windows:** Not measured.<br>**macOS:** Cross-site iframe storage is partitioned from the same site at top level (test record 2026-11-29-m7-capabilities.md). |
-| **Tracker and ad blocking**<br>Block trackers and ads, with an established content blocker. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** uBlock Origin installs, blocks and shows its popup; requests from workers, WebSockets and beacons are not filtered (gap-analysis.md, published-ublock-origin-runtime.md).<br>**macOS:** Safari content blockers and web extensions. |
+| **Tracker and ad blocking**<br>Block trackers and ads, with an established content blocker. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** uBlock Origin installs, blocks and shows its popup; requests from workers, WebSockets and beacons are not filtered (gap-analysis.md, published-ublock-origin-runtime.md).<br>**macOS:** uBlock Origin Lite (a Safari web extension) blocks ads and trackers (test record 2026-11-30-m10-safari-extensions.md); WebKit's Intelligent Tracking Prevention is on for Saker's website data (test record 2026-12-01-m18-measure-privacy-access.md). Safari content blockers (a separate extension type) are not run. |
 | **Fingerprinting protection**<br>Reduce the details websites can use to recognise your device. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Not measured. |
-| **[Global Privacy Control](https://privacycg.github.io/gpc-spec/)**<br>Tell websites not to sell or share your data. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **macOS:** navigator.globalPrivacyControl is undefined in the system WebKit (test record 2026-11-29-m7-capabilities.md). |
+| **[Global Privacy Control](https://privacycg.github.io/gpc-spec/)**<br>Tell websites not to sell or share your data. | Shared | 🗓️ Planned | ✅ Done | Should | **macOS:** Settings › Privacy & Security › Ask websites not to sell or share my data, on by default: requests carry Sec-GPC: 1 and navigator.globalPrivacyControl is true, through the system WebKit's own setting (test record 2026-12-01-m18-measure-privacy-access.md). |
 | **Referrer trimming**<br>Send only the site, not the full address, when you follow a link to another site. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Not measured. |
 | **Private windows**<br>Browse without saving history, cookies or site data after the window closes. | Shared | 🗓️ Planned | ✅ Done | Must | **Windows:** Needs non-persistent data stores per private window and a private-window mode (gap-analysis.md).<br>**macOS:** ⇧⌘N; each private window has its own in-memory website data, records no history and is never restored (test record 2026-11-29-m5-tabs-and-windows.md). |
 | **Per-site permissions and data**<br>See and change each site's permissions, and reset them. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Site information and remembered per-site permissions with reset; in alpha validation (site-information-permissions.md, saker-feature-changelog.md). Per-site data removal is not separate yet.<br>**macOS:** Settings › Websites lists remembered permissions and the sites storing data, each removable (test record 2026-11-29-m9-site-permissions.md). |
@@ -325,7 +325,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | --- | --- | --- | --- | --- | --- |
 | **Interface translations**<br>Saker's own interface in your language. | Shared | 🗓️ Planned | 🗓️ Planned | Should |  |
 | **Right-to-left layout**<br>Interface and pages work in Arabic, Hebrew and other right-to-left languages. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Not measured. |
-| **Input methods (IME)**<br>Type Chinese, Japanese, Korean and other languages with system input methods. | Shared | ❔ Unknown | 🗓️ Planned | Must | **Windows:** Listed as unfinished acceptance work (functionality-backlog.md F33, next-milestones.md). |
+| **Input methods (IME)**<br>Type Chinese, Japanese, Korean and other languages with system input methods. | Shared | ❔ Unknown | ❔ Unknown | Must | **Windows:** Listed as unfinished acceptance work (functionality-backlog.md F33, next-milestones.md).<br>**macOS:** The address bar and find bar are standard AppKit text fields and pages use WebKit's own input handling; not yet tried with a Chinese, Japanese or Korean input method (test record 2026-12-01-m18-measure-privacy-access.md). |
 | **Spellcheck languages**<br>Check spelling in several languages. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Needs:** System spellcheck |
 
 ## Accessibility
@@ -334,7 +334,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | --- | --- | --- | --- | --- | --- |
 | **Keyboard access**<br>Reach every control with the keyboard, with visible focus. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33).<br>**macOS:** Every toolbar control is also in a menu with shortcuts (downloads, connection information, tab search, extensions); sheets answer Return and Escape. Tab-key order with macOS Full Keyboard Access not yet walked through (test record 2026-11-30-m16-access-import-media.md). |
 | **Screen readers**<br>Narrator, NVDA, JAWS and VoiceOver can read the interface and pages. | Shared | ❔ Unknown | 🟡 Partial | Must | **Windows:** Narrator page semantics not verified (functionality-backlog.md F33, next-milestones.md).<br>**macOS:** Every window's controls were checked for VoiceOver names and fixed where several looked alike (Remove, Options, private-window switches); setup steps and address suggestions are announced. Not yet checked by listening with VoiceOver itself (test record 2026-11-30-m16-access-import-media.md). |
-| **High contrast and text size**<br>The interface follows contrast themes and larger text settings. | Shared | ❔ Unknown | 🗓️ Planned | Must | **Windows:** Not verified (functionality-backlog.md F33).<br>**macOS:** Increase Contrast and Dynamic Type equivalents. |
+| **High contrast and text size**<br>The interface follows contrast themes and larger text settings. | Shared | ❔ Unknown | 🟡 Partial | Must | **Windows:** Not verified (functionality-backlog.md F33).<br>**macOS:** Saker's own tints (selected tab, badges, private tab strip, address suggestions) strengthen with Increase Contrast, and system controls follow it; pages get prefers-contrast from WebKit. Not yet checked with the setting on (test record 2026-12-01-m18-measure-privacy-access.md). |
 
 ## Reliability
 
@@ -371,11 +371,11 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
 | **Web Platform Tests pass rate**<br>Track the share of Web Platform Tests that pass. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Selected subsets only, for example 44 URLs with 1743/1743 subtests passing; no whole-suite rate (web-platform-tests.md).<br>**Test:** https://wpt.fyi/ |
-| **Speedometer**<br>Responsiveness benchmark score. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Speedometer 3.1 about 21.0 against Edge 28.0 on the same machine; about 25% behind (performance-and-power.md).<br>**Test:** https://browserbench.org/Speedometer3.1/ |
-| **JetStream**<br>JavaScript and WebAssembly benchmark score. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Not measured.<br>**Test:** https://browserbench.org/JetStream/ |
-| **MotionMark**<br>Graphics benchmark score. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Not measured.<br>**Test:** https://browserbench.org/MotionMark/ |
-| **Startup time**<br>Time from launch to a usable window. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Measured in focused runs (about 1.1 s warm relaunch); a slow first acquisition after a long gap is open (startup-responsiveness.md, project-status.md). |
-| **Idle memory and CPU**<br>Memory and CPU used with tabs open and nothing happening. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Exploratory: about 121 MiB private working set with one tab, 322 MiB and 1.2% of a core with ten tabs, above the 1% CPU target (project-status.md, performance-and-power.md). |
+| **Speedometer**<br>Responsiveness benchmark score. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Speedometer 3.1 about 21.0 against Edge 28.0 on the same machine; about 25% behind (performance-and-power.md).<br>**macOS:** Speedometer 3.1: 41.9 ± 4.4 (optimised build, 1200×800 window, extensions off, M-series Mac). No Safari comparison run (test record 2026-12-01-m18-measure-privacy-access.md).<br>**Test:** https://browserbench.org/Speedometer3.1/ |
+| **JetStream**<br>JavaScript and WebAssembly benchmark score. | Shared | ❔ Unknown | 🟡 Partial | Should | **Windows:** Not measured.<br>**macOS:** JetStream 3.0: 318.84 (optimised build, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md).<br>**Test:** https://browserbench.org/JetStream/ |
+| **MotionMark**<br>Graphics benchmark score. | Shared | ❔ Unknown | 🟡 Partial | Should | **Windows:** Not measured.<br>**macOS:** MotionMark 1.3.1: 8,971.89 at 60 fps ± 5.09% (full screen, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md).<br>**Test:** https://browserbench.org/MotionMark/ |
+| **Startup time**<br>Time from launch to a usable window. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Measured in focused runs (about 1.1 s warm relaunch); a slow first acquisition after a long gap is open (startup-responsiveness.md, project-status.md).<br>**macOS:** Optimised build, from launch to the first window on screen: median 0.45 s over five warm launches, 0.92 s for the first (test record 2026-12-01-m18-measure-privacy-access.md). |
+| **Idle memory and CPU**<br>Memory and CPU used with tabs open and nothing happening. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Exploratory: about 121 MiB private working set with one tab, 322 MiB and 1.2% of a core with ten tabs, above the 1% CPU target (project-status.md, performance-and-power.md).<br>**macOS:** Saker plus its WebKit processes after 60 idle seconds, local pages: one tab 137 MiB (281 MiB with uBlock Origin Lite, No Youtube Shorts and SponsorBlock on), ten tabs 263 MiB (557 MiB with them), under 1% of a core throughout (test record 2026-12-01-m18-measure-privacy-access.md). |
 
 ## Developer
 
