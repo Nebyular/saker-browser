@@ -693,20 +693,20 @@ features:
      windows: {status: partial, notes: "Blocking, redirects, headers and filterResponseData for frame requests; workers, WebSockets, beacons and sync XHR not covered (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.dnr, area: extensions, title: "API: declarativeNetRequest", description: "Rule-based request blocking for MV3 extensions.", scope: windows, priority: must,
      windows: {status: partial, notes: "modifyHeaders on session rules only; block/redirect/upgrade need content extensions in the engine (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.ui, area: extensions, title: "API: menus, commands, notifications", description: "Extension context menus, keyboard shortcuts and notifications.", scope: windows, priority: must,
-     windows: {status: partial, notes: "commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.ui, area: extensions, title: "API: menus, commands, notifications", description: "Extension context menus, keyboard shortcuts and notifications.", scope: shared, priority: must,
+     windows: {status: partial, notes: "commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md)."}, macos: {status: partial, engine: system-webkit, notes: "Extension items in the page context menu, and keyboard shortcuts unless a Saker menu item uses the same keys; notifications for extensions added from Firefox packages, shown by macOS with buttons and click events (test record 2026-12-02-m21-extension-services.md)."}}
   - {id: extensions.api.sidebar, area: extensions, title: "API: sidebarAction and pageAction", description: "Extension sidebars and address-bar buttons.", scope: windows, priority: should,
      windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: n/a}, depends_on: [tools.sidebar]}
-  - {id: extensions.api.alarms-idle, area: extensions, title: "API: alarms, idle, dns, publicSuffix", description: "Timers, idle state and network helpers for extensions.", scope: windows, priority: should,
-     windows: {status: done, notes: "Supported, with idle wake (gap-analysis.md, extension-alarms.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.alarms-idle, area: extensions, title: "API: alarms, idle, dns, publicSuffix", description: "Timers, idle state and network helpers for extensions.", scope: shared, priority: should,
+     windows: {status: done, notes: "Supported, with idle wake (gap-analysis.md, extension-alarms.md)."}, macos: {status: partial, engine: system-webkit, notes: "alarms from WebKit; idle state (input, screen lock, sleep) from Saker for extensions added from Firefox packages (test record 2026-12-02-m21-extension-services.md)."}}
   - {id: extensions.api.web-navigation, area: extensions, title: "API: webNavigation", description: "Extensions can follow page and frame navigation.", scope: windows, priority: should,
      windows: {status: done, notes: "Eight events plus getFrame/getAllFrames; onTabReplaced missing (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.cookies, area: extensions, title: "API: cookies and containers", description: "Extensions can read cookies, and containers keep sites apart.", scope: windows, priority: should,
      windows: {status: planned, notes: "Needs new engine cookie exports and per-container data stores (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.browser-data, area: extensions, title: "API: history, bookmarks, sessions, topSites", description: "Extensions can use the browser's own data.", scope: windows, priority: should,
      windows: {status: planned, notes: "Shell-only work over existing features (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.downloads, area: extensions, title: "API: downloads", description: "Extensions can start and manage downloads.", scope: windows, priority: should,
-     windows: {status: partial, notes: "Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.downloads, area: extensions, title: "API: downloads", description: "Extensions can start and manage downloads.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md)."}, macos: {status: partial, engine: system-webkit, notes: "For extensions added from Firefox packages: download of blob: and data: addresses (saved to Downloads, or a chosen place), other addresses in the current tab; onChanged on completion (test record 2026-12-02-m21-extension-services.md)."}}
   - {id: extensions.api.identity, area: extensions, title: "API: identity", description: "Extensions can sign you in to their service.", scope: windows, priority: should,
      windows: {status: planned, notes: "Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md)."}, macos: {status: n/a}}
   - {id: extensions.api.privacy-proxy, area: extensions, title: "API: privacy, proxy, browsingData", description: "Extensions can change privacy settings, proxies and clear data.", scope: windows, priority: later,

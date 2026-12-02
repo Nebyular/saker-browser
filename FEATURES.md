@@ -37,7 +37,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Privacy](#privacy) | 10 | 1 | 2 | 3 | 6 | 1 | 3 |
 | [Security](#security) | 12 | 2 | 2 | 4 | 5 | 0 | 6 |
 | [Networking](#networking) | 6 | 0 | 0 | 3 | 0 | 0 | 6 |
-| [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 4 | 0 |
+| [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 7 | 0 |
 | [Profiles](#profiles) | 2 | 1 | 0 | 1 | 1 | 0 | 1 |
 | [Updates](#updates) | 4 | 0 | 4 | 0 | 0 | 0 | 4 |
 | [Media](#media) | 18 | 1 | 5 | 3 | 3 | 10 | 3 |
@@ -52,7 +52,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 0 | 0 | 2 |
 | [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 5 | 1 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **44** | **56** | **80** |
+| **Total** | **217** | **38** | **69** | **60** | **44** | **59** | **80** |
 
 ## Browsing core
 
@@ -205,13 +205,13 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **API: userScripts**<br>User script managers such as Tampermonkey and Violentmonkey. | Windows only | 🗓️ Planned | ➖ Not applicable | Should | **Windows:** No namespace (gap-analysis.md). |
 | **API: webRequest**<br>Extensions can inspect, block and change network requests. | Windows only | 🟡 Partial | ➖ Not applicable | Must | **Windows:** Blocking, redirects, headers and filterResponseData for frame requests; workers, WebSockets, beacons and sync XHR not covered (gap-analysis.md). |
 | **API: declarativeNetRequest**<br>Rule-based request blocking for MV3 extensions. | Windows only | 🟡 Partial | ➖ Not applicable | Must | **Windows:** modifyHeaders on session rules only; block/redirect/upgrade need content extensions in the engine (gap-analysis.md). |
-| **API: menus, commands, notifications**<br>Extension context menus, keyboard shortcuts and notifications. | Windows only | 🟡 Partial | ➖ Not applicable | Must | **Windows:** commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md). |
+| **API: menus, commands, notifications**<br>Extension context menus, keyboard shortcuts and notifications. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md).<br>**macOS:** Extension items in the page context menu, and keyboard shortcuts unless a Saker menu item uses the same keys; notifications for extensions added from Firefox packages, shown by macOS with buttons and click events (test record 2026-12-02-m21-extension-services.md). |
 | **API: sidebarAction and pageAction**<br>Extension sidebars and address-bar buttons. | Windows only | 🗓️ Planned | ➖ Not applicable | Should | **Windows:** Both keys disable the add-on today (gap-analysis.md).<br>**Needs:** Sidebar |
-| **API: alarms, idle, dns, publicSuffix**<br>Timers, idle state and network helpers for extensions. | Windows only | ✅ Done | ➖ Not applicable | Should | **Windows:** Supported, with idle wake (gap-analysis.md, extension-alarms.md). |
+| **API: alarms, idle, dns, publicSuffix**<br>Timers, idle state and network helpers for extensions. | Shared | ✅ Done | 🟡 Partial | Should | **Windows:** Supported, with idle wake (gap-analysis.md, extension-alarms.md).<br>**macOS:** alarms from WebKit; idle state (input, screen lock, sleep) from Saker for extensions added from Firefox packages (test record 2026-12-02-m21-extension-services.md). |
 | **API: webNavigation**<br>Extensions can follow page and frame navigation. | Windows only | ✅ Done | ➖ Not applicable | Should | **Windows:** Eight events plus getFrame/getAllFrames; onTabReplaced missing (gap-analysis.md). |
 | **API: cookies and containers**<br>Extensions can read cookies, and containers keep sites apart. | Windows only | 🗓️ Planned | ➖ Not applicable | Should | **Windows:** Needs new engine cookie exports and per-container data stores (gap-analysis.md). |
 | **API: history, bookmarks, sessions, topSites**<br>Extensions can use the browser's own data. | Windows only | 🗓️ Planned | ➖ Not applicable | Should | **Windows:** Shell-only work over existing features (gap-analysis.md). |
-| **API: downloads**<br>Extensions can start and manage downloads. | Windows only | 🟡 Partial | ➖ Not applicable | Should | **Windows:** Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md). |
+| **API: downloads**<br>Extensions can start and manage downloads. | Shared | 🟡 Partial | 🟡 Partial | Should | **Windows:** Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md).<br>**macOS:** For extensions added from Firefox packages: download of blob: and data: addresses (saved to Downloads, or a chosen place), other addresses in the current tab; onChanged on completion (test record 2026-12-02-m21-extension-services.md). |
 | **API: identity**<br>Extensions can sign you in to their service. | Windows only | 🗓️ Planned | ➖ Not applicable | Should | **Windows:** Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md). |
 | **API: privacy, proxy, browsingData**<br>Extensions can change privacy settings, proxies and clear data. | Windows only | 🟡 Partial | ➖ Not applicable | Later | **Windows:** Five privacy settings only; proxy and browsingData missing (gap-analysis.md). |
 | **API: native messaging**<br>Extensions can talk to a desktop app, such as a password manager. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md).<br>**macOS:** For extensions added from Firefox packages: connectNative and sendNativeMessage are relayed to Firefox-registered hosts through an XPC helper outside the App Sandbox; only hosts signed through Apple are started (test record 2026-12-01-m20-native-messaging.md). |
