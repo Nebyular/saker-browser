@@ -496,7 +496,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "Saker ships its own pinned WebKit build; no regular cadence for merging upstream security fixes is set yet (project-status.md). Planned: merge and release upstream security fixes on a fixed schedule, with out-of-band releases for exploited bugs."}
-    macos: {status: planned, engine: system-webkit, notes: "Apple patches the system WebKit through macOS and Safari updates; Saker inherits them."}
+    macos: {status: done, engine: system-webkit, notes: "Saker bundles no WebKit and links the system framework in the macOS cryptex, so Apple's macOS updates and security responses patch it (test record 2026-12-03-m24-must-gaps.md)."}
     differences: Windows carries the whole engine-update burden; macOS gets it from the OS.
   - id: security.sandbox
     area: security
@@ -886,7 +886,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "WebVTT subtitles show over playing video in the system caption style (test record 2026-12-03-m24-must-gaps.md). Following a changed style in System Settings › Accessibility › Captions not yet checked."}
   - id: media.autoplay
     area: media
     title: Autoplay control
@@ -1182,7 +1182,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Idle shell polling stops; Windows power notifications and EcoQoS diagnostics (performance-and-power.md). Battery life not measured."}
-    macos: {status: planned, notes: "App Nap and Low Power Mode."}
+    macos: {status: partial, notes: "Saker never disables App Nap and holds no sleep assertions when idle; its timers allow macOS to group wake-ups; the extension idle poll stops while the screen is locked; in Low Power Mode unused tabs sleep after at most 5 minutes (test record 2026-12-03-m24-must-gaps.md). Battery life not measured."}
   - id: os.handoff
     area: os
     title: Handoff and Continuity
@@ -1493,7 +1493,7 @@ features:
     priority: must
     test: https://wpt.fyi/
     windows: {status: partial, engine: own-webkit, notes: "Selected subsets only, for example 44 URLs with 1743/1743 subtests passing; no whole-suite rate (web-platform-tests.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "Selected subset only: 47 files from wpt.live, 6525/6570 subtests passing in Saker's web view settings; no whole-suite rate (test record 2026-12-03-m24-must-gaps.md)."}
   - id: quality.speedometer
     area: quality
     title: Speedometer

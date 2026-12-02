@@ -35,14 +35,14 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 11 | 19 |
 | [Passwords and autofill](#passwords-and-autofill) | 6 | 0 | 3 | 1 | 0 | 3 | 2 |
 | [Privacy](#privacy) | 10 | 1 | 2 | 3 | 6 | 1 | 3 |
-| [Security](#security) | 12 | 2 | 2 | 4 | 6 | 1 | 4 |
+| [Security](#security) | 12 | 2 | 2 | 4 | 7 | 1 | 3 |
 | [Networking](#networking) | 6 | 0 | 0 | 3 | 3 | 0 | 3 |
 | [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 7 | 0 |
 | [Profiles](#profiles) | 2 | 1 | 0 | 1 | 1 | 0 | 1 |
 | [Updates](#updates) | 4 | 0 | 4 | 0 | 0 | 4 | 0 |
-| [Media](#media) | 18 | 1 | 5 | 3 | 4 | 10 | 2 |
+| [Media](#media) | 18 | 1 | 5 | 3 | 4 | 11 | 1 |
 | [Web platform](#web-platform) | 20 | 1 | 4 | 6 | 5 | 8 | 5 |
-| [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 5 | 4 |
+| [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 6 | 3 |
 | [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 1 | 1 | 7 |
 | [Sync](#sync) | 2 | 0 | 0 | 2 | 0 | 0 | 2 |
 | [Languages](#languages) | 4 | 0 | 0 | 2 | 0 | 0 | 3 |
@@ -50,9 +50,9 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Reliability](#reliability) | 5 | 2 | 1 | 1 | 2 | 0 | 2 |
 | [Management](#management) | 4 | 0 | 0 | 3 | 0 | 0 | 3 |
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 2 | 0 | 0 |
-| [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 5 | 1 |
+| [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 6 | 0 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **51** | **68** | **64** |
+| **Total** | **217** | **38** | **69** | **60** | **52** | **71** | **60** |
 
 ## Browsing core
 
@@ -165,7 +165,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Engine security updates**<br>WebKit security fixes reach Saker users quickly and on a regular schedule. | Shared | 🗓️ Planned | 🗓️ Planned | Must | **Windows:** Saker ships its own pinned WebKit build; no regular cadence for merging upstream security fixes is set yet (project-status.md). Planned: merge and release upstream security fixes on a fixed schedule, with out-of-band releases for exploited bugs.<br>**macOS:** Apple patches the system WebKit through macOS and Safari updates; Saker inherits them.<br>**Differences:** Windows carries the whole engine-update burden; macOS gets it from the OS. |
+| **Engine security updates**<br>WebKit security fixes reach Saker users quickly and on a regular schedule. | Shared | 🗓️ Planned | ✅ Done | Must | **Windows:** Saker ships its own pinned WebKit build; no regular cadence for merging upstream security fixes is set yet (project-status.md). Planned: merge and release upstream security fixes on a fixed schedule, with out-of-band releases for exploited bugs.<br>**macOS:** Saker bundles no WebKit and links the system framework in the macOS cryptex, so Apple's macOS updates and security responses patch it (test record 2026-12-03-m24-must-gaps.md).<br>**Differences:** Windows carries the whole engine-update burden; macOS gets it from the OS. |
 | **Renderer sandbox**<br>Web content runs in a locked-down process that cannot read your files or start programs. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Renderers run in an AppContainer with zero capabilities and low integrity, with launch hardening (windows-renderer-sandbox.md). Full site isolation is not established.<br>**macOS:** WebKit's page processes run in WebKit's sandbox; Saker runs in the App Sandbox (test record 2026-12-03-feature-list-checks.md). |
 | **Site isolation**<br>Each site runs in its own process. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Cross-process frames exist; full site isolation not established (windows-renderer-sandbox.md). |
 | **Verified extension reads**<br>Extension files are checked for tampering each time they are read. | Windows only | ✅ Done | ➖ Not applicable | Must | **Windows:** Package hashing and identity checks at use (saker-feature-changelog.md, extension-verified-reads-design.md). Further fixes are adopted in source and not yet released (project-status.md).<br>**macOS:** The system manages Safari web extension signing. |
@@ -250,7 +250,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **DRM: Widevine**<br>Play Widevine-protected streams (Netflix, Disney+, Spotify and others on Chromium and Firefox). | Shared | ➖ Not applicable | ➖ Not applicable | Later | **Windows:** Not available to a self-built WebKit without a licence from Google (windows-media-and-auth.md).<br>**macOS:** The system WebKit uses FairPlay, not Widevine.<br>**Licensing:** Widevine needs a Google licence and a signed CDM; not available to independent WebKit builds. |
 | **DRM: FairPlay**<br>Play FairPlay-protected streams. | macOS only<br>pairs with DRM: PlayReady | ➖ Not applicable | 🟡 Partial | Should | **Windows:** FairPlay is Apple-only.<br>**macOS:** com.apple.fps key system access granted (test record 2026-11-29-m7-capabilities.md); protected playback not yet tested.<br>**Licensing:** Provided by Apple with the system WebKit; no separate licence for the browser.<br>**Needs:** Encrypted Media Extensions |
 | **DRM: PlayReady**<br>Play PlayReady-protected streams through Windows. | Windows only<br>pairs with DRM: FairPlay | 🗓️ Planned | ➖ Not applicable | Later | **Windows:** No PlayReady integration (windows-media-and-auth.md).<br>**Licensing:** Uses Windows' built-in PlayReady through Media Foundation; services decide whether to accept a non-Edge browser.<br>**Needs:** Encrypted Media Extensions |
-| **Captions and subtitles**<br>Show captions on video, following system caption style settings. | Shared | ❔ Unknown | 🗓️ Planned | Must | **Windows:** Not measured. |
+| **Captions and subtitles**<br>Show captions on video, following system caption style settings. | Shared | ❔ Unknown | 🟡 Partial | Must | **Windows:** Not measured.<br>**macOS:** WebVTT subtitles show over playing video in the system caption style (test record 2026-12-03-m24-must-gaps.md). Following a changed style in System Settings › Accessibility › Captions not yet checked. |
 | **Autoplay control**<br>Block video with sound from playing on its own, per site. | Shared | ❔ Unknown | ✅ Done | Should | **Windows:** No autoplay policy setting documented; not measured.<br>**macOS:** Media with sound waits for a click by default, muted autoplay works; switch in Settings (test record 2026-11-29-m7-capabilities.md). |
 | **Fullscreen**<br>Browser fullscreen and page (video) fullscreen. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Browser and page fullscreen work; fullscreen inside a cross-process frame painted white in testing (implemented-capabilities.md B26, project-status.md).<br>**macOS:** Window full screen (macOS) and page element full screen with Escape to leave (test record 2026-11-29-m6-system-integration.md). |
 | **Picture-in-picture**<br>Keep a video playing in a floating window with controls and a return-to-tab button. | Shared | ✅ Done | 🟡 Partial | Should | **Windows:** Floating resizable player with controls and Back to tab (picture-in-picture.md, saker-feature-changelog.md). Dragging, high-DPI and background-tab cases not yet tested.<br>**macOS:** Websites' picture-in-picture requests open the system's floating player; leaving it with the video still playing selects the video's tab and window; a tab in picture in picture never sleeps. The player's own return and close buttons were not clicked in testing (test record 2026-11-30-m11-pip-and-branding.md).<br>**Differences:** macOS: uses the system's picture-in-picture window and its controls (play/pause, return, close) rather than a player of Saker's own. The system WebKit enables it only through a private preference, so a future macOS could remove it. |
@@ -295,7 +295,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Windows Hello and Touch ID**<br>Use the system's biometric sign-in for passkeys and for protecting saved data. | Shared | 🗓️ Planned | 🟡 Partial | Should | **Windows:** Windows Hello reaches websites through WebAuthn (web.webauthn); no other use yet.<br>**macOS:** Touch ID unlocks 1Password in Saker through the 1Password app (test record 2026-12-01-m20-native-messaging.md). Saker itself does not use Touch ID.<br>**Needs:** WebAuthn and passkeys |
 | **System spellcheck**<br>Spelling suggestions in text fields from the system spellchecker. | Shared | 🗓️ Planned | ✅ Done | Must | **Windows:** Disabled in the current WebKit build; Windows hooks are stubs (browser-import.md).<br>**macOS:** Check Spelling While Typing on by default, with Edit › Spelling and Grammar (test record 2026-11-29-m8-security-and-resilience.md). |
 | **Dictation**<br>Speak into text fields with system dictation or voice typing. | Shared | ❔ Unknown | 🗓️ Planned | Later | **Windows:** Windows voice typing not tested. |
-| **Power-aware scheduling**<br>Saker uses less power on battery and when idle. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Idle shell polling stops; Windows power notifications and EcoQoS diagnostics (performance-and-power.md). Battery life not measured.<br>**macOS:** App Nap and Low Power Mode. |
+| **Power-aware scheduling**<br>Saker uses less power on battery and when idle. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Idle shell polling stops; Windows power notifications and EcoQoS diagnostics (performance-and-power.md). Battery life not measured.<br>**macOS:** Saker never disables App Nap and holds no sleep assertions when idle; its timers allow macOS to group wake-ups; the extension idle poll stops while the screen is locked; in Low Power Mode unused tabs sleep after at most 5 minutes (test record 2026-12-03-m24-must-gaps.md). Battery life not measured. |
 | **Handoff and Continuity**<br>Continue a page on another Apple device. | macOS only | ➖ Not applicable | 🗓️ Planned | Later |  |
 
 ## Built-in tools
@@ -370,7 +370,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Web Platform Tests pass rate**<br>Track the share of Web Platform Tests that pass. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Selected subsets only, for example 44 URLs with 1743/1743 subtests passing; no whole-suite rate (web-platform-tests.md).<br>**Test:** https://wpt.fyi/ |
+| **Web Platform Tests pass rate**<br>Track the share of Web Platform Tests that pass. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Selected subsets only, for example 44 URLs with 1743/1743 subtests passing; no whole-suite rate (web-platform-tests.md).<br>**macOS:** Selected subset only: 47 files from wpt.live, 6525/6570 subtests passing in Saker's web view settings; no whole-suite rate (test record 2026-12-03-m24-must-gaps.md).<br>**Test:** https://wpt.fyi/ |
 | **Speedometer**<br>Responsiveness benchmark score. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Speedometer 3.1 about 21.0 against Edge 28.0 on the same machine; about 25% behind (performance-and-power.md).<br>**macOS:** Speedometer 3.1: 41.9 ± 4.4 (optimised build, 1200×800 window, extensions off, M-series Mac). Against Safari 27.2 on the same Mac, both with their extensions on, one run each: Saker 38.3 ± 2.6, Safari 33.4 ± 3.0; both with extensions off: Saker 44.2 ± 3.0, Safari 39.7 ± 3.4, within the margin (test record 2026-12-01-m19-safari-benchmarks.md).<br>**Test:** https://browserbench.org/Speedometer3.1/ |
 | **JetStream**<br>JavaScript and WebAssembly benchmark score. | Shared | ❔ Unknown | 🟡 Partial | Should | **Windows:** Not measured.<br>**macOS:** JetStream 3.0: 318.84 (optimised build, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md). Against Safari 27.2, both with extensions on, one run each: Saker 333.45, Safari 257.69 (test record 2026-12-01-m19-safari-benchmarks.md).<br>**Test:** https://browserbench.org/JetStream/ |
 | **MotionMark**<br>Graphics benchmark score. | Shared | ❔ Unknown | 🟡 Partial | Should | **Windows:** Not measured.<br>**macOS:** MotionMark 1.3.1: 8,971.89 at 60 fps ± 5.09% (full screen, extensions off) (test record 2026-12-01-m18-measure-privacy-access.md). Safari 27.2 on the same Mac, one run: 9,154.76 at 60 fps ± 2.78%, within the margin (test record 2026-12-01-m19-safari-benchmarks.md).<br>**Test:** https://browserbench.org/MotionMark/ |
