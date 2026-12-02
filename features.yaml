@@ -745,7 +745,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Built and shown in About; no signed GitHub release yet, so no real upgrade has run (saker-updates.md)."}
-    macos: {status: planned, notes: "Uses macos-vX.Y.Z tags."}
+    macos: {status: partial, notes: "Release and Development channels, switchable in Settings › Advanced; tags macos-vX.Y.Z and macos-dev-vX.Y.Z. Both channels checked against GitHub (none published yet) (test record 2026-12-03-m23-updates.md)."}
   - id: updates.automatic
     area: updates
     title: Automatic updates
@@ -753,7 +753,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Checks at launch and hourly; notify-only by default or automatic download (saker-updates.md). Not yet run against a published release."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Checks GitHub at launch and hourly; notify, or download and install when Saker quits; the updater helper replaces the app after it quits. The helper's steps were run end to end with a test key; the full in-app flow awaits a published release (test record 2026-12-03-m23-updates.md)."}
     depends_on: [updates.signed]
   - id: updates.return-to-release
     area: updates
@@ -762,7 +762,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "Built with a profile backup step (saker-updates.md, saker-feature-changelog.md); not exercised with a published release."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Development builds offer Return to Release; only that explicit choice may install an equal or older Release (unit tests). Not run against a real Release (test record 2026-12-03-m23-updates.md)."}
     depends_on: [updates.channels]
   - id: updates.signed
     area: updates
@@ -771,7 +771,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Signed manifest verification built; unsigned manifests are refused; no signed release published yet (saker-updates.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Manifests signed with the Windows RSA-3072 keys (RSA-PSS SHA-256), with the channel, tag, product, platform, repository and architecture in the signed payload, expiring within 120 days; the disk image's SHA-256 is signed and the app in it must be notarised Developer ID from the installed app's team. Unit tests and an end-to-end run with a test key (test record 2026-12-03-m23-updates.md); no real release published yet."}
 
   # ---------------------------------------------------------------- Media
   - id: media.h264

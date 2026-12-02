@@ -39,7 +39,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Networking](#networking) | 6 | 0 | 0 | 3 | 3 | 0 | 3 |
 | [Extensions](#extensions) | 24 | 3 | 14 | 6 | 0 | 7 | 0 |
 | [Profiles](#profiles) | 2 | 1 | 0 | 1 | 1 | 0 | 1 |
-| [Updates](#updates) | 4 | 0 | 4 | 0 | 0 | 0 | 4 |
+| [Updates](#updates) | 4 | 0 | 4 | 0 | 0 | 4 | 0 |
 | [Media](#media) | 18 | 1 | 5 | 3 | 4 | 10 | 2 |
 | [Web platform](#web-platform) | 20 | 1 | 4 | 6 | 5 | 8 | 5 |
 | [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 5 | 4 |
@@ -52,7 +52,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 2 | 0 | 0 |
 | [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 5 | 1 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **51** | **64** | **68** |
+| **Total** | **217** | **38** | **69** | **60** | **51** | **68** | **64** |
 
 ## Browsing core
 
@@ -229,10 +229,10 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Release and Development channels**<br>Choose stable releases or development builds in Settings or About. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Built and shown in About; no signed GitHub release yet, so no real upgrade has run (saker-updates.md).<br>**macOS:** Uses macos-vX.Y.Z tags. |
-| **Automatic updates**<br>Check at launch and hourly; notify, or download and install on close. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Checks at launch and hourly; notify-only by default or automatic download (saker-updates.md). Not yet run against a published release.<br>**Needs:** Signed updates |
-| **Return to Release**<br>Move from a development build back to the stable release, with a profile backup. | Shared | 🟡 Partial | 🗓️ Planned | Should | **Windows:** Built with a profile backup step (saker-updates.md, saker-feature-changelog.md); not exercised with a published release.<br>**Needs:** Release and Development channels |
-| **Signed updates**<br>Saker installs only updates whose manifest is signed by the project. | Shared | 🟡 Partial | 🗓️ Planned | Must | **Windows:** Signed manifest verification built; unsigned manifests are refused; no signed release published yet (saker-updates.md). |
+| **Release and Development channels**<br>Choose stable releases or development builds in Settings or About. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Built and shown in About; no signed GitHub release yet, so no real upgrade has run (saker-updates.md).<br>**macOS:** Release and Development channels, switchable in Settings › Advanced; tags macos-vX.Y.Z and macos-dev-vX.Y.Z. Both channels checked against GitHub (none published yet) (test record 2026-12-03-m23-updates.md). |
+| **Automatic updates**<br>Check at launch and hourly; notify, or download and install on close. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Checks at launch and hourly; notify-only by default or automatic download (saker-updates.md). Not yet run against a published release.<br>**macOS:** Checks GitHub at launch and hourly; notify, or download and install when Saker quits; the updater helper replaces the app after it quits. The helper's steps were run end to end with a test key; the full in-app flow awaits a published release (test record 2026-12-03-m23-updates.md).<br>**Needs:** Signed updates |
+| **Return to Release**<br>Move from a development build back to the stable release, with a profile backup. | Shared | 🟡 Partial | 🟡 Partial | Should | **Windows:** Built with a profile backup step (saker-updates.md, saker-feature-changelog.md); not exercised with a published release.<br>**macOS:** Development builds offer Return to Release; only that explicit choice may install an equal or older Release (unit tests). Not run against a real Release (test record 2026-12-03-m23-updates.md).<br>**Needs:** Release and Development channels |
+| **Signed updates**<br>Saker installs only updates whose manifest is signed by the project. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Signed manifest verification built; unsigned manifests are refused; no signed release published yet (saker-updates.md).<br>**macOS:** Manifests signed with the Windows RSA-3072 keys (RSA-PSS SHA-256), with the channel, tag, product, platform, repository and architecture in the signed payload, expiring within 120 days; the disk image's SHA-256 is signed and the app in it must be notarised Developer ID from the installed app's team. Unit tests and an end-to-end run with a test key (test record 2026-12-03-m23-updates.md); no real release published yet. |
 
 ## Media
 
