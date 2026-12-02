@@ -360,7 +360,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "1Password save and basic autofill confirmed in focused use; Bitwarden stays disabled until missing APIs exist (1password-integration.md, gap-analysis.md)."}
-    macos: {status: planned, notes: "Through Safari web extensions or the system's password AutoFill."}
+    macos: {status: partial, engine: system-webkit, notes: "1Password: its Firefox extension fills, saves, makes passkeys and unlocks with Touch ID through the 1Password app (test records 2026-12-01-m20-native-messaging.md, 2026-12-02-m21-extension-services.md). Bitwarden and Proton Pass not tried."}
   - id: passwords.desktop-connection
     area: passwords
     title: Password manager desktop app connection
@@ -384,7 +384,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Not accepted for 1Password; needs WebAuthn bridging (gap-analysis.md)."}
-    macos: {status: planned}
+    macos: {status: partial, engine: system-webkit, notes: "1Password's extension creates and uses passkeys in Saker (test record 2026-12-01-m20-native-messaging.md). macOS's own passkey sheet is refused: it needs Apple's web browser public-key credential entitlement."}
     depends_on: [web.webauthn]
   - id: passwords.addresses
     area: passwords
@@ -505,7 +505,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, engine: own-webkit, notes: "Renderers run in an AppContainer with zero capabilities and low integrity, with launch hardening (windows-renderer-sandbox.md). Full site isolation is not established."}
-    macos: {status: planned, engine: system-webkit, notes: "The system WebKit sandboxes its processes."}
+    macos: {status: done, engine: system-webkit, notes: "WebKit's page processes run in WebKit's sandbox; Saker runs in the App Sandbox (test record 2026-12-03-feature-list-checks.md)."}
   - id: security.site-isolation
     area: security
     title: Site isolation
@@ -561,7 +561,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "http://web.dev/ (HSTS preloaded) ended on https; not separated from a server redirect (test record 2026-12-03-feature-list-checks.md)."}
   - id: security.mixed-content
     area: security
     title: Mixed-content blocking
@@ -598,7 +598,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "curl network backend; not measured (gpl-publication-plan.md lists it for acceptance)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "h2 on ipv6.google.com (test record 2026-12-03-feature-list-checks.md)."}
   - id: networking.http3
     area: networking
     title: HTTP/3 (QUIC)
@@ -606,7 +606,7 @@ features:
     scope: shared
     priority: should
     windows: {status: unknown, engine: own-webkit, notes: "Needs a curl/ngtcp2 rebuild; not measured (gpl-publication-plan.md)."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "h3 on google.com and cloudflare.com (test record 2026-12-03-feature-list-checks.md)."}
   - id: networking.ipv6
     area: networking
     title: IPv6
@@ -614,7 +614,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "ipv6.google.com (IPv6 only) loads (test record 2026-12-03-feature-list-checks.md)."}
   - id: networking.doh
     area: networking
     title: Encrypted DNS (DNS over HTTPS)
@@ -831,7 +831,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: done, engine: system-webkit, notes: "VideoToolbox hardware decoding for H.264 and HEVC on the test Mac; AV1 and VP9 have no decoder on that chip (test record 2026-12-03-feature-list-checks.md)."}
   - id: media.mse
     area: media
     title: Media Source Extensions
@@ -1141,7 +1141,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Extension notifications are shown inside the browser today (implemented-capabilities.md E04)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Extensions' notifications are shown by macOS, with buttons and click events (test record 2026-12-02-m21-extension-services.md). Websites' notifications are not built yet."}
   - id: os.share
     area: os
     title: Share
@@ -1157,7 +1157,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Windows Hello reaches websites through WebAuthn (web.webauthn); no other use yet."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Touch ID unlocks 1Password in Saker through the 1Password app (test record 2026-12-01-m20-native-messaging.md). Saker itself does not use Touch ID."}
     depends_on: [web.webauthn]
   - id: os.spellcheck
     area: os
@@ -1455,7 +1455,7 @@ features:
     counterpart: distribution.msi
     priority: must
     windows: {status: n/a}
-    macos: {status: planned}
+    macos: {status: done, notes: "Saker-0.1.0.dmg: the app and the disk image signed with Developer ID, notarised and stapled; marked as downloaded, Gatekeeper accepts both and Apple's distribution check passes (test record 2026-12-02-m22-extension-updates.md). tools/release/make-dmg.sh builds it."}
   - id: distribution.windows-arch
     area: distribution
     title: Windows x64 and ARM64
@@ -1481,7 +1481,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Windows 11 (saker-feature-changelog.md)."}
-    macos: {status: planned, notes: "macOS 27; the system WebKit version follows the OS."}
+    macos: {status: done, notes: "macOS 27 on Apple silicon: LSMinimumSystemVersion 27.0, arm64 only (test record 2026-12-03-feature-list-checks.md)."}
     differences: On macOS the minimum OS also fixes the oldest WebKit Saker runs on.
 
   # ---------------------------------------------------------------- Quality targets
