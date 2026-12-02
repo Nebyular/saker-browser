@@ -368,7 +368,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "1Password desktop connection through native messaging; pairing is still being validated (1password-integration.md, saker-feature-changelog.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "1Password's Firefox extension, added from its package, reaches the 1Password app's host through Saker's native messaging helper; 1Password then refuses unsigned browsers (UnknownBrowser), so pairing needs a Developer ID-signed Saker added in 1Password (test record 2026-12-01-m20-native-messaging.md; research note 2026-12-01-1password-app-link.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "1Password: with Saker signed for Developer ID and added in 1Password, its Firefox extension (added from its package) connects to the 1Password app through Saker's native messaging helper and unlocks with Touch ID (test record 2026-12-01-m20-native-messaging.md). Other password managers not tried; not yet notarised."}
   - id: passwords.builtin
     area: passwords
     title: Built-in password manager
