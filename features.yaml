@@ -91,8 +91,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09)."}
-    macos: {status: partial, engine: system-webkit, notes: "alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md). No warning before leaving a page with unsaved changes."}
-    differences: "macOS: the system WebKit has no public API for the beforeunload prompt, so Saker cannot warn before leaving a page with unsaved changes."
+    macos: {status: done, engine: system-webkit, notes: "alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md); \"Leave this page?\" before navigating away from or closing a tab with unsaved changes, through WebKit private API used only when present (test record 2026-12-04-m25-partial-musts.md)."}
+    differences: "macOS: closing a whole window or quitting does not ask pages about unsaved changes; closing a tab and navigating do."
   - id: browsing.popups
     area: browsing
     title: Pop-ups and website-opened tabs
@@ -100,7 +100,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Website-created tabs and pop-up policy (implemented-capabilities.md B10)."}
-    macos: {status: partial, engine: system-webkit, notes: "Website-opened tabs from a click; opens without a click are blocked by WebKit, with no notice or way to allow them yet (test record 2026-11-28-m1-browser-shell.md)."}
+    macos: {status: done, engine: system-webkit, notes: "Website-opened tabs from a click; opens without a click are blocked with a notice offering Open Pop-up and Always Allow on This Site, removable in Settings › Websites (test record 2026-12-04-m25-partial-musts.md)."}
   - id: browsing.downloads
     area: browsing
     title: Downloads
@@ -250,7 +250,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Bookmarks, folders and search (implemented-capabilities.md B18)."}
-    macos: {status: partial, notes: "Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md). No favourites start page yet."}
+    macos: {status: done, notes: "Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md); the start page shows the first eight as favourites, which open on click (test record 2026-12-04-m25-partial-musts.md)."}
   - id: data.reading-list
     area: data
     title: Reading List
@@ -1257,7 +1257,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Choice in first-launch setup and Settings, plus custom engines (first-launch-setup.md, custom-search-engines.md)."}
-    macos: {status: partial, notes: "Choice at first launch and in Settings: none, DuckDuckGo, Google, Bing, Brave Search (test record 2026-11-29-m4-settings-and-data.md). Custom search engines are not built."}
+    macos: {status: done, notes: "Choice at first launch and in Settings: none, DuckDuckGo, Google, Bing, Brave Search (test record 2026-11-29-m4-settings-and-data.md), plus custom engines with the Windows template rules (test record 2026-12-04-m25-partial-musts.md)."}
+    differences: "macOS: custom engines are added by name and search address in Settings; importing them from Chromium browsers is not built."
   - id: tools.suggestion-privacy
     area: tools
     title: Search suggestion privacy

@@ -29,9 +29,9 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Area | Features | Windows ✅ | Windows 🟡 | Windows 🗓️ | macOS ✅ | macOS 🟡 | macOS 🗓️ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Browsing core](#browsing-core) | 15 | 14 | 1 | 0 | 10 | 5 | 0 |
+| [Browsing core](#browsing-core) | 15 | 14 | 1 | 0 | 12 | 3 | 0 |
 | [Tabs](#tabs) | 8 | 5 | 2 | 1 | 6 | 1 | 1 |
-| [Browsing data](#browsing-data) | 5 | 3 | 1 | 1 | 3 | 2 | 0 |
+| [Browsing data](#browsing-data) | 5 | 3 | 1 | 1 | 4 | 1 | 0 |
 | [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 11 | 19 |
 | [Passwords and autofill](#passwords-and-autofill) | 6 | 0 | 3 | 1 | 0 | 3 | 2 |
 | [Privacy](#privacy) | 10 | 1 | 2 | 3 | 6 | 1 | 3 |
@@ -43,7 +43,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Media](#media) | 18 | 1 | 5 | 3 | 4 | 11 | 1 |
 | [Web platform](#web-platform) | 20 | 1 | 4 | 6 | 5 | 8 | 5 |
 | [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 1 | 6 | 3 |
-| [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 1 | 1 | 7 |
+| [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 2 | 0 | 7 |
 | [Sync](#sync) | 2 | 0 | 0 | 2 | 0 | 0 | 2 |
 | [Languages](#languages) | 4 | 0 | 0 | 2 | 0 | 0 | 3 |
 | [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 0 | 3 | 0 |
@@ -52,7 +52,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 2 | 0 | 0 |
 | [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 6 | 0 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 1 | 1 | 2 |
-| **Total** | **217** | **38** | **69** | **60** | **52** | **71** | **60** |
+| **Total** | **217** | **38** | **69** | **60** | **56** | **67** | **60** |
 
 ## Browsing core
 
@@ -63,8 +63,8 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Find in page**<br>Search the page, with next and previous results. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Engine Find with next/previous (implemented-capabilities.md B06).<br>**macOS:** Find bar with next/previous and not-found state (test record 2026-11-29-m2-everyday-browsing.md). |
 | **Page zoom**<br>Zoom each tab in and out, and reset it. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Per-tab zoom and reset; zoom survives session restore (implemented-capabilities.md B07).<br>**macOS:** Per-tab zoom with indicator and reset (test record 2026-11-29-m2-everyday-browsing.md). Zoom does not persist yet (no session restore). |
 | **Print and save as PDF**<br>Print a page or save it as a PDF, with a print preview. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Native print preview and print-to-PDF through WebKit print layout; still in alpha validation (saker-feature-changelog.md, documents-and-printing.md).<br>**macOS:** System print panel with preview and PDF menu (test record 2026-11-29-m4-settings-and-data.md). Saving a PDF and printing to paper not yet checked. |
-| **Page dialogs**<br>Website alert, confirm and prompt dialogs, and the warning before leaving a page with unsaved changes. | Shared | ✅ Done | 🟡 Partial | Must | **Windows:** alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09).<br>**macOS:** alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md). No warning before leaving a page with unsaved changes.<br>**Differences:** macOS: the system WebKit has no public API for the beforeunload prompt, so Saker cannot warn before leaving a page with unsaved changes. |
-| **Pop-ups and website-opened tabs**<br>Websites can open related tabs; unwanted pop-ups are held back. | Shared | ✅ Done | 🟡 Partial | Must | **Windows:** Website-created tabs and pop-up policy (implemented-capabilities.md B10).<br>**macOS:** Website-opened tabs from a click; opens without a click are blocked by WebKit, with no notice or way to allow them yet (test record 2026-11-28-m1-browser-shell.md). |
+| **Page dialogs**<br>Website alert, confirm and prompt dialogs, and the warning before leaving a page with unsaved changes. | Shared | ✅ Done | ✅ Done | Must | **Windows:** alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09).<br>**macOS:** alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md); "Leave this page?" before navigating away from or closing a tab with unsaved changes, through WebKit private API used only when present (test record 2026-12-04-m25-partial-musts.md).<br>**Differences:** macOS: closing a whole window or quitting does not ask pages about unsaved changes; closing a tab and navigating do. |
+| **Pop-ups and website-opened tabs**<br>Websites can open related tabs; unwanted pop-ups are held back. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Website-created tabs and pop-up policy (implemented-capabilities.md B10).<br>**macOS:** Website-opened tabs from a click; opens without a click are blocked with a notice offering Open Pop-up and Always Allow on This Site, removable in Settings › Websites (test record 2026-12-04-m25-partial-musts.md). |
 | **Downloads**<br>A downloads panel with progress, retry, cancel, copy link and show in folder. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). The list covers the current session; imported download history is a separate archive.<br>**macOS:** Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). The list covers the current session. |
 | **File uploads**<br>Choose files to upload with the system file picker. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Upload/file chooser (implemented-capabilities.md B12).<br>**macOS:** System file picker as a sheet (test record 2026-11-29-m2-everyday-browsing.md). |
 | **Website sign-in prompts**<br>HTTP Basic and Digest sign-in prompts, with cancel. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Basic/Digest authentication handling (implemented-capabilities.md B14). Proxy authentication not covered.<br>**macOS:** Basic and Digest prompts with cancel, retry message and plain-HTTP warning (test record 2026-11-29-m2-everyday-browsing.md). Proxy authentication not covered. |
@@ -92,7 +92,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
 | **History**<br>Search your browsing history and delete entries. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Persistent history with search and deletion (implemented-capabilities.md B19).<br>**macOS:** Searchable history with delete and Clear History; kept 90 days by default or until cleared, up to 50,000 visits (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md). |
-| **Bookmarks and favourites**<br>Bookmarks in folders, with search and a favourites start page. | Shared | ✅ Done | 🟡 Partial | Must | **Windows:** Bookmarks, folders and search (implemented-capabilities.md B18).<br>**macOS:** Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md). No favourites start page yet. |
+| **Bookmarks and favourites**<br>Bookmarks in folders, with search and a favourites start page. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Bookmarks, folders and search (implemented-capabilities.md B18).<br>**macOS:** Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md); the start page shows the first eight as favourites, which open on click (test record 2026-12-04-m25-partial-musts.md). |
 | **Reading List**<br>Save pages to read later, mark them read or unread, and search them. | Shared | ✅ Done | ✅ Done | Should | **Windows:** Reading List with read/unread state, search, editing and import (implemented-capabilities.md B31, reading-list.md). No offline copies.<br>**macOS:** Add to Reading List (⇧⌘D); a Reading List window with All/Unread/Read, search, open (marks read), mark read or unread, edit and delete; Safari's Reading List imported from its export. No offline copies (test record 2026-11-30-m13-safety-reading-import.md). |
 | **Export bookmarks and data**<br>Export bookmarks, history and other data in standard formats for use in another browser. | Shared | 🗓️ Planned | 🟡 Partial | Should | **Windows:** Import exists; no export route is documented (browser-import.md).<br>**macOS:** Bookmarks export to the standard bookmark HTML file (test record 2026-11-29-m7-capabilities.md). History export is not built. |
 | **Clear browsing data**<br>Clear history, cookies, cache and other data by category and time range. | Shared | 🟡 Partial | ✅ Done | Must | **Windows:** Category-based clearing; all-site and all-time support is narrower than other browsers (implemented-capabilities.md B23).<br>**macOS:** History, cookies and website data, and cached files, over five time ranges (test record 2026-11-29-m4-settings-and-data.md); history range clearing unit-tested. |
@@ -309,7 +309,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | **Vertical tabs**<br>Show tabs in a list down the side of the window. | Shared | 🗓️ Planned | 🗓️ Planned | Later |  |
 | **Split view**<br>Show two tabs side by side in one window. | Shared | 🗓️ Planned | 🗓️ Planned | Later |  |
 | **Sidebar**<br>A side panel for bookmarks, history, Reading List and extensions. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Windows:** No sidebar UI (gap-analysis.md). |
-| **Search engine choice**<br>Choose a search engine at first launch, and add custom ones. | Shared | ✅ Done | 🟡 Partial | Must | **Windows:** Choice in first-launch setup and Settings, plus custom engines (first-launch-setup.md, custom-search-engines.md).<br>**macOS:** Choice at first launch and in Settings: none, DuckDuckGo, Google, Bing, Brave Search (test record 2026-11-29-m4-settings-and-data.md). Custom search engines are not built. |
+| **Search engine choice**<br>Choose a search engine at first launch, and add custom ones. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Choice in first-launch setup and Settings, plus custom engines (first-launch-setup.md, custom-search-engines.md).<br>**macOS:** Choice at first launch and in Settings: none, DuckDuckGo, Google, Bing, Brave Search (test record 2026-11-29-m4-settings-and-data.md), plus custom engines with the Windows template rules (test record 2026-12-04-m25-partial-musts.md).<br>**Differences:** macOS: custom engines are added by name and search address in Settings; importing them from Chromium browsers is not built. |
 | **Search suggestion privacy**<br>Search suggestions from the provider are off unless you turn them on. | Shared | ❔ Unknown | 🗓️ Planned | Should | **Windows:** Local suggestions only are documented (implemented-capabilities.md B17); provider suggestions not documented.<br>**Privacy:** Typing in the address bar must not reach a search provider without consent. |
 
 ## Sync
