@@ -83,7 +83,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Native print preview and print-to-PDF through WebKit print layout; still in alpha validation (saker-feature-changelog.md, documents-and-printing.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "System print panel with preview and PDF menu (test record 2026-11-29-m4-settings-and-data.md). Saving a PDF and printing to paper not yet checked."}
+    macos: {status: partial, engine: system-webkit, notes: "System print panel with preview and PDF menu (test record 2026-11-29-m4-settings-and-data.md). The print panel previews a page and offers Save as PDF (test record 2026-12-04-m27-must-checks.md); saving the PDF and printing to paper not yet checked."}
   - id: browsing.page-dialogs
     area: browsing
     title: Page dialogs
@@ -297,9 +297,9 @@ features:
   - {id: import.chrome.cookies, area: import, title: "Chrome: cookies and sign-ins", description: "Stay signed in to websites after switching from Chrome.", scope: shared, priority: later,
      windows: {status: planned, notes: "No adapter; Chrome encrypts cookies and device-bound sessions need fresh sign-in (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.bookmarks, area: import, title: "Edge: bookmarks", description: "Import favourites and folders from Edge.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same profile-folder reader as Chrome, or an exported HTML file; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md)."}}
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same profile-folder reader as Chrome, or an exported HTML file; read from this Mac's real Edge profile: 11 bookmarks and 24 visits offered for review, not imported (test record 2026-11-30-m16-access-import-media.md, test record 2026-12-04-m27-must-checks.md)."}}
   - {id: import.edge.history, area: import, title: "Edge: history", description: "Import browsing history from Edge.", scope: shared, priority: must,
-     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same History reader as Chrome; not yet tried with a real Edge profile (test record 2026-11-30-m16-access-import-media.md)."}}
+     windows: {status: partial, notes: "Same Chromium routes as Chrome (browser-import.md)."}, macos: {status: partial, notes: "Same History reader as Chrome; read from this Mac's real Edge profile: 11 bookmarks and 24 visits offered for review, not imported (test record 2026-11-30-m16-access-import-media.md, test record 2026-12-04-m27-must-checks.md)."}}
   - {id: import.edge.tabs, area: import, title: "Edge: open tabs and sessions", description: "Import a saved Edge session and open its tabs.", scope: shared, priority: should,
      windows: {status: partial, notes: "Cleartext session files only (browser-import.md)."}, macos: {status: planned}}
   - {id: import.edge.autofill, area: import, title: "Edge: addresses and form data", description: "Import saved addresses and form entries from Edge.", scope: shared, priority: should,
@@ -645,17 +645,16 @@ features:
     area: extensions
     title: Firefox extensions (WebExtensions)
     description: Install Firefox-style extensions from addons.mozilla.org or a file.
-    scope: windows
-    counterpart: extensions.safari
+    scope: shared
     priority: must
     windows: {status: partial, notes: "About 11 of 51 API namespaces supported and 19 partial; MV2 pages work, MV3 pages embedded in websites do not (gap-analysis.md)."}
-    macos: {status: n/a, notes: "macOS uses Safari web extensions."}
+    macos: {status: partial, engine: system-webkit, notes: "Firefox packages from addons.mozilla.org or a file run on WebKit's extension engine with Saker's additions; of the 50 most used, Dark Reader works and request blockers lose their blocking webRequest (test record 2026-12-04-m27-must-checks.md, extension-compatibility.md in the private macOS repository)."}
+    differences: "macOS: Firefox add-ons run on the system WebKit's extension engine, so APIs WebKit lacks (blocking webRequest, sidebar, history, bookmarks, proxy, containers) are missing unless Saker provides them."
   - id: extensions.safari
     area: extensions
     title: Safari web extensions
     description: Install Safari web extensions from the App Store.
     scope: macos
-    counterpart: extensions.firefox
     priority: must
     windows: {status: n/a, notes: "Windows uses Firefox extensions."}
     macos: {status: partial, engine: system-webkit, notes: "Installed Safari web extensions are found and run through WKWebExtension: blocking rules (uBlock Origin Lite), content scripts, options pages, private-window access, tab and window events. Native messaging to the extension's app is not available (test record 2026-11-30-m10-safari-extensions.md)."}
@@ -677,46 +676,46 @@ features:
     priority: must
     windows: {status: partial, notes: "action/browserAction with popups, badges and pinning; enable/disable missing (gap-analysis.md, implemented-capabilities.md E07)."}
     macos: {status: partial, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off; pinning or hiding buttons is not yet available (test record 2026-11-30-m10-safari-extensions.md)."}
-  - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Persistent and event pages; MV3 add-ons that also declare service_worker are wrongly disabled; module backgrounds unverified (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.tabs, area: extensions, title: "API: tabs and windows", description: "Extensions can list, open, move and watch tabs and windows.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Core operations and events; missing captureVisibleTab, discard, zoom, goBack/goForward and windows.remove (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.storage, area: extensions, title: "API: storage", description: "Extension local, sync, session and managed storage.", scope: windows, priority: must,
-     windows: {status: partial, notes: "local and session supported; sync is a local replica only; managed is always empty (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.content-scripts, area: extensions, title: "API: content scripts and scripting", description: "Extensions can run scripts and styles in pages.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Static ISOLATED and MAIN worlds; programmatic and registered scripts are ISOLATED only; Xray helpers missing (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.user-scripts, area: extensions, title: "API: userScripts", description: "User script managers such as Tampermonkey and Violentmonkey.", scope: windows, priority: should,
-     windows: {status: planned, notes: "No namespace (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.web-request, area: extensions, title: "API: webRequest", description: "Extensions can inspect, block and change network requests.", scope: windows, priority: must,
-     windows: {status: partial, notes: "Blocking, redirects, headers and filterResponseData for frame requests; workers, WebSockets, beacons and sync XHR not covered (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.dnr, area: extensions, title: "API: declarativeNetRequest", description: "Rule-based request blocking for MV3 extensions.", scope: windows, priority: must,
-     windows: {status: partial, notes: "modifyHeaders on session rules only; block/redirect/upgrade need content extensions in the engine (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "WebKit's runtime (messaging, ports, lifecycle, getManifest, connectNative); Saker adds getBrowserInfo; onUpdateAvailable, getContexts and onSuspend missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Persistent and event pages; MV3 add-ons that also declare service_worker are wrongly disabled; module backgrounds unverified (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "Background scripts run (Dark Reader, 1Password); MV2 persistent false and MV3 non-module background scripts load (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.tabs, area: extensions, title: "API: tabs and windows", description: "Extensions can list, open, move and watch tabs and windows.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Core operations and events; missing captureVisibleTab, discard, zoom, goBack/goForward and windows.remove (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "WebKit's tabs and windows, including captureVisibleTab, zoom, goBack/goForward and windows.remove; captureTab, group and discard missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.storage, area: extensions, title: "API: storage", description: "Extension local, sync, session and managed storage.", scope: shared, priority: must,
+     windows: {status: partial, notes: "local and session supported; sync is a local replica only; managed is always empty (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "local, sync and session from WebKit; managed reads as empty (Saker) (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.content-scripts, area: extensions, title: "API: content scripts and scripting", description: "Extensions can run scripts and styles in pages.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Static ISOLATED and MAIN worlds; programmatic and registered scripts are ISOLATED only; Xray helpers missing (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "Static content scripts and scripting (executeScript, insertCSS, registerContentScripts); Firefox's contentScripts.register through scripting (Saker); userScripts missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.user-scripts, area: extensions, title: "API: userScripts", description: "User script managers such as Tampermonkey and Violentmonkey.", scope: shared, priority: should,
+     windows: {status: planned, notes: "No namespace (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "WebKit has no userScripts namespace (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.web-request, area: extensions, title: "API: webRequest", description: "Extensions can inspect, block and change network requests.", scope: shared, priority: must,
+     windows: {status: partial, notes: "Blocking, redirects, headers and filterResponseData for frame requests; workers, WebSockets, beacons and sync XHR not covered (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "Observing only: listeners registered with 'blocking' are accepted but cannot change or cancel requests (ClearURLs left tracking parameters); filterResponseData missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.dnr, area: extensions, title: "API: declarativeNetRequest", description: "Rule-based request blocking for MV3 extensions.", scope: shared, priority: must,
+     windows: {status: partial, notes: "modifyHeaders on session rules only; block/redirect/upgrade need content extensions in the engine (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "declarativeNetRequest from WebKit; uBlock Origin Lite blocks (test record 2026-11-30-m10-safari-extensions.md); getDisabledRuleIds and updateStaticRules missing (test record 2026-12-04-m27-must-checks.md)."}}
   - {id: extensions.api.ui, area: extensions, title: "API: menus, commands, notifications", description: "Extension context menus, keyboard shortcuts and notifications.", scope: shared, priority: must,
      windows: {status: partial, notes: "commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md)."}, macos: {status: partial, engine: system-webkit, notes: "Extension items in the page context menu, and keyboard shortcuts unless a Saker menu item uses the same keys; notifications for extensions added from Firefox packages, shown by macOS with buttons and click events (test record 2026-12-02-m21-extension-services.md)."}}
-  - {id: extensions.api.sidebar, area: extensions, title: "API: sidebarAction and pageAction", description: "Extension sidebars and address-bar buttons.", scope: windows, priority: should,
-     windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: n/a}, depends_on: [tools.sidebar]}
+  - {id: extensions.api.sidebar, area: extensions, title: "API: sidebarAction and pageAction", description: "Extension sidebars and address-bar buttons.", scope: shared, priority: should,
+     windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "pageAction from WebKit (show and hide missing); no sidebar (test record 2026-12-04-m27-must-checks.md)."}, depends_on: [tools.sidebar]}
   - {id: extensions.api.alarms-idle, area: extensions, title: "API: alarms, idle, dns, publicSuffix", description: "Timers, idle state and network helpers for extensions.", scope: shared, priority: should,
      windows: {status: done, notes: "Supported, with idle wake (gap-analysis.md, extension-alarms.md)."}, macos: {status: partial, engine: system-webkit, notes: "alarms from WebKit; idle state (input, screen lock, sleep) from Saker for extensions added from Firefox packages (test record 2026-12-02-m21-extension-services.md)."}}
-  - {id: extensions.api.web-navigation, area: extensions, title: "API: webNavigation", description: "Extensions can follow page and frame navigation.", scope: windows, priority: should,
-     windows: {status: done, notes: "Eight events plus getFrame/getAllFrames; onTabReplaced missing (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.cookies, area: extensions, title: "API: cookies and containers", description: "Extensions can read cookies, and containers keep sites apart.", scope: windows, priority: should,
-     windows: {status: planned, notes: "Needs new engine cookie exports and per-container data stores (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.browser-data, area: extensions, title: "API: history, bookmarks, sessions, topSites", description: "Extensions can use the browser's own data.", scope: windows, priority: should,
-     windows: {status: planned, notes: "Shell-only work over existing features (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.web-navigation, area: extensions, title: "API: webNavigation", description: "Extensions can follow page and frame navigation.", scope: shared, priority: should,
+     windows: {status: done, notes: "Eight events plus getFrame/getAllFrames; onTabReplaced missing (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "Six events plus getFrame/getAllFrames from WebKit; onCreatedNavigationTarget and onHistoryStateUpdated missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.cookies, area: extensions, title: "API: cookies and containers", description: "Extensions can read cookies, and containers keep sites apart.", scope: shared, priority: should,
+     windows: {status: planned, notes: "Needs new engine cookie exports and per-container data stores (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "cookies namespace present in WebKit, not exercised; no containers (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.browser-data, area: extensions, title: "API: history, bookmarks, sessions, topSites", description: "Extensions can use the browser's own data.", scope: shared, priority: should,
+     windows: {status: planned, notes: "Shell-only work over existing features (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "WebKit has no history, bookmarks, sessions or topSites namespace (test record 2026-12-04-m27-must-checks.md)."}}
   - {id: extensions.api.downloads, area: extensions, title: "API: downloads", description: "Extensions can start and manage downloads.", scope: shared, priority: should,
      windows: {status: partial, notes: "Blob URLs with a filename, cancel and onChanged only (gap-analysis.md, extension-downloads.md)."}, macos: {status: partial, engine: system-webkit, notes: "For extensions added from Firefox packages: download of blob: and data: addresses (saved to Downloads, or a chosen place), other addresses in the current tab; onChanged on completion (test record 2026-12-02-m21-extension-services.md)."}}
-  - {id: extensions.api.identity, area: extensions, title: "API: identity", description: "Extensions can sign you in to their service.", scope: windows, priority: should,
-     windows: {status: planned, notes: "Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.privacy-proxy, area: extensions, title: "API: privacy, proxy, browsingData", description: "Extensions can change privacy settings, proxies and clear data.", scope: windows, priority: later,
-     windows: {status: partial, notes: "Five privacy settings only; proxy and browsingData missing (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.identity, area: extensions, title: "API: identity", description: "Extensions can sign you in to their service.", scope: shared, priority: should,
+     windows: {status: planned, notes: "Blocks Grammarly, Return YouTube Dislike and SingleFile (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "WebKit has no identity namespace (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.privacy-proxy, area: extensions, title: "API: privacy, proxy, browsingData", description: "Extensions can change privacy settings, proxies and clear data.", scope: shared, priority: later,
+     windows: {status: partial, notes: "Five privacy settings only; proxy and browsingData missing (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "No privacy, proxy or browsingData in WebKit; privacy settings read as off (Saker stand-in) (test record 2026-12-04-m27-must-checks.md)."}}
   - {id: extensions.api.native-messaging, area: extensions, title: "API: native messaging", description: "Extensions can talk to a desktop app, such as a password manager.", scope: shared, priority: must,
      windows: {status: partial, notes: "Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md)."}, macos: {status: partial, engine: system-webkit, notes: "For extensions added from Firefox packages: connectNative and sendNativeMessage are relayed to Firefox-registered hosts through an XPC helper outside the App Sandbox; only hosts signed through Apple are started (test record 2026-12-01-m20-native-messaging.md)."}}
-  - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: windows, priority: should,
-     windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: n/a}}
-  - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: windows, priority: later,
-     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: n/a}}
+  - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: shared, priority: should,
+     windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "i18n and permissions from WebKit; management.getSelf from Saker; theme missing (test record 2026-12-04-m27-must-checks.md)."}}
+  - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: shared, priority: later,
+     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "No devtools or omnibox in WebKit, even when the manifest declares them (test record 2026-12-04-m27-must-checks.md)."}}
 
   # ---------------------------------------------------------------- Profiles
   - id: profiles.named
@@ -781,7 +780,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Media Foundation playback; progressive video and public YouTube play (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: done, engine: system-webkit, notes: "H.264 (High) video plays with decoded pictures, in a file and through Media Source (test record 2026-12-04-m27-must-checks.md)."}
     licensing: Decoded by the OS (Media Foundation, VideoToolbox); Saker ships no H.264 decoder.
   - id: media.hevc
     area: media
@@ -799,7 +798,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: done, engine: system-webkit, notes: "VP9 video plays with decoded pictures, in WebM and through Media Source (test record 2026-12-04-m27-must-checks.md)."}
   - id: media.av1
     area: media
     title: "Codec: AV1"
@@ -815,7 +814,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "AAC append and playback pass in the MSE fixture (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: done, engine: system-webkit, notes: "AAC audio plays, alone and with H.264 (test record 2026-12-04-m27-must-checks.md)."}
   - id: media.opus
     area: media
     title: "Codec: Opus"
@@ -823,7 +822,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebKit reports support (canPlayType probably, Media Source true); playback not yet tested (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: done, engine: system-webkit, notes: "Opus audio plays, alone in WebM and with VP9 (test record 2026-12-04-m27-must-checks.md)."}
   - id: media.hw-decode
     area: media
     title: Hardware video decoding
@@ -839,7 +838,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine; the MSE fixture passes sourceopen, append and play (project-status.md, windows-media-and-auth.md). Broad site playback not accepted."}
-    macos: {status: partial, engine: system-webkit, notes: "MediaSource and ManagedMediaSource present and accept the main codecs (test record 2026-11-29-m7-capabilities.md); streaming playback not yet tested."}
+    macos: {status: done, engine: system-webkit, notes: "ManagedMediaSource streams fragmented MP4 (H.264/AAC) and WebM (VP9/Opus) to playing video (test record 2026-11-29-m7-capabilities.md, test record 2026-12-04-m27-must-checks.md)."}
   - id: media.eme
     area: media
     title: Encrypted Media Extensions
@@ -937,7 +936,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "Not enabled; Windows libwebrtc prerequisite in progress (windows-media-and-auth.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "RTCPeerConnection present (test record 2026-11-29-m7-capabilities.md); camera and microphone go through the per-site prompt (test record 2026-11-29-m9-site-permissions.md). A call not yet tested."}
+    macos: {status: done, engine: system-webkit, notes: "A loopback call between two RTCPeerConnections: H.264 video decoded and a data channel message delivered (test record 2026-12-04-m27-must-checks.md); camera and microphone go through the per-site prompt (test record 2026-11-29-m9-site-permissions.md)."}
     depends_on: [web.camera-mic]
   - id: web.camera-mic
     area: web
@@ -979,7 +978,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine through Windows webauthn.dll; no full sign-in ceremony accepted yet (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebAuthn API present; sign-in with a passkey not yet tested (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "PublicKeyCredential present, but no platform authenticator (Touch ID passkeys): Apple gives that only to browsers with its web-browser passkey entitlement, which Saker does not have yet (test record 2026-12-04-m27-must-checks.md). Passkeys through 1Password's extension work (test record 2026-12-02-m21-extension-services.md)."}
   - id: web.service-workers
     area: web
     title: Service workers
@@ -987,7 +986,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "Kept off in the current engine configuration (project-status.md). Dedicated workers pass WPT (web-platform-tests.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "A service worker registers on a secure local origin (test record 2026-11-29-m7-capabilities.md); offline and fetch handling not yet tested."}
+    macos: {status: done, engine: system-webkit, notes: "A service worker installs, activates, controls its pages, answers requests and serves from its cache what the server does not have (test record 2026-12-04-m27-must-checks.md)."}
   - id: web.push
     area: web
     title: Web push notifications
@@ -1114,7 +1113,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Outgoing external-protocol handoff with control (implemented-capabilities.md B15); registering Saker as a handler is not built."}
-    macos: {status: partial, notes: "Opens web links and HTML files from other apps; hands mailto: and other links to their app after confirmation, only for clicked or typed links (test record 2026-11-29-m6-system-integration.md). PDF files are not declared yet."}
+    macos: {status: done, notes: "Opens web links and HTML and PDF files from other apps (a PDF shows in a tab named after the file); hands mailto: and other links to their app after confirmation, only for clicked or typed links (test record 2026-11-29-m6-system-integration.md, test record 2026-12-04-m27-must-checks.md)."}
     depends_on: [os.default-browser]
   - id: os.jump-list
     area: os
