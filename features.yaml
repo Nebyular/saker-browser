@@ -384,7 +384,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Not accepted for 1Password; needs WebAuthn bridging (gap-analysis.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "1Password's extension creates and uses passkeys in Saker (test record 2026-12-01-m20-native-messaging.md). macOS's own passkey sheet is refused: it needs Apple's web browser public-key credential entitlement."}
+    macos: {status: partial, engine: system-webkit, notes: "1Password's extension creates and uses passkeys in Saker (test record 2026-12-01-m20-native-messaging.md). macOS's own passkey sheet is refused: it needs Apple's web browser public-key credential entitlement (request prepared, docs/passkey-entitlement.md in the private repository)."}
     depends_on: [web.webauthn]
   - id: passwords.addresses
     area: passwords
@@ -393,7 +393,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "Encrypted contact and form-value storage with explicit fill; automatic address autofill is not built (implemented-capabilities.md B30, saved-form-values.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Saved addresses (name, organisation, email, phone, postal address) in Settings › Autofill, AES-GCM encrypted with a key in the login keychain, imported from vCard files, and filled only from Edit › Fill Address (test record 2026-12-04-m30-should-features.md). Arbitrary saved form values and Chromium import are not built."}
   - id: passwords.payment
     area: passwords
     title: Payment card autofill
@@ -588,7 +588,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "Completed files get Internet-zone Mark of the Web metadata and Windows association checks; no reputation service (file-exchange.md, downloads-toolbar.md)."}
-    macos: {status: planned, notes: "Quarantine attribute and Gatekeeper."}
+    macos: {status: partial, notes: "Every download is quarantined by macOS (the App Sandbox marks Saker's files), so Gatekeeper checks it when opened, and Saker records its source in Finder's Where from (test record 2026-12-04-m30-should-features.md). No reputation service."}
 
   # ---------------------------------------------------------------- Networking
   - id: networking.http2
@@ -715,7 +715,7 @@ features:
   - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: shared, priority: should,
      windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "i18n and permissions from WebKit; management getSelf, getAll, get and uninstallSelf from Saker; theme.update/reset/getCurrent and static themes colour Saker's tab strip, tabs and toolbar (no images, all windows) (test record 2026-12-04-m29-checks-addon-ui.md) (test record 2026-12-04-m28-addon-gaps.md)."}}
   - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: shared, priority: later,
-     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "omnibox: an add-on's keyword in the address bar sends the rest to the add-on (onInputStarted, onInputChanged, onInputEntered), suggestions not shown; no devtools panels (test record 2026-12-04-m29-checks-addon-ui.md)."}}
+     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "omnibox: an add-on's keyword in the address bar sends the rest to the add-on (onInputStarted, onInputChanged, onInputEntered) and its suggestions show under the address bar (test record 2026-12-04-m30-should-features.md); no devtools panels (test record 2026-12-04-m29-checks-addon-ui.md)."}}
 
   # ---------------------------------------------------------------- Profiles
   - id: profiles.named
@@ -978,7 +978,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Enabled in the current engine through Windows webauthn.dll; no full sign-in ceremony accepted yet (windows-media-and-auth.md, project-status.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "PublicKeyCredential present, but no platform authenticator (Touch ID passkeys): Apple gives that only to browsers with its web-browser passkey entitlement, which Saker does not have yet (test record 2026-12-04-m27-must-checks.md). Passkeys through 1Password's extension work (test record 2026-12-02-m21-extension-services.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "PublicKeyCredential present, but no platform authenticator (Touch ID passkeys): Apple gives that only to browsers with its web-browser passkey entitlement, which Saker does not have yet; the request is prepared in the private repository's docs/passkey-entitlement.md (test record 2026-12-04-m27-must-checks.md). Passkeys through 1Password's extension work (test record 2026-12-02-m21-extension-services.md)."}
   - id: web.service-workers
     area: web
     title: Service workers
@@ -1003,7 +1003,7 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, engine: own-webkit, notes: "Notification permission is wired through site permissions (site-information-permissions.md); system toasts not documented."}
-    macos: {status: planned, engine: system-webkit}
+    macos: {status: partial, engine: system-webkit, notes: "The Notification API through Saker: asking needs a click and shows Saker's per-site prompt; notifications appear in the macOS notification centre and clicks reach the page (test record 2026-12-04-m30-should-features.md). Not from service workers or push; permission reads default for a moment after load."}
   - id: web.installable-apps
     area: web
     title: Installable web apps
@@ -1140,7 +1140,7 @@ features:
     scope: shared
     priority: should
     windows: {status: planned, notes: "Extension notifications are shown inside the browser today (implemented-capabilities.md E04)."}
-    macos: {status: partial, notes: "Extensions' notifications are shown by macOS, with buttons and click events (test record 2026-12-02-m21-extension-services.md). Websites' notifications are not built yet."}
+    macos: {status: done, notes: "Extensions' and websites' notifications are shown by macOS, with clicks returning to them (test record 2026-12-02-m21-extension-services.md, test record 2026-12-04-m30-should-features.md)."}
   - id: os.share
     area: os
     title: Share
@@ -1563,7 +1563,8 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "Off until a development server is configured; never sent automatically (saker-feedback.md). No public feedback route yet."}
-    macos: {status: planned}
+    macos: {status: done, notes: "Help › Send Feedback…: type, title, description, an optional picture of the page with preview; opens a pre-filled GitHub issue for the user to submit, or saves the report as files; only what the user writes, the Saker and macOS versions and architecture are included (test record 2026-12-04-m30-should-features.md)."}
+    differences: "macOS: a public route (a GitHub issue the user submits, or saved files) instead of Windows' private development server; Saker sends nothing itself."
   - id: developer.webdriver
     area: developer
     title: WebDriver automation
