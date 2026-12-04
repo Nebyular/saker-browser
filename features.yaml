@@ -695,7 +695,7 @@ features:
   - {id: extensions.api.ui, area: extensions, title: "API: menus, commands, notifications", description: "Extension context menus, keyboard shortcuts and notifications.", scope: shared, priority: must,
      windows: {status: partial, notes: "commands and notifications supported; menus partial (gap-analysis.md, extension-context-menus.md)."}, macos: {status: partial, engine: system-webkit, notes: "Extension items in the page context menu, and keyboard shortcuts unless a Saker menu item uses the same keys; notifications for Firefox packages, shown by macOS with buttons and click events (test record 2026-12-02-m21-extension-services.md)."}}
   - {id: extensions.api.sidebar, area: extensions, title: "API: sidebarAction and pageAction", description: "Extension sidebars and address-bar buttons.", scope: shared, priority: should,
-     windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "pageAction from WebKit (show and hide missing); no sidebar (test record 2026-12-04-m27-must-checks.md)."}, depends_on: [tools.sidebar]}
+     windows: {status: planned, notes: "Both keys disable the add-on today (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "sidebar_action and side_panel pages in a sidebar (View › Sidebar), with sidebarAction open/close/toggle/isOpen/setPanel/getPanel/setTitle/getTitle and sidePanel open/setOptions/getOptions; pageAction from WebKit; setIcon does nothing (test record 2026-12-04-m29-checks-addon-ui.md)."}, depends_on: [tools.sidebar]}
   - {id: extensions.api.alarms-idle, area: extensions, title: "API: alarms, idle, dns, publicSuffix", description: "Timers, idle state and network helpers for extensions.", scope: shared, priority: should,
      windows: {status: done, notes: "Supported, with idle wake (gap-analysis.md, extension-alarms.md)."}, macos: {status: partial, engine: system-webkit, notes: "alarms from WebKit; idle state (input, screen lock, sleep) from Saker for Firefox packages (test record 2026-12-02-m21-extension-services.md)."}}
   - {id: extensions.api.web-navigation, area: extensions, title: "API: webNavigation", description: "Extensions can follow page and frame navigation.", scope: shared, priority: should,
@@ -713,9 +713,9 @@ features:
   - {id: extensions.api.native-messaging, area: extensions, title: "API: native messaging", description: "Extensions can talk to a desktop app, such as a password manager.", scope: shared, priority: must,
      windows: {status: partial, notes: "Used by the 1Password desktop connection (gap-analysis.md, native-extension-bridge.md)."}, macos: {status: partial, engine: system-webkit, notes: "For extensions added from Firefox packages: connectNative and sendNativeMessage are relayed to Firefox-registered hosts through an XPC helper outside the App Sandbox; only hosts signed through Apple are started (test record 2026-12-01-m20-native-messaging.md)."}}
   - {id: extensions.api.theme-i18n, area: extensions, title: "API: theme, i18n, permissions, management", description: "Extension themes, translations, optional permissions and extension management.", scope: shared, priority: should,
-     windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "i18n and permissions from WebKit; management getSelf, getAll, get and uninstallSelf from Saker; theme missing (test record 2026-12-04-m28-addon-gaps.md)."}}
+     windows: {status: partial, notes: "Dynamic themes and permissions supported; static themes disable the add-on; management partial (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "i18n and permissions from WebKit; management getSelf, getAll, get and uninstallSelf from Saker; theme.update/reset/getCurrent and static themes colour Saker's tab strip, tabs and toolbar (no images, all windows) (test record 2026-12-04-m29-checks-addon-ui.md) (test record 2026-12-04-m28-addon-gaps.md)."}}
   - {id: extensions.api.devtools, area: extensions, title: "API: devtools and omnibox", description: "Extension panels in the inspector and address-bar keywords.", scope: shared, priority: later,
-     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: planned, engine: system-webkit, notes: "No devtools or omnibox in WebKit, even when the manifest declares them (test record 2026-12-04-m27-must-checks.md)."}}
+     windows: {status: planned, notes: "devtools needs an engine rebuild with inspector extensions (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "omnibox: an add-on's keyword in the address bar sends the rest to the add-on (onInputStarted, onInputChanged, onInputEntered), suggestions not shown; no devtools panels (test record 2026-12-04-m29-checks-addon-ui.md)."}}
 
   # ---------------------------------------------------------------- Profiles
   - id: profiles.named
@@ -885,7 +885,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
-    macos: {status: partial, engine: system-webkit, notes: "WebVTT subtitles show over playing video in the system caption style (test record 2026-12-03-m24-must-gaps.md). Following a changed style in System Settings › Accessibility › Captions not yet checked."}
+    macos: {status: done, engine: system-webkit, notes: "WebVTT subtitles show over playing video in the system caption style and follow a style changed in System Settings › Accessibility › Captions (test record 2026-12-03-m24-must-gaps.md, test record 2026-12-04-m29-checks-addon-ui.md)."}
   - id: media.autoplay
     area: media
     title: Autoplay control
@@ -945,7 +945,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, engine: own-webkit, notes: "MediaStream is disabled; a camera reader is in source (windows-media-and-auth.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "Per-site prompt (Allow once, Block, Not now, Remember for this site) after macOS grants the app access; Block and remembered Block tested (test record 2026-11-29-m9-site-permissions.md). Granting and the microphone not yet tested."}
+    macos: {status: done, engine: system-webkit, notes: "Per-site prompt (Allow once, Block, Not now, Remember for this site) after macOS grants the app access; Block tested (test record 2026-11-29-m9-site-permissions.md); Allow once gave live camera video and microphone audio (test record 2026-12-04-m29-checks-addon-ui.md)."}
   - id: web.screen-capture
     area: web
     title: Screen sharing
@@ -1181,7 +1181,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Idle shell polling stops; Windows power notifications and EcoQoS diagnostics (performance-and-power.md). Battery life not measured."}
-    macos: {status: partial, notes: "Saker never disables App Nap and holds no sleep assertions when idle; its timers allow macOS to group wake-ups; the extension idle poll stops while the screen is locked; in Low Power Mode unused tabs sleep after at most 5 minutes (test record 2026-12-03-m24-must-gaps.md). Battery life not measured."}
+    macos: {status: partial, notes: "Saker never disables App Nap and holds no sleep assertions when idle; its timers allow macOS to group wake-ups; the extension idle poll stops while the screen is locked; in Low Power Mode unused tabs sleep after at most 5 minutes, checked with Low Power Mode on (test record 2026-12-03-m24-must-gaps.md, test record 2026-12-04-m29-checks-addon-ui.md). Battery life not measured."}
   - id: os.handoff
     area: os
     title: Handoff and Continuity
@@ -1312,7 +1312,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, notes: "Listed as unfinished acceptance work (functionality-backlog.md F33, next-milestones.md)."}
-    macos: {status: unknown, notes: "The address bar and find bar are standard AppKit text fields and pages use WebKit's own input handling; not yet tried with a Chinese, Japanese or Korean input method (test record 2026-12-01-m18-measure-privacy-access.md)."}
+    macos: {status: done, notes: "Japanese (Romaji) composes and converts in the address bar and in page text fields, with the candidate list, and Return commits without submitting (test record 2026-12-04-m29-checks-addon-ui.md)."}
   - id: languages.spellcheck
     area: languages
     title: Spellcheck languages
@@ -1331,7 +1331,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Keyboard shortcuts exist; complete Tab/F6 focus order is unfinished (implemented-capabilities.md B03, functionality-backlog.md F33)."}
-    macos: {status: partial, notes: "Every toolbar control is also in a menu with shortcuts (downloads, connection information, tab search, extensions); sheets answer Return and Escape. Tab-key order with macOS Full Keyboard Access not yet walked through (test record 2026-11-30-m16-access-import-media.md)."}
+    macos: {status: done, notes: "Every toolbar control is also in a menu with shortcuts; sheets answer Return and Escape (test record 2026-11-30-m16-access-import-media.md). With Keyboard navigation on, Tab reaches the address bar, toolbar buttons, profile badge and tabs, with focus rings (test record 2026-12-04-m29-checks-addon-ui.md)."}
   - id: accessibility.screen-readers
     area: accessibility
     title: Screen readers
@@ -1347,7 +1347,7 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, notes: "Not verified (functionality-backlog.md F33)."}
-    macos: {status: partial, notes: "Saker's own tints (selected tab, badges, private tab strip, address suggestions) strengthen with Increase Contrast, and system controls follow it; pages get prefers-contrast from WebKit. Not yet checked with the setting on (test record 2026-12-01-m18-measure-privacy-access.md)."}
+    macos: {status: done, notes: "Saker's own tints and outlines strengthen with Increase Contrast, checked with the setting on (selected tab outline, toolbar borders); pages get prefers-contrast from WebKit (test record 2026-12-01-m18-measure-privacy-access.md, test record 2026-12-04-m29-checks-addon-ui.md)."}
 
   # ---------------------------------------------------------------- Reliability
   - id: reliability.renderer-crash
