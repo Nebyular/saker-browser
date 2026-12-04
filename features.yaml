@@ -91,8 +91,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "alert/confirm/prompt and beforeunload protection (implemented-capabilities.md B08, B09)."}
-    macos: {status: done, engine: system-webkit, notes: "alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md); \"Leave this page?\" before navigating away from or closing a tab with unsaved changes, through WebKit private API used only when present (test record 2026-12-04-m25-partial-musts.md)."}
-    differences: "macOS: closing a whole window or quitting does not ask pages about unsaved changes; closing a tab and navigating do."
+    macos: {status: done, engine: system-webkit, notes: "alert, confirm and prompt as sheets (test record 2026-11-29-m2-everyday-browsing.md); \"Leave this page?\" before navigating away from or closing a tab or window with unsaved changes, through WebKit private API used only when present (test record 2026-12-04-m25-partial-musts.md, test record 2026-12-04-m26-last-musts.md)."}
+    differences: "macOS: quitting Saker does not ask pages about unsaved changes; closing tabs and windows and navigating do."
   - id: browsing.popups
     area: browsing
     title: Pop-ups and website-opened tabs
@@ -132,7 +132,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Page/link context actions (implemented-capabilities.md B24)."}
-    macos: {status: partial, engine: system-webkit, notes: "WebKit page, link and image menus, with links opening in tabs (test record 2026-11-29-m2-everyday-browsing.md). Saving a linked file or image is missing: WebKit gives those downloads only to a private delegate."}
+    macos: {status: done, engine: system-webkit, notes: "WebKit page, link and image menus, with links opening in tabs (test record 2026-11-29-m2-everyday-browsing.md); Download Linked File and Download Image through WebKit private API (test record 2026-12-04-m26-last-musts.md)."}
   - id: browsing.start-page
     area: browsing
     title: Start page with favourites
@@ -667,8 +667,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Local and official AMO registry, capability review and provider choice (implemented-capabilities.md E01, first-launch-extension-catalog.md)."}
-    macos: {status: partial, notes: "Settings › Extensions lists Safari web extensions installed from the App Store; turning one on shows a review of its permissions and website access first (test record 2026-11-30-m10-safari-extensions.md)."}
-    differences: "macOS: extensions are installed from the App Store; Saker has no catalogue of its own, and first-launch setup suggests a few well-known Safari extensions by linking to their App Store pages."
+    macos: {status: done, notes: "Safari web extensions from the App Store with a permission review (test record 2026-11-30-m10-safari-extensions.md); Firefox extensions from addons.mozilla.org listings (Add to Saker), checked against Mozilla’s size and SHA-256 before the same review, or from a package file (test record 2026-12-04-m26-last-musts.md)."}
+    differences: "macOS: two providers, the App Store (Safari extensions) and addons.mozilla.org (Firefox extensions); first-launch setup suggests well-known Safari extensions by linking to their App Store pages rather than Windows’ AMO catalogue."
   - id: extensions.toolbar
     area: extensions
     title: Toolbar buttons and popups
@@ -1547,7 +1547,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, engine: own-webkit, notes: "F12 and Inspect Element work in the installed build (page-tools.md)."}
-    macos: {status: partial, engine: system-webkit, notes: "Pages can be inspected from Safari’s Develop menu when allowed in Settings (off by default) (test record 2026-11-29-m6-system-integration.md). Attaching from Safari not yet checked."}
+    macos: {status: done, engine: system-webkit, notes: "Pages can be inspected from Safari’s Develop menu when allowed in Settings (off by default) (test record 2026-11-29-m6-system-integration.md); attaching from Safari checked (test record 2026-12-04-m26-last-musts.md)."}
     differences: "macOS: the system WebKit has no public in-app inspector, so Web Inspector runs from Safari’s Develop menu instead of F12 or Inspect Element."
   - id: developer.view-source
     area: developer
