@@ -148,7 +148,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Eight steps from profile to ready, with resume and a menu entry (first-launch-setup.md, first-launch-extension-catalog.md)."}
-    macos: {status: done, notes: "Eight steps: your profile, bookmarks, search, passwords, ad blocking, useful extensions, startup, ready; installed Safari extensions can be turned on and well-known ones link to the App Store; Finish later resumes at the same step; Saker › Set Up Saker… reopens it. (test record 2026-11-30-m12-setup-wizard.md)."}
+    macos: {status: done, notes: "Eight steps: your profile, bookmarks, search, passwords, ad blocking, useful extensions, startup, ready; installed Safari extensions can be turned on, and 26 well-known Safari web extensions (eight password managers, two ad blockers, and everyday ones under headings, paid ones marked) link to their App Store pages, with links to the App Store’s Safari extensions page and to addons.mozilla.org; Finish later resumes at the same step; Saker › Set Up Saker… reopens it. (test records 2026-11-30-m12-setup-wizard.md, 2026-12-05-m31-extension-catalogue.md)."}
     differences: "macOS: no PDF or download-folder step, because PDFs open in the tab and downloads go to Downloads; extensions come from the App Store, so setup turns on installed ones and links to the App Store instead of installing."
   - id: browsing.local-files
     area: browsing
@@ -666,7 +666,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Local and official AMO registry, capability review and provider choice (implemented-capabilities.md E01, first-launch-extension-catalog.md)."}
-    macos: {status: done, notes: "Safari web extensions from the App Store with a permission review (test record 2026-11-30-m10-safari-extensions.md); Firefox extensions from addons.mozilla.org listings (Add to Saker), checked against Mozilla’s size and SHA-256 before the same review, or from a package file (test record 2026-12-04-m26-last-musts.md)."}
+    macos: {status: done, notes: "Safari web extensions from the App Store with a permission review (test record 2026-11-30-m10-safari-extensions.md); Firefox extensions from addons.mozilla.org listings (Add to Saker), checked against Mozilla’s size and SHA-256 before the same review, or from a package file (test record 2026-12-04-m26-last-musts.md). Settings › Extensions links to the App Store’s Safari extensions page and to addons.mozilla.org (test record 2026-12-05-m31-extension-catalogue.md)."}
     differences: "macOS: two providers, the App Store (Safari extensions) and addons.mozilla.org (Firefox extensions); first-launch setup suggests well-known Safari extensions by linking to their App Store pages rather than Windows’ AMO catalogue."
   - id: extensions.toolbar
     area: extensions
