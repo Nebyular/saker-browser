@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 3,
+  "repository": "Nebyular/saker-browser",
+  "keys": [
+    {
+      "keyId": "4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3",
+      "signingSpkiBase64": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA5WOiKCDdVaiuEjthY7L72G8QmDgnPHUSbyity2JwUgqjBMH6AwsDG30CHNF9Gq6nb8epRoiztWpRjFLRq/IXb/Oy0wgmCbxTQNbULXrFdC1qnwWIQVdKXLrXogsGjrlguzgEdmGDhfBSQZMMw43NFl1r9m8/pG9ZTTlWolKc5Dfhq0p0/I+vEa5k7rqkPGIrADj8tNCDKQtbdwZTIzaqyQZYmAuuLUV8GYPnOdHTV9QkP5cd9X+VSOdCDYB3QflMpjgaf2Xei0pFrCzVwY4ihHFaek9RnstvJeoOEHyesp/OTd07/e5iOPegfzFBQ8mcU/74LG+S0lwh6MC2f+9WpY2ncPlkSRBdw3lDZtiEdeaKCLOfW4+xxWTaJjLiwt2XM96Wttm7UKRzwJLtdWMZfHkp+ExL6pI1JWbiW7GxwJpdrAw3m24yhKhF0hH3DEOv9SNoh9cQMGN6+w+WE2ild3ATq9ez468oD5qlJKv2RwVuPoUXAjiJ8chURJqFc4EFAgMBAAE=",
+      "role": "primary"
+    },
+    {
+      "keyId": "fadb7253b867b0cbd388dd570d1b3fb274e4836de759bc05a9835c9d47d6ca10",
+      "signingSpkiBase64": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEArXGPU6dXEiYndPMZJL0G8LAQp5/bd8RB4xgkszkl2YgILjPlK750fP0nb8NHlGjF0/zdUlc+Y73Ao6EhLSuhbrj1SdSgfm1lfH2hixJvcbWpdt+/xmRIO3k8tLadM/5GsBJVtbEYSrvN6Atq5h5mep4NbhZkcOonZVQ46dQKiLxMnF/PQlqbW5A+2JGErDjBwwJMsRA1zz2kSMjvVSOFh3gJEYj/FQLA3IMDptxZTeK2824OvarmcgMsn5+QrcxE6IopLO+8+7Y8uf4kLMmzuszqRgYzqoK8hvxMa7/snzFghFJ7Hdrkl3uwIuYjZliILYaMNFceH+VcIwqICWkpYoRnL850qArL8EJsRrM6DpX66xs6Yh76c0aJ1lKHRUVPdeIZwoaPLe/MvL8TcC/dWUB2hJWC4vfohu1xAiJdHEEwd3Ue2Qi1MO39f1dey8XSMK4yqFNhGAPSwdY2fDYp36HVH0E5ow5FCWIHDmPrgbwY2eQKV+m4Gqp50gmw6oD5AgMBAAE=",
+      "role": "backup"
+    }
+  ],
+  "installedChannel": "development",
+  "profileSchema": 1,
+  "engineCompatibility": "system-webkit-macos27-profile1"
+}

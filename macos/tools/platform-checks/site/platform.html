@@ -1,0 +1,88 @@
+<!doctype html><meta charset=utf-8><title>Platform checks</title><body>
+<script>
+const results = {};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const timeout = (p, ms, what) => Promise.race([p, sleep(ms).then(() => { throw new Error(what + " timed out"); })]);
+function colours(video) {
+  const c = Object.assign(document.createElement("canvas"), { width: 64, height: 48 }); const x = c.getContext("2d");
+  x.drawImage(video, 0, 0, 64, 48); const d = x.getImageData(0, 0, 64, 48).data; const set = new Set();
+  for (let i = 0; i < d.length; i += 4) set.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | (d[i + 2] >> 4));
+  return set.size;
+}
+async function play(kind, src) {
+  const el = document.createElement(kind); el.muted = true; el.playsInline = true; el.src = src; document.body.append(el);
+  await timeout(el.play(), 8000, "play");
+  for (let i = 0; i < 40 && el.currentTime < 1; i++) await sleep(100);
+  const r = { currentTime: +el.currentTime.toFixed(2), error: el.error && el.error.code };
+  if (kind === "video") { r.size = el.videoWidth + "x" + el.videoHeight; const q = el.getVideoPlaybackQuality(); r.frames = q.totalVideoFrames; r.colours = colours(el); }
+  el.pause(); el.remove();
+  // A decoded picture: the test pattern has many colours; a blank or undecoded frame has one.
+  r.ok = r.currentTime >= 1 && (kind === "audio" || (el.videoWidth > 0 && r.colours > 8));
+  return r;
+}
+async function mse(type, src) {
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  if (!MS.isTypeSupported(type)) return { ok: false, reason: "type not supported" };
+  const video = document.createElement("video"); video.muted = true; document.body.append(video);
+  if (window.ManagedMediaSource) video.disableRemotePlayback = true;
+  const ms = new MS(); video.src = URL.createObjectURL(ms);
+  await new Promise(r => ms.addEventListener("sourceopen", r, { once: true }));
+  const sb = ms.addSourceBuffer(type); const data = await (await fetch(src)).arrayBuffer();
+  sb.appendBuffer(data); await new Promise((r, j) => { sb.addEventListener("updateend", r, { once: true }); sb.addEventListener("error", j, { once: true }); });
+  ms.endOfStream(); await timeout(video.play(), 8000, "play");
+  for (let i = 0; i < 40 && video.currentTime < 1; i++) await sleep(100);
+  const r = { api: MS.name, currentTime: +video.currentTime.toFixed(2), buffered: video.buffered.length ? +video.buffered.end(0).toFixed(2) : 0, size: video.videoWidth + "x" + video.videoHeight };
+  r.colours = colours(video); r.ok = r.currentTime >= 1 && video.videoWidth > 0 && r.colours > 8; video.pause(); video.remove(); return r;
+}
+async function webrtc() {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 160, height: 120 });
+  const ctx = canvas.getContext("2d"); let n = 0; const draw = setInterval(() => { ctx.fillStyle = `hsl(${n++ * 10 % 360} 80% 50%)`; ctx.fillRect(0, 0, 160, 120); }, 40);
+  const stream = canvas.captureStream(25);
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate); b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
+  const dc = a.createDataChannel("probe"); let message = null;
+  b.ondatachannel = e => e.channel.onmessage = m => message = m.data;
+  stream.getTracks().forEach(t => a.addTrack(t, stream));
+  const remote = new Promise(r => b.ontrack = e => r(e.streams[0]));
+  await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+  const video = document.createElement("video"); video.muted = true; video.srcObject = await timeout(remote, 8000, "remote track"); document.body.append(video); await video.play();
+  await timeout(new Promise(r => dc.readyState === "open" ? r() : dc.onopen = r), 8000, "data channel"); dc.send("hello");
+  let decoded = 0;
+  for (let i = 0; i < 50 && (decoded < 10 || !message); i++) { await sleep(100); (await b.getStats()).forEach(s => { if (s.type === "inbound-rtp" && s.kind === "video") decoded = s.framesDecoded; }); }
+  const codec = [...(await b.getStats()).values()].find(s => s.type === "codec" && s.mimeType?.startsWith("video"))?.mimeType;
+  clearInterval(draw); a.close(); b.close(); video.remove();
+  return { ok: decoded >= 10 && message === "hello", framesDecoded: decoded, dataChannel: message, codec, size: video.videoWidth + "x" + video.videoHeight };
+}
+async function serviceWorker() {
+  if (!navigator.serviceWorker) return { ok: false, reason: "no navigator.serviceWorker" };
+  const reg = await navigator.serviceWorker.register("/sw/sw.js", { scope: "/sw/" });
+  const worker = reg.installing || reg.waiting || reg.active;
+  if (worker.state !== "activated") await timeout(new Promise(r => worker.addEventListener("statechange", () => worker.state === "activated" && r())), 8000, "activation");
+  // Fetches go through the worker only from pages it controls, so use a frame inside its scope.
+  const frame = document.createElement("iframe"); frame.src = "/sw/page.html"; document.body.append(frame);
+  await new Promise(r => frame.onload = r);
+  for (let i = 0; i < 30 && !frame.contentWindow.navigator.serviceWorker.controller; i++) { frame.contentWindow.location.reload(); await new Promise(r => frame.onload = r); }
+  const controlled = !!frame.contentWindow.navigator.serviceWorker.controller;
+  const answer = await (await frame.contentWindow.fetch("/sw/hello")).text();
+  const cached = await (await frame.contentWindow.fetch("/sw/offline-only")).text();
+  frame.remove(); await reg.unregister();
+  return { ok: controlled && answer === "from the service worker" && cached === "served from the worker's cache", state: worker && worker.state, controlled, answer, cached };
+}
+(async () => {
+  const run = async (name, f) => { try { results[name] = await f(); } catch (e) { results[name] = { ok: false, error: String(e && e.message || e) }; } };
+  results.canPlay = Object.fromEntries([['h264','video/mp4; codecs="avc1.640015"'],['vp9','video/webm; codecs="vp9"'],['aac','audio/mp4; codecs="mp4a.40.2"'],['opus','audio/webm; codecs="opus"'],['av1','video/mp4; codecs="av01.0.05M.08"'],['hevc','video/mp4; codecs="hvc1.1.6.L93.B0"']].map(([k,t]) => [k, document.createElement("video").canPlayType(t)]));
+  await run("h264", () => play("video", "/media/h264.mp4"));
+  await run("vp9", () => play("video", "/media/vp9.webm"));
+  await run("aac", () => play("audio", "/media/aac.m4a"));
+  await run("opus", () => play("audio", "/media/opus.webm"));
+  await run("mseH264", () => mse('video/mp4; codecs="avc1.640015,mp4a.40.2"', "/media/h264-frag.mp4"));
+  await run("mseVP9", () => mse('video/webm; codecs="vp9,opus"', "/media/vp9-mse.webm"));
+  await run("webrtc", webrtc);
+  await run("serviceWorker", serviceWorker);
+  results.notifications = { api: typeof Notification, permission: typeof Notification === "function" ? Notification.permission : "none",
+    pushManager: typeof PushManager };
+  results.webauthn = { publicKeyCredential: typeof PublicKeyCredential, platformAuthenticator: await (PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(e => "error " + e.message)) };
+  document.documentElement.dataset.results = JSON.stringify(results);
+})();
+</script>
