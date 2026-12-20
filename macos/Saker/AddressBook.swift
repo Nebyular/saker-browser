@@ -51,15 +51,49 @@ final class AddressBook {
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let account: String
 
+    /// The keychain is read only when the user turns to saved addresses (Fill Address, Settings › Autofill), or when
+    /// Saker Sync runs for a profile that has sync turned on (which can be at launch, when the profile has saved
+    /// addresses), so Saker doesn't touch the key, or ask macOS for it, until it is needed. Never with sync off, or in
+    /// tests.
+    private(set) var isOpen = false
+
+    /// Whether this profile has saved addresses, known without opening them.
+    var hasSavedFile: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    /// Told when the user changes saved addresses (not when Saker Sync does), so sync can send them.
+    @ObservationIgnored var syncObserver: (@MainActor () -> Void)?
+
+    /// The cards for Saker Sync, opening the book first; nil while it can't be read, so sync leaves addresses alone.
+    /// Only called when sync runs for a profile that has it turned on.
+    func cardsForSync() -> [AddressCard]? {
+        open()
+        return problem == nil ? cards : nil
+    }
+
+    /// Applies addresses from Saker Sync and saves them, encrypted as always.
+    func applySynced(_ cards: [AddressCard]) {
+        open()
+        guard problem == nil, cards != self.cards else { return }
+        self.cards = cards
+        save()
+    }
+
     init(directory: URL, keychainAccount: String? = nil) {
         file = directory.appendingPathComponent("addresses.sealed")
         account = keychainAccount ?? directory.lastPathComponent
+    }
+
+    /// Reads the saved addresses (and the key from the keychain) once.
+    func open() {
+        guard !isOpen else { return }
         load()
+        isOpen = true
     }
 
     // MARK: Storage
 
-    private static let service = "io.github.nebyular.saker.addresses"
+    /// "io.github.nebyular.saker.addresses" for Saker itself; a build with another bundle ID (a test copy) gets its own item.
+    private static let service = (Bundle.main.bundleIdentifier ?? "io.github.nebyular.saker") + ".addresses"
 
     /// The profile's key, made on first use; stays on this Mac (ThisDeviceOnly) and opens after the first unlock.
     private func key(create: Bool) throws -> SymmetricKey? {
@@ -112,22 +146,28 @@ final class AddressBook {
 
     func save(_ card: AddressCard) {
         guard !card.isEmpty else { return }
+        open()
         if let index = cards.firstIndex(where: { $0.id == card.id }) { cards[index] = card } else { cards.append(card) }
         save()
+        syncObserver?()
     }
 
     func remove(_ ids: Set<UUID>) {
+        open()
         cards.removeAll { ids.contains($0.id) }
         save()
+        syncObserver?()
     }
 
     /// Adds the cards from a vCard file, skipping ones already saved. Returns how many were added.
     @discardableResult
     func importVCard(_ text: String) -> Int {
+        open()
         let new = Self.parseVCard(text).filter { card in !cards.contains { $0.fillValues == card.fillValues } }
         guard !new.isEmpty else { return 0 }
         cards += new
         save()
+        syncObserver?()
         return new.count
     }
 
@@ -202,8 +242,9 @@ final class AddressBook {
 
     // MARK: Filling
 
-    /// Fills the form around the focused field (or the page's first form) from `card`, in Saker's own script world so
-    /// the page cannot see the script. Returns how many fields were filled.
+    /// Fills the visible, editable fields of the focused field's form from `card`, in Saker's own script world so the
+    /// page cannot see the script. Hidden, transparent, tiny, clipped, covered and off-page fields are left alone, so an
+    /// invisible form cannot collect the whole card. Returns how many fields were filled, or -1 with no field focused.
     static let fillScript = """
     const kinds = { "name": "name", "given-name": "given", "family-name": "family", "organization": "org", "email": "email",
       "tel": "tel", "tel-national": "tel", "street-address": "street", "address-line1": "line1", "address-line2": "line2",
@@ -221,12 +262,60 @@ final class AddressBook {
       for (const [name, pattern] of rules) if (pattern.test(hint)) return name;
       return null;
     };
+    const tags = ["INPUT", "SELECT", "TEXTAREA"];
+    const skipped = ["hidden", "password", "submit", "button", "reset", "image", "checkbox", "radio", "file"];
+    const fillable = field => tags.includes(field?.tagName) && !field.disabled && !field.readOnly && !skipped.includes(field.type);
+    // A field the user can see: a real size, not hidden, transparent, clipped, covered or off the page.
+    const visible = field => {
+      const rect = field.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4) return false;
+      if (field.checkVisibility && !field.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
+      // Across the page as wide as the window (no form scrolls sideways), and within the page's height.
+      const pageHeight = Math.max(document.documentElement.scrollHeight, innerHeight);
+      if (rect.right <= 0 || rect.left >= innerWidth || rect.bottom + scrollY <= 0 || rect.top + scrollY >= pageHeight) return false;
+      let opacity = 1;
+      for (let node = field; node; node = node.parentElement) {
+        if (node.inert || node.getAttribute("aria-hidden") === "true") return false;
+        const style = getComputedStyle(node);
+        if (style.visibility !== "visible" && node === field) return false;
+        opacity *= parseFloat(style.opacity);
+        if (opacity < 0.1) return false;
+        if ((style.clip && style.clip !== "auto") || (node === field && style.clipPath !== "none")) return false;
+        if (node !== field && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
+          const box = node.getBoundingClientRect();
+          if (Math.min(rect.right, box.right) - Math.max(rect.left, box.left) < 4 ||
+              Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top) < 4) return false;
+        }
+      }
+      // Where the field is in the window, something there must be the field (or its label), not a cover over it.
+      let inView = false, seen = false;
+      for (const share of [0.5, 0.2, 0.8]) {
+        const x = rect.left + rect.width * share, y = rect.top + rect.height / 2;
+        if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+        inView = true;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && (hit === field || field.contains(hit) || [...(field.labels ?? [])].some(label => label.contains(hit)))) seen = true;
+      }
+      return !inView || seen;
+    };
+    // Only the focused field's form; without a form, the nearest element around it holding other fields (never the
+    // whole page, so only the focused field when there is none).
     const active = document.activeElement;
-    const scope = active?.form ?? active?.closest?.("form") ?? document.querySelector("form") ?? document;
+    if (!fillable(active)) return -1;
+    let scope = [active];
+    if (active.form) {
+      scope = [...active.form.elements];
+    } else {
+      let container = active.parentElement;
+      while (container && container !== document.body && container !== document.documentElement &&
+             container.querySelectorAll("input, select, textarea").length < 2) container = container.parentElement;
+      if (container && container !== document.body && container !== document.documentElement) {
+        scope = [...container.querySelectorAll("input, select, textarea")].filter(field => !field.form);
+      }
+    }
     let filled = 0;
-    for (const field of scope.querySelectorAll("input, select, textarea")) {
-      if (field.disabled || field.readOnly || ["hidden", "password", "submit", "button", "checkbox", "radio", "file"].includes(field.type)) continue;
-      if (field.getClientRects().length === 0) continue;
+    for (const field of scope) {
+      if (!fillable(field) || !visible(field)) continue;
       const name = kind(field);
       let value = name ? values[name] : "";
       if (!value) continue;
@@ -258,7 +347,11 @@ extension BrowserTab {
             let result = try? await webView.callAsyncJavaScript(AddressBook.fillScript, arguments: ["values": card.fillValues],
                                                                 in: nil, contentWorld: AddressBook.fillWorld)
             let count = (result as? NSNumber)?.intValue ?? 0
-            statusMessage = count == 0 ? "No address fields found on this page." : "Filled \(count) field\(count == 1 ? "" : "s") from “\(card.label)”."
+            statusMessage = switch count {
+            case ..<0: "Click a field in the address form, then choose Fill Address."
+            case 0: "No visible address fields found in this form."
+            default: "Filled \(count) field\(count == 1 ? "" : "s") from “\(card.label)”."
+            }
         }
     }
 }

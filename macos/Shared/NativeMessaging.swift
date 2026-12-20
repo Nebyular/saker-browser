@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 // Shared by Saker and its native-messaging helper (`SakerNativeMessaging.xpc`, inside Saker.app). The helper is the
 // only part of Saker outside the App Sandbox: it starts password managers' native messaging hosts, which cannot run
@@ -19,6 +20,44 @@ enum NativeMessaging {
         return name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
             !part.isEmpty && part.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "_") }
         }
+    }
+
+    /// Bytes waiting for one host to read before the helper stops that host. A single message up to `toHostLimit` is
+    /// still accepted when nothing waits.
+    static let pendingToHostLimit = 16 << 20
+
+    /// A host program must be Developer ID signed and notarised, or from the Mac App Store. Apple's own programs (shells,
+    /// interpreters) and free development certificates don't satisfy it.
+    static let hostRequirement = "anchor apple generic and ((certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+        + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized)"
+        + " or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"
+
+    /// Checks a host program on disk: intact, `hostRequirement`, a team, and not an Apple platform binary. Returns the
+    /// reason it is refused, or nil.
+    static func refusal(forHost executable: URL) -> String? {
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(hostRequirement as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), requirement) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let info = information as? [String: Any]
+        else { return "The host program is not signed by an identified developer and notarised." }
+        guard let team = info[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty,
+              info[kSecCodeInfoPlatformIdentifier as String] == nil
+        else { return "The host program is not a developer's own program." }
+        return nil
+    }
+
+    /// Checks the started host process itself, closing the gap between checking the file and starting it.
+    static func runningHostSatisfiesRequirement(_ pid: pid_t) -> Bool {
+        var code: SecCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(hostRequirement as CFString, [], &requirement) == errSecSuccess, let requirement
+        else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 
     /// The native messaging frame: a 32-bit length in the machine's byte order (little-endian on every Mac Saker runs

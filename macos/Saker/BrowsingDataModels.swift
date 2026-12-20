@@ -75,6 +75,47 @@ struct BrowserSettings: Codable, Equatable, Sendable {
     var allowWebInspector = false
     /// Videos and audio with sound wait for a click before playing. On by default; muted autoplay still works.
     var blockAutoplayWithSound = true
+    /// The address bar shows the whole address instead of the site's host. Off by default, as in Safari.
+    var showFullAddress = false
+    /// Extensions the user unpinned: they stay in the toolbar's Extensions menu instead of having their own button.
+    var unpinnedExtensions: [String] = []
+    /// What a new window and a new tab show.
+    var newWindowsOpenWith = PageChoice.startPage
+    var newTabsOpenWith = PageChoice.startPage
+    /// The home page's address; empty for the start page.
+    var homePage = ""
+    /// The Home button in the toolbar. Off by default, as in Chrome and Edge.
+    var showHomeButton = false
+    /// The favourites bar under the toolbar. Off by default.
+    var showFavouritesBar = false
+    /// Smallest text size pages may use, in points; 0 for no minimum (Safari's Accessibility setting).
+    var minimumFontSize = 0
+    /// A save panel for every download instead of saving straight to Downloads. Off by default.
+    var askWhereToSave = false
+    /// What happens when a website asks, for each kind of permission without a remembered answer: true allows
+    /// (pop-ups only), false blocks, missing asks (pop-ups: blocked with a notice).
+    var permissionDefaults: [String: Bool] = [:]
+
+    enum PageChoice: String, Codable, CaseIterable, Sendable {
+        case startPage, homePage, blankPage
+        var title: String {
+            switch self {
+            case .startPage: "Start page"
+            case .homePage: "Home page"
+            case .blankPage: "Blank page"
+            }
+        }
+    }
+
+    /// The home page, when it is a website (only http and https).
+    var homeURL: URL? { Self.homeURL(from: homePage) }
+
+    static func homeURL(from text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, case .navigate(let url) = AddressResolver.resolve(text, search: .none),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil else { return nil }
+        return url
+    }
 
     init() {}
 
@@ -96,6 +137,18 @@ struct BrowserSettings: Codable, Equatable, Sendable {
         warnAboutDangerousSites = try values.decodeIfPresent(Bool.self, forKey: .warnAboutDangerousSites) ?? true
         globalPrivacyControl = try values.decodeIfPresent(Bool.self, forKey: .globalPrivacyControl) ?? true
         sleepTabsAfterMinutes = max(0, try values.decodeIfPresent(Int.self, forKey: .sleepTabsAfterMinutes) ?? 60)
+        showFullAddress = try values.decodeIfPresent(Bool.self, forKey: .showFullAddress) ?? false
+        unpinnedExtensions = try values.decodeIfPresent([String].self, forKey: .unpinnedExtensions) ?? []
+        newWindowsOpenWith = (try? values.decodeIfPresent(PageChoice.self, forKey: .newWindowsOpenWith)) ?? .startPage
+        newTabsOpenWith = (try? values.decodeIfPresent(PageChoice.self, forKey: .newTabsOpenWith)) ?? .startPage
+        homePage = try values.decodeIfPresent(String.self, forKey: .homePage) ?? ""
+        showHomeButton = try values.decodeIfPresent(Bool.self, forKey: .showHomeButton) ?? false
+        showFavouritesBar = try values.decodeIfPresent(Bool.self, forKey: .showFavouritesBar) ?? false
+        askWhereToSave = try values.decodeIfPresent(Bool.self, forKey: .askWhereToSave) ?? false
+        minimumFontSize = min(max(0, try values.decodeIfPresent(Int.self, forKey: .minimumFontSize) ?? 0), 24)
+        permissionDefaults = (try values.decodeIfPresent([String: Bool].self, forKey: .permissionDefaults) ?? [:])
+            // Only pop-ups may be allowed for every site; camera, microphone and notifications always ask or block.
+            .filter { $0.key == SitePermissionKind.popups.rawValue || $0.value == false }
     }
 
     /// Where address-bar searches go.

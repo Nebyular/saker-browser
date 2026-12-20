@@ -8,7 +8,8 @@ let serviceLog = Logger(subsystem: "io.github.nebyular.saker.NativeMessaging", c
 // password managers' hosts, such as 1Password's, cannot answer from inside Saker's sandbox. To keep that small:
 // - only Saker itself can connect (checked by code signature);
 // - it starts only hosts registered for Firefox, for an extension that registration lists, and only when the host
-//   program is signed by Apple, Developer ID or the App Store;
+//   program is Developer ID signed and notarised or from the App Store (never Apple's own shells or interpreters);
+// - one host can't hold up another: writes are queued per host, and a host that stops reading is stopped.
 // - it does nothing else: it starts the host with Firefox's arguments and passes framed JSON both ways.
 
 /// A native messaging host registration (Firefox's format), read from the standard folders.
@@ -34,37 +35,37 @@ struct HostRegistration {
                 throw Failure("The registration for “\(host)” is not valid.")
             }
             guard allowed.contains(extensionID) else { throw Failure("“\(host)” does not allow this extension.") }
-            let executable = URL(fileURLWithPath: path).standardizedFileURL
-            try checkSignature(executable)
+            // The real program, so the file checked is the file started.
+            let executable = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+            if let refusal = NativeMessaging.refusal(forHost: executable) { throw Failure(refusal) }
             return HostRegistration(manifest: manifest, executable: executable)
         }
         throw Failure("No native messaging host “\(host)” is installed.")
-    }
-
-    /// The host must be signed through Apple (Apple, Developer ID or the App Store) and intact.
-    static func checkSignature(_ executable: URL) throws {
-        var code: SecStaticCode?
-        var requirement: SecRequirement?
-        guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess, let requirement,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), requirement) == errSecSuccess
-        else { throw Failure("The host program is not signed by a known developer.") }
     }
 }
 
 struct Failure: Error { let message: String; init(_ message: String) { self.message = message } }
 
-/// One running host.
+/// One running host. Everything here runs on the connection's queue; writes never block it, so a host that stops
+/// reading can't stall the others.
 final class HostSession: @unchecked Sendable {
     let process = Process()
     private let input = Pipe()
     private let output = Pipe()
     private var buffer = Data()
+    private let writer: DispatchIO
+    /// Bytes handed to `writer` that the host hasn't read yet.
+    private var pending = 0
+    private var stopped = false
+    private let onClose: @Sendable (String?) -> Void
     private let queue: DispatchQueue
 
     init(_ registration: HostRegistration, extensionID: String, queue: DispatchQueue,
          onMessage: @escaping @Sendable (Data) -> Void, onClose: @escaping @Sendable (String?) -> Void) throws {
+        self.onClose = onClose
         self.queue = queue
+        let writing = input.fileHandleForWriting
+        writer = DispatchIO(type: .stream, fileDescriptor: writing.fileDescriptor, queue: queue) { _ in try? writing.close() }
         process.executableURL = registration.executable
         // Firefox's convention: the registration's path, then the extension's identifier.
         process.arguments = [registration.manifest.path, extensionID]
@@ -82,25 +83,62 @@ final class HostSession: @unchecked Sendable {
                     for message in try NativeMessaging.takeMessages(from: &self.buffer, limit: NativeMessaging.fromHostLimit) { onMessage(message) }
                 } catch {
                     handle.readabilityHandler = nil
-                    self.stop()
-                    onClose("The host sent a message larger than 1 MB.")
+                    self.fail("The host sent a message larger than 1 MB.")
                 }
             }
         }
         process.terminationHandler = { process in
             queue.async { onClose(process.terminationStatus == 0 ? nil : "The host stopped (status \(process.terminationStatus)).") }
         }
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            writer.close(flags: .stop)
+            throw error
+        }
+        // The program that started must be the one that was checked.
+        guard NativeMessaging.runningHostSatisfiesRequirement(process.processIdentifier) else {
+            output.fileHandleForReading.readabilityHandler = nil
+            stop()
+            throw Failure("The host program changed after it was checked.")
+        }
     }
 
+    /// Queues one message for the host.
     func send(_ message: Data) throws {
+        guard !stopped else { throw Failure("The host is not running.") }
         guard message.count <= NativeMessaging.toHostLimit else { throw Failure("The message is too large.") }
-        try input.fileHandleForWriting.write(contentsOf: NativeMessaging.frame(message))
+        let frame = NativeMessaging.frame(message)
+        guard pending == 0 || pending + frame.count <= NativeMessaging.pendingToHostLimit else {
+            fail("The host stopped reading its messages.")
+            throw Failure("The host stopped reading its messages.")
+        }
+        pending += frame.count
+        let data = frame.withUnsafeBytes { DispatchData(bytes: $0) }
+        writer.write(offset: 0, data: data, queue: queue) { [weak self] done, _, error in
+            guard let self, done else { return }
+            self.pending -= frame.count
+            if error != 0, error != ECANCELED { self.fail("The host stopped taking messages.") }
+        }
+    }
+
+    /// Stops the host and tells Saker why.
+    private func fail(_ reason: String) {
+        stop()
+        onClose(reason)
     }
 
     func stop() {
-        try? input.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
+        guard !stopped else { return }
+        stopped = true
+        writer.close(flags: .stop)
+        guard process.isRunning else { return }
+        process.terminate()
+        // A host that ignores SIGTERM is killed.
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [process] in
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
     }
 }
 
@@ -127,7 +165,8 @@ final class ServiceConnection: NSObject, NativeMessagingService, @unchecked Send
                     Self.logStatus(message, host: host)
                     self?.client?.receive(message, session: sessionID)
                 }, onClose: { [weak self] reason in
-                    guard let self, self.sessions.removeValue(forKey: sessionID) != nil else { return }
+                    guard let self, let session = self.sessions.removeValue(forKey: sessionID) else { return }
+                    session.stop()
                     serviceLog.notice("Host \(host, privacy: .public) closed: \(reason ?? "normally", privacy: .public)")
                     self.client?.closed(session: sessionID, reason: reason)
                 })
@@ -208,6 +247,8 @@ final class ServiceDelegate: NSObject, NSXPCListenerDelegate {
     }
 }
 
+// A host that exits while Saker writes to it must not end the helper.
+signal(SIGPIPE, SIG_IGN)
 let delegate = ServiceDelegate()
 let listener = NSXPCListener.service()
 listener.delegate = delegate

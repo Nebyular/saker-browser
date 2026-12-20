@@ -20,12 +20,41 @@ struct HistoryView: View {
     @State private var query = ""
     @State private var selection = Set<HistoryRecord.ID>()
     @State private var confirmClear = false
+    /// Shows Saker Sync's tabs on other devices instead of this profile's history.
+    @AppStorage(HistoryView.otherDevicesKey) private var showsOtherDevices = false
     @Environment(\.openWindow) private var openWindow
     private let store = ProfileStore.shared
+
+    static let otherDevicesKey = "historyShowsOtherDevices"
+    private var syncsTabs: Bool { !SyncManager.isTesting && SyncManager.shared.status != .off }
 
     private var results: [HistoryRecord] { Array(store.queryHistory(query).prefix(2000)) }
 
     var body: some View {
+        Group {
+            if showsOtherDevices && syncsTabs {
+                OtherDevicesTabsList(query: query)
+            } else {
+                historyList
+            }
+        }
+        .toolbar {
+            if syncsTabs {
+                ToolbarItem(placement: .navigation) {
+                    Picker("Show", selection: $showsOtherDevices) {
+                        Text("This Mac").tag(false)
+                        Text("Other Devices").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .help("This profile’s history, or the tabs open on your other devices")
+                }
+            }
+        }
+        .searchable(text: $query, placement: .toolbar, prompt: showsOtherDevices && syncsTabs ? "Search tabs by title or address" : "Search history by title or address")
+        .navigationTitle(showsOtherDevices && syncsTabs ? "Tabs on Other Devices" : "History")
+    }
+
+    private var historyList: some View {
         VStack(spacing: 0) {
             Table(results, selection: $selection) {
                 TableColumn("Title") { Text($0.title.isEmpty ? $0.url : $0.title).lineLimit(1) }
@@ -56,12 +85,12 @@ struct HistoryView: View {
             }
             .padding(10)
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search history by title or address")
-        .navigationTitle("History")
         .confirmationDialog("Clear browsing history?", isPresented: $confirmClear) {
             Button("Clear History", role: .destructive) { store.clearHistory(); selection.removeAll() }
         } message: {
-            Text("Remove saved page visits. Bookmarks, website cookies and downloaded files are kept.")
+            Text(syncsTabs
+                 ? "Remove saved page visits here and on your other devices that sync this profile. Favourites, website cookies and downloaded files are kept."
+                 : "Remove saved page visits. Favourites, website cookies and downloaded files are kept.")
         }
     }
 
@@ -73,6 +102,82 @@ struct HistoryView: View {
     private func open(_ ids: Set<HistoryRecord.ID>) {
         for record in store.history where ids.contains(record.id) {
             if let url = URL(string: record.url) { openInBrowser(url, openWindow: openWindow) }
+        }
+    }
+}
+
+// MARK: Tabs on other devices
+
+/// Saker Sync's open tabs from the profile's other devices (spec 5.7), to open here with a click.
+struct OtherDevicesTabsList: View {
+    var query: String
+    private var sync = SyncManager.shared
+
+    init(query: String) { self.query = query }
+
+    var body: some View {
+        let devices = sync.otherDevices
+        List {
+            ForEach(devices) { device in
+                Section {
+                    ForEach(Array(device.windows.enumerated()), id: \.offset) { index, tabs in
+                        let shown = tabs.filter { BrowsingDataRules.matches(query, title: $0.title, url: $0.url) }
+                        if !shown.isEmpty {
+                            if device.windows.count > 1 { Text("Window \(index + 1)").font(.caption).foregroundStyle(.secondary) }
+                            ForEach(Array(shown.enumerated()), id: \.offset) { _, tab in
+                                Button { sync.open(tab) } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(tab.title).lineLimit(1)
+                                        Text(tab.url).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open in a new tab")
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text(device.name)
+                        Spacer()
+                        if let updated = device.updated {
+                            Text("Updated \(updated, format: .relative(presentation: .named))").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if devices.isEmpty {
+                Text("No tabs from your other devices yet. They appear here when those devices sync.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+            }
+        }
+    }
+}
+
+/// History › Tabs on Other Devices: each device's tabs (the first 25), to open with a click.
+struct OtherDevicesMenuItems: View {
+    private var sync = SyncManager.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if sync.otherDevices.isEmpty {
+            Text("No Tabs from Other Devices")
+        }
+        ForEach(sync.otherDevices) { device in
+            Section(device.name) {
+                ForEach(Array(device.windows.joined().prefix(25).enumerated()), id: \.offset) { _, tab in
+                    Button(String(tab.title.prefix(70))) { sync.open(tab) }
+                }
+            }
+        }
+        Divider()
+        Button("Show All Tabs on Other Devices") {
+            UserDefaults.standard.set(true, forKey: HistoryView.otherDevicesKey)
+            openWindow(id: "history")
         }
     }
 }
@@ -96,13 +201,13 @@ struct BookmarksView: View {
     private func exportBookmarks() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.html]
-        panel.nameFieldStringValue = "Saker Bookmarks.html"
+        panel.nameFieldStringValue = "Saker Favourites.html"
         guard panel.runModal() == .OK, let file = panel.url else { return }
         do {
             try Data(BookmarkHTML.export(store.bookmarks).utf8).write(to: file, options: .atomic)
-            status = "Exported \(store.bookmarks.count) bookmarks."
+            status = "Exported \(store.bookmarks.count) favourites."
         } catch {
-            status = "The bookmarks could not be saved there."
+            status = "The favourites could not be saved there."
         }
     }
 
@@ -122,7 +227,7 @@ struct BookmarksView: View {
             .onDeleteCommand { delete(selection) }
             .overlay {
                 if results.isEmpty {
-                    Text(query.isEmpty ? "No bookmarks. Press ⌘D on a page to add one." : "No matching bookmarks.")
+                    Text(query.isEmpty ? "No favourites. Press ⌘D on a page to add one." : "No matching favourites.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -143,8 +248,8 @@ struct BookmarksView: View {
             }
             .padding(10)
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search bookmarks")
-        .navigationTitle("Bookmarks")
+        .searchable(text: $query, placement: .toolbar, prompt: "Search favourites")
+        .navigationTitle("Favourites")
         .sheet(item: $editing) { draft in
             BookmarkEditor(draft: draft) { editing = nil }
         }
@@ -174,6 +279,8 @@ struct BookmarksView: View {
 struct BookmarkDraft: Identifiable {
     let id = UUID()
     var existing: BookmarkRecord.ID?
+    /// Just added by the star or ⌘D (it is saved already; the editor only changes or removes it).
+    var isNew = false
     var title: String
     var url: URL
     var folder: String
@@ -186,7 +293,7 @@ struct BookmarkEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(draft.existing == nil ? "Add bookmark" : "Edit bookmark")
+            Text(draft.isNew ? "Added to Favourites" : "Edit favourite")
                 .font(.headline)
             Form {
                 TextField("Name", text: $draft.title)
@@ -206,9 +313,7 @@ struct BookmarkEditor: View {
                     }
                 }
                 Spacer()
-                Button("Cancel", role: .cancel, action: done)
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") {
+                Button(draft.existing == nil ? "Save" : "Done") {
                     store.saveBookmark(id: draft.existing, title: draft.title, url: draft.url, folder: draft.folder)
                     done()
                 }
@@ -216,7 +321,8 @@ struct BookmarkEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 360)
+        .onExitCommand(perform: done)
     }
 }
 

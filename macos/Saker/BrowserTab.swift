@@ -12,29 +12,25 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     @ObservationIgnored var lastUsed = Date()
 
     private(set) var title = ""
+    /// The address of the page on screen: the committed page, never one a page has only started to load (a page
+    /// could otherwise show another site's address over its own content).
     private(set) var url: URL?
+    /// An address the user asked for (typed, a favourite, a link from another app), shown while it loads.
+    @ObservationIgnored private var userPendingURL: URL?
+    /// A main-frame navigation was allowed and has not committed or failed yet.
+    @ObservationIgnored private var navigationPending = false
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var isLoading = false
     private(set) var progress = 0.0
     /// A short message for the window's status area: a rejected address or a download starting.
     var statusMessage: String?
-    /// A page that could not be shown, with a way to try again (as Windows' error bar).
-    struct PageFailure: Equatable {
-        var title: String
-        var message: String
-        var action: String
-        /// The address to load again: the page that failed, or the page that was showing when it crashed.
-        var url: URL?
-        /// HTTPS-only mode found no secure version; the action loads the http page and remembers the choice
-        /// for this site until Saker quits.
-        var continuesInsecurely = false
-    }
+    typealias PageFailure = Saker.PageFailure
     /// Sites the user chose to open over HTTP in HTTPS-only mode, until Saker quits.
     @ObservationIgnored static var insecureExceptions: Set<String> = []
     /// The http address replaced by an https attempt, so a failure can offer it.
     @ObservationIgnored private var upgradedFrom: URL?
-    private(set) var failure: PageFailure?
+    private(set) var failure: PageFailure? { didSet { if failure?.url != oldValue?.url { window?.sessionDidChange() } } }
     var isPinned = false
     /// True when the page and everything on it arrived over HTTPS.
     private(set) var isSecure = false
@@ -61,6 +57,9 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     var isEditingAddress = false
     /// True for tabs a website opened; they show their page, not an empty address bar waiting for typing.
     let openedByPage: Bool
+    /// Where the context menu's next "open link" goes (see `SakerWebView`).
+    enum LinkTarget { case backgroundTab, newWindow, privateWindow }
+    @ObservationIgnored var menuLinkTarget: LinkTarget?
     /// The tab's sound is muted (kept across sleep and restarts).
     private(set) var isMuted = false
     /// The page is playing sound (whether or not it is muted).
@@ -117,6 +116,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         configuration.mediaTypesRequiringUserActionForPlayback =
             ProfileStore.shared.settings.blockAutoplayWithSound ? .audio : []
         configuration.applicationNameForUserAgent = BrowserIdentity.applicationName
+        configuration.preferences.minimumFontSize = Double(ProfileStore.shared.settings.minimumFontSize)
         BrowserIdentity.setGlobalPrivacyControl(ProfileStore.shared.settings.globalPrivacyControl, in: configuration)
         PictureInPicture.enable(in: configuration)
         PopupBlocking.install(in: configuration)
@@ -197,8 +197,24 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     var isDeferred: Bool { deferred != nil }
 
+    /// A new tab set to open a blank page instead of the start page.
+    var showsBlank = false
+
     /// A blank tab shows the start page instead of an empty web view.
-    var showsStartPage: Bool { deferred == nil && failure == nil && displayAddress.isEmpty && !isLoading }
+    var showsStartPage: Bool { !showsBlank && deferred == nil && failure == nil && displayAddress.isEmpty && !isLoading }
+
+    /// History › Home and the Home button: the home page, or the start page when none is set.
+    func goHome() {
+        statusMessage = nil
+        isEditingAddress = false
+        if let home = ProfileStore.shared.settings.homeURL {
+            loadForUser(home)
+        } else {
+            showsBlank = false
+            failure = nil
+            webView.load(URLRequest(url: URL(string: "about:blank")!))
+        }
+    }
 
     /// File › Print…; the system print panel also saves as PDF.
     func print() {
@@ -232,9 +248,21 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// What the session file keeps for this tab; nil for a blank tab.
     func sessionTab() -> SessionSnapshot.Tab? {
         if var deferred { deferred.pinned = isPinned; deferred.muted = isMuted ? true : nil; return deferred }
+        // A tab whose page failed keeps the address it was opening, so it comes back to try again.
+        if url == nil, let failed = failure?.url, BrowsingDataRules.isRecordable(failed) {
+            return SessionSnapshot.Tab(url: failed.absoluteString, title: title, state: nil,
+                                       pinned: isPinned ? true : nil, muted: isMuted ? true : nil)
+        }
         guard let url, BrowsingDataRules.isRecordable(url) else { return nil }
         return SessionSnapshot.Tab(url: url.absoluteString, title: title, state: webView.interactionState as? Data,
                                    pinned: isPinned ? true : nil, muted: isMuted ? true : nil)
+    }
+
+    /// What Saker Sync shows other devices for this tab (spec 5.7); nil for a blank tab.
+    func syncTab() -> SyncTab? {
+        if let deferred { return SyncTab(title: deferred.title, url: deferred.url, pinned: isPinned, lastUsed: lastUsed) }
+        guard let address = url ?? failure?.url, BrowsingDataRules.isRecordable(address) else { return nil }
+        return SyncTab(title: title, url: address.absoluteString, pinned: isPinned, lastUsed: lastUsed)
     }
 
     var displayTitle: String {
@@ -245,11 +273,52 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         return "New Tab"
     }
 
-    /// The address shown when the bar is not being edited. A blank page shows an empty bar.
-    var displayAddress: String {
+    /// The address the bar shows: a failed page's address, an address the user is loading, or the page on screen.
+    /// A blank page shows an empty bar.
+    var shownURL: URL? {
         // After a crash WebKit forgets the address; keep showing the page that stopped.
-        guard let shown = url ?? failure?.url, shown.absoluteString != "about:blank" else { return "" }
-        return shown.absoluteString
+        guard let shown = failure?.url ?? (navigationPending ? userPendingURL : nil) ?? url,
+              shown.absoluteString != "about:blank" else { return nil }
+        return shown
+    }
+
+    /// The full address, for editing. User names and passwords in it are never shown.
+    var displayAddress: String {
+        shownURL.map { Self.withoutUserInfo($0) } ?? ""
+    }
+
+    /// The website's host, shown when the bar is not being edited (as Safari does), so a long address cannot push the
+    /// real site out of view. Other addresses (files, about:) show in full.
+    var displayHost: String {
+        guard let shown = shownURL else { return "" }
+        guard ["http", "https"].contains(shown.scheme?.lowercased() ?? ""), let host = shown.host(percentEncoded: true),
+              !host.isEmpty else { return displayAddress }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    nonisolated static func withoutUserInfo(_ url: URL) -> String {
+        guard url.user != nil || url.password != nil,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        parts.user = nil
+        parts.password = nil
+        return parts.url?.absoluteString ?? url.absoluteString
+    }
+
+    /// The page on screen changed address: a committed load, or a same-page change (#fragment, history.pushState).
+    private func showCommitted(_ new: URL?) {
+        isSecure = webView.hasOnlySecureContent && new?.scheme == "https" && !hasUntrustedCertificate
+        guard new != url else { return }
+        url = new
+        window?.sessionDidChange()
+        tellExtensions(.URL)
+    }
+
+    /// Starts a load the user asked for; its address shows while it loads.
+    func loadForUser(_ target: URL) {
+        userPendingURL = target
+        // WebKit shows the new address at once; the padlock and bar keep the page on screen until it commits.
+        navigationPending = true
+        webView.load(URLRequest(url: target))
     }
 
     // MARK: Navigation
@@ -267,7 +336,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             browserLog.debug("Address submitted; loading \(target.absoluteString, privacy: .private)")
             statusMessage = nil
             isEditingAddress = false
-            webView.load(URLRequest(url: target))
+            loadForUser(target)
             webView.window?.makeFirstResponder(webView)
         case .external(let target):
             statusMessage = nil
@@ -332,6 +401,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     func goBack() { webView.goBack() }
+    /// The error page's Go Back: the page before the failed one is still loaded underneath, so the error goes.
+    func goBackFromFailure() { failure = nil }
     func goForward() { webView.goForward() }
     func reload() {
         statusMessage = nil
@@ -339,12 +410,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         if let failure, failure.continuesInsecurely, let target = failure.url, let host = target.host()?.lowercased() {
             Self.insecureExceptions.insert(host)
             self.failure = nil
-            webView.load(URLRequest(url: target))
+            loadForUser(target)
             return
         }
         if let target = failure?.url ?? (failure != nil ? url : nil), BrowsingDataRules.isRecordable(target) {
             failure = nil
-            webView.load(URLRequest(url: target))
+            loadForUser(target)
         } else {
             failure = nil
             webView.reload()
@@ -411,9 +482,9 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         }
         watch(\.url) { tab, webView in
             guard tab.deferred == nil else { return }
-            tab.url = webView.url
-            tab.window?.sessionDidChange()
-            tab.tellExtensions(.URL)
+            // WebKit shows a page's pending address before it loads; Saker waits for the commit (see `url`). Only
+            // changes within the page's own site (history.pushState, #fragment) show without one.
+            if let new = webView.url, Self.sameSite(new, tab.url) { tab.showCommitted(new) }
             tab.addressChanged()
         }
         audioObserver = TabAudio.observePlaying(webView) { [weak self] in
@@ -427,11 +498,17 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         watch(\.canGoForward) { tab, webView in tab.canGoForward = webView.canGoForward }
         watch(\.isLoading) { tab, webView in
             tab.isLoading = webView.isLoading
+            if !webView.isLoading, tab.deferred == nil {
+                // The load ended (or never started: a same-page navigation); show what is on screen.
+                tab.navigationPending = false
+                tab.userPendingURL = nil
+                if let new = webView.url, Self.sameSite(new, tab.url) { tab.showCommitted(new) }
+            }
             tab.tellExtensions(.loading)
         }
         watch(\.estimatedProgress) { tab, webView in tab.progress = webView.estimatedProgress }
         watch(\.hasOnlySecureContent) { tab, webView in
-            tab.isSecure = webView.hasOnlySecureContent && webView.url?.scheme == "https"
+            tab.isSecure = webView.hasOnlySecureContent && tab.url?.scheme == "https" && !tab.hasUntrustedCertificate
         }
     }
 
@@ -450,6 +527,25 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             let event = a == b ? "webNavigation.onReferenceFragmentUpdated" : "webNavigation.onHistoryStateUpdated"
             ExtensionServices.shared.navigation(event, in: self, url: new)
         }
+    }
+
+    /// Whether an address change outside a commit stays on the page's own site (history.pushState and #fragment
+    /// jumps cannot change it). Any other change is shown only when WebKit commits the new page.
+    nonisolated static func sameSite(_ new: URL, _ current: URL?) -> Bool {
+        guard let current else { return false }
+        return new.scheme?.lowercased() == current.scheme?.lowercased() && new.host()?.lowercased() == current.host()?.lowercased()
+            && new.port == current.port
+    }
+
+    /// A jump to a #fragment of the page on screen: WebKit changes the address without loading or committing a page.
+    nonisolated static func isSameDocument(_ action: WKNavigationAction, from current: URL?) -> Bool {
+        guard let target = action.request.url, let current, target.fragment != nil,
+              action.navigationType != .reload, action.navigationType != .formSubmitted,
+              action.request.httpMethod == nil || action.request.httpMethod == "GET" else { return false }
+        var a = URLComponents(url: target, resolvingAgainstBaseURL: false), b = URLComponents(url: current, resolvingAgainstBaseURL: false)
+        a?.fragment = nil
+        b?.fragment = nil
+        return a != nil && a == b
     }
 
     /// ⌘-click and middle-click open a link in a new background tab; ⌘⇧-click opens it and switches to it.
@@ -476,12 +572,13 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             // The https page sent us back to http: there is no secure version to show.
             if upgradedFrom?.host()?.lowercased() == host {
                 upgradedFrom = nil
-                failure = PageFailure(title: "Secure connection not available",
-                                      message: "\(host) sends HTTPS visitors back to HTTP, so Saker did not open the insecure page.",
+                failure = PageFailure(kind: .insecureFallback, title: "Secure connection not available",
+                                      message: "\(host) sends HTTPS visitors back to HTTP, so Saker didn't open the insecure page.",
                                       action: "Continue to HTTP Site", url: target, continuesInsecurely: true)
                 return .cancel
             }
             upgradedFrom = target
+            if userPendingURL == target { userPendingURL = secure }
             webView.load(URLRequest(url: secure))
             return .cancel
         }
@@ -504,6 +601,11 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         }
         // Links with the download attribute.
         if navigationAction.shouldPerformDownload { return .download }
+        if navigationAction.targetFrame?.isMainFrame == true, !Self.isSameDocument(navigationAction, from: webView.url) {
+            // Until it commits, the bar keeps the page on screen; a load the page started replaces the user's.
+            navigationPending = true
+            if navigationAction.request.url != userPendingURL { userPendingURL = nil }
+        }
         return .allow
     }
 
@@ -534,6 +636,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     /// Each committed page is a history visit.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        navigationPending = false
+        userPendingURL = nil
+        showCommitted(webView.url)
+        checkCommittedCertificate()
         loadedURL = webView.url
         PageNotifications.shared.pageChanged(self)
         blockedPopup = nil
@@ -548,17 +654,23 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        navigationPending = false
         report(error)
+        userPendingURL = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        navigationPending = false
         report(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         browserLog.error("Web content process ended")
-        failure = PageFailure(title: "Page renderer stopped", message: "The webpage process ended. Reload to recover.",
-                              action: "Reload page", url: url)
+        navigationPending = false
+        userPendingURL = nil
+        failure = PageFailure(kind: .rendererEnded, title: "This webpage stopped",
+                              message: "The page's process ended, perhaps because it used too much memory.",
+                              action: "Reload", url: url)
     }
 
     private func report(_ error: any Error) {
@@ -571,23 +683,48 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         // An https attempt made by HTTPS-only mode failed: offer the http page instead of a plain error.
         if let original = upgradedFrom, failing?.host() == original.host() {
             upgradedFrom = nil
-            failure = PageFailure(title: "Secure connection not available",
-                                  message: "\(original.host() ?? "This site") did not load over HTTPS, so Saker did not open the insecure page.",
+            failure = PageFailure(kind: .insecureFallback, title: "Secure connection not available",
+                                  message: "\(original.host() ?? "This site") didn't load over HTTPS, so Saker didn't open the insecure page.",
                                   action: "Continue to HTTP Site", url: original, continuesInsecurely: true)
             return
         }
-        let certificateErrors = [NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
-                                 NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorServerCertificateNotYetValid,
-                                 NSURLErrorClientCertificateRejected, NSURLErrorSecureConnectionFailed]
-        if error.domain == NSURLErrorDomain && certificateErrors.contains(error.code) {
-            // No way around it: a certificate the system does not trust is never accepted.
-            failure = PageFailure(title: "This connection is not private",
-                                  message: "\(failing?.host() ?? "The site")’s certificate is not trusted. \(error.localizedDescription)",
-                                  action: "Try Again", url: failing)
-            return
+        failure = PageFailure.from(error)
+    }
+
+    /// The error page's Visit This Website, after the user confirmed: trusts this certificate for this site until
+    /// Saker quits (in this profile or private window only) and loads the page.
+    func trustCertificateAndContinue() {
+        guard let failure, let problem = failure.certificate, let target = failure.url else { return }
+        CertificateExceptions.add(problem, in: webView.configuration.websiteDataStore)
+        self.failure = nil
+        loadForUser(target)
+    }
+
+    /// The page on screen arrived with a certificate the system doesn't trust (one the user chose to accept).
+    private(set) var hasUntrustedCertificate = false
+
+    /// Connection info's Stop Trusting: forgets the exception and replaces the page with the error page at once
+    /// (WebKit would otherwise keep using the connection it already accepted).
+    func stopTrustingCertificate() {
+        guard let shown = url, let host = shown.host() else { return }
+        CertificateExceptions.remove(host: host, in: webView.configuration.websiteDataStore)
+        guard let trust = webView.serverTrust else { return }
+        webView.stopLoading()
+        failure = PageFailure.certificate(trust, url: shown)
+    }
+
+    /// Checks the committed page's certificate: a page whose certificate the system doesn't trust is shown only with
+    /// the user's exception for that site; otherwise it is stopped and the error page shown.
+    private func checkCommittedCertificate() {
+        hasUntrustedCertificate = false
+        guard let shown = webView.url, shown.scheme?.lowercased() == "https", let trust = webView.serverTrust,
+              !PageFailure.isTrusted(trust) else { return }
+        hasUntrustedCertificate = true
+        isSecure = false
+        if !CertificateExceptions.allows(trust, host: shown.host() ?? "", in: webView.configuration.websiteDataStore) {
+            webView.stopLoading()
+            failure = PageFailure.certificate(trust, url: shown)
         }
-        failure = PageFailure(title: "Can't open this page", message: error.localizedDescription, action: "Retry",
-                              url: error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
     }
 
     // MARK: WKUIDelegate
@@ -596,6 +733,26 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let window else { return nil }
+        // A link from the context menu goes where the user chose.
+        if let target = menuLinkTarget {
+            menuLinkTarget = nil
+            switch target {
+            case .backgroundTab:
+                let tab = BrowserTab(configuration: configuration, openedByPage: true)
+                window.insert(tab, after: self, select: false)
+                if let url = navigationAction.request.url {
+                    ExtensionServices.shared.navigation("webNavigation.onCreatedNavigationTarget", in: tab, url: url, source: self)
+                }
+                return tab.webView
+            case .newWindow, .privateWindow:
+                // A new window has its own web views (a private one its own website data), so the link opens there
+                // by address, without a connection to this page.
+                if let url = navigationAction.request.url {
+                    BrowserWindowModel.openInNewWindow(url, isPrivate: target == .privateWindow || window.isPrivate)
+                }
+                return nil
+            }
+        }
         // A ⌘-clicked target=_blank link still opens in the background.
         let flags = navigationAction.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let background = (flags.contains(.command) || navigationAction.buttonNumber == 4) && !flags.contains(.shift)

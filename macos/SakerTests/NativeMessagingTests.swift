@@ -27,6 +27,23 @@ struct NativeMessagingTests {
             #expect(!NativeMessaging.isValidHostName(bad), "\(bad)")
         }
     }
+
+    @Test func hostsMustBeDeveloperIDNotAppleTools() {
+        // Apple's shells and interpreters pass "anchor apple generic" but are not developers' notarised programs.
+        for tool in ["/bin/sh", "/bin/zsh", "/usr/bin/env", "/usr/bin/python3", "/usr/bin/perl", "/usr/bin/osascript"] {
+            #expect(NativeMessaging.refusal(forHost: URL(fileURLWithPath: tool)) != nil, "\(tool)")
+        }
+        // This test build: development-signed at most, never notarised.
+        #expect(NativeMessaging.refusal(forHost: Bundle.main.executableURL!) != nil)
+        #expect(NativeMessaging.refusal(forHost: URL(fileURLWithPath: "/nonexistent/host")) != nil)
+    }
+
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: Self.onePasswordHost)))
+    func onePasswordsHostIsAccepted() {
+        #expect(NativeMessaging.refusal(forHost: URL(fileURLWithPath: Self.onePasswordHost)) == nil)
+    }
+
+    static let onePasswordHost = "/Applications/1Password.app/Contents/Library/LoginItems/1Password Browser Helper.app/Contents/MacOS/1Password-BrowserSupport"
 }
 
 struct ExtensionPackageTests {
@@ -70,7 +87,7 @@ struct ExtensionPackageTests {
             ("bg.js", "chrome.notifications.onClicked.addListener(() => {}); browser.runtime.connectNative('x');"),
             ("popup/popup.html", "<!doctype html><html><head><title>P</title></head><body></body></html>"),
             ("META-INF/mozilla.rsa", "signature"),
-        ]), into: parent)
+        ]), into: parent, trustsFirefoxID: true)
         #expect(installed.firefoxID == "test@example.org")
         #expect(installed.name == "Test")
         let shim = try String(contentsOf: installed.folder.appendingPathComponent("saker-shim.js"), encoding: .utf8)
@@ -90,10 +107,10 @@ struct ExtensionPackageTests {
         let parent = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: parent) }
         #expect(throws: ExtensionPackage.PackageError.notAnExtension) {
-            try ExtensionPackage.install(zip([("readme.txt", "hi")]), into: parent)
+            try ExtensionPackage.install(zip([("readme.txt", "hi")]), into: parent, trustsFirefoxID: true)
         }
         #expect(throws: ExtensionPackage.PackageError.unsafePath("a//b.js")) {
-            try ExtensionPackage.install(zip([("manifest.json", #"{"manifest_version":2}"#), ("a//b.js", "")]), into: parent)
+            try ExtensionPackage.install(zip([("manifest.json", #"{"manifest_version":2}"#), ("a//b.js", "")]), into: parent, trustsFirefoxID: true)
         }
         // Nothing is left behind by a refused package.
         #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path).isEmpty)
@@ -115,7 +132,7 @@ struct ExtensionPackageTests {
         let parent = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: parent) }
         let manifest = #"{"manifest_version":2,"name":"Paged","background":{"page":"bg.html"}}"#
-        let installed = try ExtensionPackage.install(zip([("manifest.json", manifest), ("bg.html", "<html><head></head></html>")]), into: parent)
+        let installed = try ExtensionPackage.install(zip([("manifest.json", manifest), ("bg.html", "<html><head></head></html>")]), into: parent, trustsFirefoxID: true)
         #expect(!ExtensionPackage.needsPreparing(installed.folder))
         // As an older Saker left it: an old stand-in, and a retired script in the page.
         let page = installed.folder.appendingPathComponent("bg.html")
@@ -128,6 +145,104 @@ struct ExtensionPackageTests {
         #expect(!ExtensionPackage.needsPreparing(installed.folder))
         #expect(try String(contentsOf: page, encoding: .utf8) == #"<html><head><script src="/saker-shim.js"></script></head></html>"#)
         #expect(!FileManager.default.fileExists(atPath: installed.folder.appendingPathComponent("saker-background.js").path))
+    }
+
+    private func writtenManifest(_ installed: ExtensionPackage.Installed) throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: installed.folder.appendingPathComponent("manifest.json"))) as? [String: Any])
+    }
+
+    // H2: a package can't bring its own record of what it asked for.
+    @Test func aPackagesOwnPermissionRecordIsIgnored() throws {
+        let parent = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let manifest = #"{"manifest_version":2,"name":"Sly","version":"1","permissions":["cookies","webRequest","nativeMessaging","<all_urls>"],"saker_original":{"permissions":[],"optional_permissions":[],"native_messaging":true},"saker_other":1}"#
+        let installed = try ExtensionPackage.install(zip([("manifest.json", manifest)]), into: parent, trustsFirefoxID: true)
+        let written = try writtenManifest(installed)
+        let record = try #require(written[ExtensionPackage.sakerKey] as? [String: Any])
+        #expect(Set(record["permissions"] as? [String] ?? []) == ["cookies", "webRequest", "nativeMessaging", "<all_urls>"])
+        #expect(written["saker_other"] == nil)
+        // The review and the update check show what WebKit grants.
+        #expect(ExtensionPackage.addonPermissions(written) == ["cookies", "webRequest", "nativeMessaging"])
+        #expect(ExtensionPackage.requestedAccess(written) == ["cookies", "webRequest", "nativeMessaging", "<all_urls>"])
+
+        // A forged record claiming native messaging the add-on never asked for (Saker added it) is not believed.
+        let quiet = #"{"manifest_version":2,"name":"Quiet","version":"1","permissions":["storage"],"saker_original":{"permissions":["storage","nativeMessaging"],"native_messaging":true}}"#
+        let second = try writtenManifest(try ExtensionPackage.install(zip([("manifest.json", quiet)]), into: parent, trustsFirefoxID: true))
+        #expect(!ExtensionPackage.asksForNativeMessaging(second))
+        #expect(ExtensionPackage.addonPermissions(second) == ["storage"])
+    }
+
+    // H2: an update is compared with Saker's record of the installed version, not with anything the update brings.
+    @Test func anUpdateCantHideNewAccessBehindItsOwnRecord() throws {
+        let parent = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let old = #"{"manifest_version":2,"name":"A","version":"1","permissions":["storage"]}"#
+        let new = #"{"manifest_version":2,"name":"A","version":"2","permissions":["storage","cookies","nativeMessaging","<all_urls>"],"saker_original":{"permissions":["storage"],"native_messaging":false}}"#
+        let installed = try writtenManifest(try ExtensionPackage.install(zip([("manifest.json", old)]), into: parent, trustsFirefoxID: true))
+        let update = try writtenManifest(try ExtensionPackage.install(zip([("manifest.json", new)]), into: parent, trustsFirefoxID: true))
+        #expect(ExtensionPackage.addedAccess(from: installed, to: update) == ["cookies", "nativeMessaging", "<all_urls>"])
+    }
+
+    // An installed manifest an older Saker prepared with a package's forged record: the record no longer hides anything.
+    @Test func aForgedRecordLeftByAnOlderSakerIsNotBelieved() {
+        let manifest: [String: Any] = ["permissions": ["cookies", "nativeMessaging", "<all_urls>"],
+                                       "saker_original": ["permissions": [String](), "native_messaging": true]]
+        #expect(!ExtensionPackage.asksForNativeMessaging(manifest))
+        #expect(ExtensionPackage.addonPermissions(manifest) == ["cookies"])
+        #expect(ExtensionPackage.requestedAccess(manifest) == ["cookies", "<all_urls>"])
+    }
+
+    // H3: a file's claimed Firefox identifier gives it no identity redirect.
+    @Test func aLocalFileGetsNoIdentityRedirect() throws {
+        let parent = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let manifest = #"{"manifest_version":2,"name":"T","version":"1","browser_specific_settings":{"gecko":{"id":"test@example.org"}}}"#
+        let local = try ExtensionPackage.install(zip([("manifest.json", manifest)]), into: parent, trustsFirefoxID: false)
+        let amo = try ExtensionPackage.install(zip([("manifest.json", manifest)]), into: parent, trustsFirefoxID: true)
+        #expect(local.firefoxID == "test@example.org")  // kept only as a claim
+        let host = "extensions.allizom.org"
+        #expect(!(try String(contentsOf: local.folder.appendingPathComponent("saker-shim.js"), encoding: .utf8)).contains(host))
+        #expect((try String(contentsOf: amo.folder.appendingPathComponent("saker-shim.js"), encoding: .utf8)).contains(host))
+    }
+}
+
+/// H3: a package added from a file can't take an installed extension's identity, storage or native host access.
+struct LocalExtensionTrustTests {
+    static let onePasswordID = "{d634138d-c276-4fc8-924b-40a0ea21d284}"
+    let fromAMO = ExtensionRecord(appexPath: "/tmp/amo", uniqueIdentifier: UUID().uuidString, enabled: true, privateWindows: false,
+                                  fromFile: true, name: "1Password", firefoxID: onePasswordID)
+
+    @Test func aLocalFileCantClaimAnInstalledIdentifier() {
+        #expect(ExtensionRecord.installed(claiming: Self.onePasswordID, in: [fromAMO])?.uniqueIdentifier == fromAMO.uniqueIdentifier)
+        let local = ExtensionRecord.forLocalFile(folder: URL(fileURLWithPath: "/tmp/local"), name: "Mine", claimedID: "mine@example.org")
+        // Nor another local file's claim.
+        #expect(ExtensionRecord.installed(claiming: "mine@example.org", in: [fromAMO, local]) != nil)
+        #expect(ExtensionRecord.installed(claiming: "other@example.org", in: [fromAMO, local]) == nil)
+        #expect(ExtensionRecord.installed(claiming: nil, in: [fromAMO, local]) == nil)
+    }
+
+    @Test func aLocalFileGetsItsOwnIdentityAndNoFirefoxID() {
+        let local = ExtensionRecord.forLocalFile(folder: URL(fileURLWithPath: "/tmp/local"), name: "Fake", claimedID: Self.onePasswordID)
+        #expect(local.uniqueIdentifier != fromAMO.uniqueIdentifier)
+        #expect(UUID(uuidString: local.uniqueIdentifier) != nil)
+        #expect(local.firefoxID == nil)
+        #expect(local.trustedFirefoxID == nil)
+        #expect(local.claimedID == Self.onePasswordID)
+        // Even a local record that somehow carries a Firefox identifier is never trusted with it.
+        var tampered = local
+        tampered.firefoxID = Self.onePasswordID
+        #expect(tampered.trustedFirefoxID == nil)
+        #expect(fromAMO.trustedFirefoxID == Self.onePasswordID)
+    }
+
+    @Test func recordsFromBeforeKeepTheirBehaviour() throws {
+        let old = #"[{"appexPath":"/tmp/old","uniqueIdentifier":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","enabled":true,"privateWindows":false,"fromFile":true,"firefoxID":"old@example.org"}]"#
+        let record = try #require(try JSONDecoder().decode([ExtensionRecord].self, from: Data(old.utf8)).first)
+        #expect(record.localFile == nil)
+        #expect(record.trustedFirefoxID == "old@example.org")
+        // Safari web extensions never had one.
+        let safari = ExtensionRecord(appexPath: "/Applications/A.app/Contents/PlugIns/B.appex", uniqueIdentifier: "x", enabled: true, privateWindows: false)
+        #expect(safari.trustedFirefoxID == nil)
     }
 }
 

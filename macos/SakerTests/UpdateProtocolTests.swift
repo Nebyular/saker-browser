@@ -110,6 +110,33 @@ struct UpdateProtocolTests {
         #expect(try !UpdateProtocol.isExplicitRevert(releaseTrust, target: release, current: UpdateProtocol.Version(0, 0, 9), requested: false))
     }
 
+    @Test func theInstallerInstallsOnlyNewerSignedVersionsOrAReturn() throws {
+        let signer = try Signer(), other = try Signer()
+        let developmentTrust = try UpdateProtocol.readTrust(signer.trust(channel: "development"))
+        let releaseTrust = try UpdateProtocol.readTrust(signer.trust(channel: "release"))
+        func envelope(_ version: String, _ channel: String, by key: Signer? = nil) -> Data {
+            (key ?? signer).envelope(payload: Self.data(Self.payload(version: version, channel: channel)))
+        }
+        let v = { (text: String) in try UpdateProtocol.Version(parsing: text) }
+        func installs(_ trust: UpdateProtocol.Trust, _ envelope: Data, staged: String, current: String) -> Bool {
+            (try? UpdateProtocol.checkInstall(trust, envelope: envelope, staged: v(staged), current: v(current), now: Self.now)) != nil
+        }
+        // Newer, on either channel.
+        #expect(installs(releaseTrust, envelope("0.2.0", "release"), staged: "0.2.0", current: "0.1.1"))
+        #expect(installs(developmentTrust, envelope("0.2.0", "development"), staged: "0.2.0", current: "0.1.1"))
+        // Older or equal: refused, except a Release manifest over an installed Development build.
+        #expect(!installs(releaseTrust, envelope("0.1.0", "release"), staged: "0.1.0", current: "0.1.1"))
+        #expect(!installs(releaseTrust, envelope("0.1.1", "release"), staged: "0.1.1", current: "0.1.1"))
+        #expect(!installs(developmentTrust, envelope("0.1.0", "development"), staged: "0.1.0", current: "0.1.1"))
+        #expect(installs(developmentTrust, envelope("0.1.0", "release"), staged: "0.1.0", current: "0.1.1"))
+        // The staged app must be the signed version, under a trusted key, before the manifest expires.
+        #expect(!installs(releaseTrust, envelope("0.2.0", "release"), staged: "0.1.0", current: "0.1.1"))
+        #expect(!installs(releaseTrust, envelope("0.2.0", "release", by: other), staged: "0.2.0", current: "0.1.1"))
+        let expired = signer.envelope(payload: Self.data(Self.payload(version: "0.2.0", channel: "release", published: Self.now.addingTimeInterval(-100 * 86400))))
+        #expect(!installs(releaseTrust, expired, staged: "0.2.0", current: "0.1.1"))
+        #expect(!installs(releaseTrust, Data("{}".utf8), staged: "0.2.0", current: "0.1.1"))
+    }
+
     @Test func trustAcceptsOnlyStrongCanonicalKeys() throws {
         let weak = try Signer(bits: 2048)
         #expect(throws: UpdateProtocol.Failure.self) { try UpdateProtocol.readTrust(weak.trust()) }
@@ -123,7 +150,9 @@ struct UpdateProtocolTests {
     }
 
     @Test func theShippedTrustFileHoldsTheWindowsKeys() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Saker/Resources/SakerUpdates.json")
+        // The copy built into the app (the test host), so the tests never read the source folder in ~/Documents,
+        // which would make macOS ask for access to Documents.
+        let url = try #require(Bundle.main.url(forResource: "SakerUpdates", withExtension: "json"))
         let trust = try UpdateProtocol.readTrust(Data(contentsOf: url))
         #expect(trust.keys.map(\.keyID) == ["4f52f0d2218dca83e714ad066865f87bb02172313bab68d44473dadced8212a3",
                                              "fadb7253b867b0cbd388dd570d1b3fb274e4836de759bc05a9835c9d47d6ca10"])

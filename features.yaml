@@ -50,7 +50,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Address/search classification, provider settings, address drafts and error recovery (implemented-capabilities.md B02, B16)."}
-    macos: {status: done, notes: "Address/search classification matching Windows, the chosen provider (none by default), address drafts and error messages (test record 2026-11-29-m4-settings-and-data.md)."}
+    macos: {status: done, notes: "Address/search classification matching Windows, the chosen provider (none by default), address drafts and error messages (test record 2026-11-29-m4-settings-and-data.md). Shows only the committed page's address, and the site's host unless editing or Settings › Appearance › Show full website address; failed loads show an error page in the tab with a short reason and Show Details (test record 2026-12-10-m33-0.1.1.md)."}
   - id: browsing.suggestions
     area: browsing
     title: Address suggestions
@@ -108,7 +108,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). The list covers the current session; imported download history is a separate archive."}
-    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). The list covers the current session."}
+    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). The list covers the current session; a private window's downloads show only in that window. Settings › General › Ask where to save each file (not yet tried in the running app) (test record 2026-12-10-m33-0.1.1.md)."}
   - id: browsing.uploads
     area: browsing
     title: File uploads
@@ -132,7 +132,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Page/link context actions (implemented-capabilities.md B24)."}
-    macos: {status: done, engine: system-webkit, notes: "WebKit page, link and image menus, with links opening in tabs (test record 2026-11-29-m2-everyday-browsing.md); Download Linked File and Download Image through WebKit private API (test record 2026-12-04-m26-last-musts.md)."}
+    macos: {status: done, engine: system-webkit, notes: "WebKit page, link and image menus, with links opening in tabs (test record 2026-11-29-m2-everyday-browsing.md); Download Linked File and Download Image through WebKit private API (test record 2026-12-04-m26-last-musts.md). A link's menu has Open Link in New Tab (behind the current one), Open Link in New Window and Open Link in Private Window; from a private window, new windows are private too (test record 2026-12-13-m35-link-menu.md)."}
   - id: browsing.start-page
     area: browsing
     title: Start page with favourites
@@ -140,7 +140,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Favorites start/home page (implemented-capabilities.md B27)."}
-    macos: {status: done, notes: "Blank tabs show shortcuts and the first eight bookmarks as favourites, as on Windows (test record 2026-11-29-m4-settings-and-data.md)."}
+    macos: {status: done, notes: "Blank tabs show shortcuts and the first eight bookmarks as favourites, as on Windows (test record 2026-11-29-m4-settings-and-data.md). Settings › General sets a home page and what new windows and tabs open with (start page, home page or blank); History › Home (⇧⌘H) and an optional Home button; the settings were seen on screen, going home was not yet checked (test record 2026-12-10-m33-0.1.1.md)."}
   - id: browsing.first-launch-setup
     area: browsing
     title: First-launch setup
@@ -250,7 +250,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Bookmarks, folders and search (implemented-capabilities.md B18)."}
-    macos: {status: done, notes: "Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md); the start page shows the first eight as favourites, which open on click (test record 2026-12-04-m25-partial-musts.md)."}
+    macos: {status: done, notes: "Bookmarks with folder names and search (test record 2026-11-29-m3-browsing-data.md); the start page shows the first eight as favourites, which open on click (test record 2026-12-04-m25-partial-musts.md). Called Favourites: the star adds a page at once with an editor beside it, a toolbar Favourites menu and the Favourites menu list them with folders as submenus, and a favourites bar (⇧⌘B) with drag to reorder (test record 2026-12-10-m33-0.1.1.md)."}
   - id: data.reading-list
     area: data
     title: Reading List
@@ -411,7 +411,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "No automatic telemetry, upload or log attachment (saker-feedback.md)."}
-    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md)."}
+    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md). The one exception is the padlock's Check Encryption, which, when clicked, opens a cookie-free connection to the site on screen to read its TLS version (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
     privacy: No analytics or usage pings.
   - id: privacy.crash-reports
     area: privacy
@@ -537,7 +537,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, engine: own-webkit, notes: "Site information shows transport, mixed-content and legacy-TLS state and the real certificate chain; in alpha validation (site-information-permissions.md, saker-feature-changelog.md)."}
-    macos: {status: done, engine: system-webkit, notes: "Padlock shows secure, partly insecure or not secure; Show Certificate opens the macOS certificate panel with the chain (test record 2026-11-29-m6-system-integration.md)."}
+    macos: {status: done, engine: system-webkit, notes: "Padlock shows secure, partly insecure or not secure; Show Certificate opens the macOS certificate panel with the chain (test record 2026-11-29-m6-system-integration.md). The padlock also lists who the certificate was issued to and by, its validity, key and chain length, and Check Encryption shows the TLS version and cipher suite (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
   - id: security.cert-errors
     area: security
     title: Certificate error pages
@@ -545,7 +545,8 @@ features:
     scope: shared
     priority: must
     windows: {status: unknown, notes: "Not measured."}
-    macos: {status: done, engine: system-webkit, notes: "Untrusted certificates show This connection is not private, with no bypass (test record 2026-11-29-m8-security-and-resilience.md)."}
+    macos: {status: done, engine: system-webkit, notes: "An error page in the tab names the problem (expired, wrong site, self-signed, unknown issuer); Show Details, Visit This Website and a confirmation accept that certificate for that site until Saker quits, per profile and private window, with a red padlock and Stop Trusting. Never for revoked certificates or TLS failures (test record 2026-12-10-m33-0.1.1.md)."}
+    differences: "macOS: like Chrome's bypass, but without Chrome's refusal on HSTS sites, because the system WebKit offers no public way to tell."
   - id: security.client-certs
     area: security
     title: Client certificates
@@ -675,7 +676,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "action/browserAction with popups, badges and pinning; enable/disable missing (gap-analysis.md, implemented-capabilities.md E07)."}
-    macos: {status: partial, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off; pinning or hiding buttons is not yet available (test record 2026-11-30-m10-safari-extensions.md)."}
+    macos: {status: done, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off (test record 2026-11-30-m10-safari-extensions.md); an Extensions panel runs any extension, pins or unpins its button and opens its options (test record 2026-12-10-m33-0.1.1.md)."}
   - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: shared, priority: must,
      windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "WebKit's runtime (messaging, ports, lifecycle, getManifest, connectNative); Saker adds getBrowserInfo, getContexts and requestUpdateCheck; onUpdateAvailable and onSuspend never fire (test record 2026-12-04-m28-addon-gaps.md)."}}
   - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: shared, priority: must,
@@ -725,7 +726,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Named profiles from first-launch setup (saker-feature-changelog.md, first-launch-setup.md, profile-storage.md)."}
-    macos: {status: done, notes: "Create, rename and switch profiles (Saker › Profiles…, Switch to Profile, setup's first step); each has its own history, bookmarks, Reading List, settings, session, extensions and WebKit website data; switching saves and restarts Saker, as on Windows; up to 32 (test record 2026-11-30-m15-named-profiles.md)."}
+    macos: {status: done, notes: "Create, rename and switch profiles (Saker › Profiles…, Switch to Profile, setup's first step); each has its own history, bookmarks, Reading List, settings, session, extensions and WebKit website data; switching saves and restarts Saker, as on Windows; up to 32 (test record 2026-11-30-m15-named-profiles.md). Each profile has one of the macOS accent colours; the profile button is an icon in that colour whose menu lists the profiles with their colours, switches after asking, and sets the colour (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
   - id: profiles.guest
     area: profiles
     title: Guest profile
@@ -1105,7 +1106,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned}
-    macos: {status: partial, notes: "Saker declares http/https and opens links from other apps as tabs; Settings offers Make Saker the Default Browser (test record 2026-11-29-m6-system-integration.md). The button itself was not exercised."}
+    macos: {status: partial, notes: "Saker declares http/https and opens links from other apps as tabs; Settings offers Make Saker the Default Browser (test record 2026-11-29-m6-system-integration.md). The button itself was not exercised. Saker is now a primary HTML viewer, so it appears in System Settings › Desktop & Dock › Default web browser; seen there with a development build (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
   - id: os.handlers
     area: os
     title: Protocol and file handlers
@@ -1276,7 +1277,8 @@ features:
     scope: shared
     priority: later
     windows: {status: planned, notes: "Feasibility project (functionality-backlog.md O08); extension storage.sync is local only (gap-analysis.md)."}
-    macos: {status: planned}
+    macos: {status: partial, notes: "Through a self-hosted Saker Sync Server (the saker-sync-server project). Favourites, Reading List, history, open tabs (Tabs on Other Devices), saved addresses, profile name and colour, settings, and the extension list (offered on other Macs, never installed on its own) sync. Checked on two Macs 2026-12-14 (test records 2026-12-14-sync-two-macs and 2026-12-14-sync-s5). Security review 2026-12-16; its fixes (authenticated deletions, key rotation on device removal and passphrase change, key-parameter floor, passphrase strength minimum) checked on two Macs 2026-12-19 (test record 2026-12-19-sync-security). No Windows client yet."}
+    differences: Sync goes through a Saker Sync Server the user runs (Docker or a Windows service); there is no Saker-hosted service.
     privacy: Keys stay on the user's devices; the server stores ciphertext only.
   - id: sync.cross-platform
     area: sync

@@ -182,7 +182,7 @@ final class SakerUpdates {
     }
 }
 
-/// Settings › Advanced › Saker updates.
+/// Settings › Updates.
 struct SakerUpdatesView: View {
     @State private var updates = SakerUpdates.shared
 

@@ -49,10 +49,14 @@ struct AutofillAndDownloadTests {
         let stored = try Data(contentsOf: folder.appendingPathComponent("addresses.sealed"))
         #expect(stored.range(of: Data("jane-secret".utf8)) == nil)
         let reopened = AddressBook(directory: folder, keychainAccount: account)
+        // Nothing is read, and the keychain isn't touched, until the addresses are opened.
+        #expect(!reopened.isOpen && reopened.cards.isEmpty && reopened.hasSavedFile)
+        reopened.open()
         #expect(reopened.cards == [card])
         #expect(reopened.problem == nil)
         // Without its key the file is reported, not replaced.
         let other = AddressBook(directory: folder, keychainAccount: account + "-other")
+        other.open()
         #expect(other.cards.isEmpty && other.problem != nil)
         #expect(try Data(contentsOf: folder.appendingPathComponent("addresses.sealed")) == stored)
     }

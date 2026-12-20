@@ -8,6 +8,8 @@ import os
 // /Applications/Saker.app. To keep that small:
 // - only Saker itself can connect (checked by code signature);
 // - it replaces only the app bundle it lives in, never a path it is given;
+// - it installs only a newer version (or an explicit Development→Release return), checked again by the installer
+//   against the signed manifest, and removes staged copies that aren't installed;
 // - it trusts only a manifest it verifies itself against that app's trust file, a disk image whose SHA-256 the manifest
 //   signs, and an app inside it signed by the same Developer ID team as the installed app, notarised, with the same
 //   identifier and the signed version.
@@ -53,6 +55,29 @@ enum Installed {
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
         let status = SecStaticCodeCheckValidity(try staticCode(app), flags, requirement)
         try UpdateProtocol.need(status == errSecSuccess, "The update is not a notarised Saker signed by the same developer (\(status)).")
+    }
+
+    /// The signed manifest kept beside a staged copy: `.Saker-update-<id>.app` → `.Saker-update-<id>.json`.
+    static func manifest(for staged: URL) -> URL {
+        staged.deletingPathExtension().appendingPathExtension("json")
+    }
+
+    static func removeStaged(_ staged: URL) {
+        try? FileManager.default.removeItem(at: staged)
+        try? FileManager.default.removeItem(at: manifest(for: staged))
+    }
+
+    /// Removes staged copies, their manifests and backups that earlier updates left beside `app`.
+    static func removeLeftovers(beside app: URL) {
+        let folder = app.deletingLastPathComponent()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasPrefix(".Saker-update-") || name.hasPrefix(".Saker-previous-") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 }
 
@@ -134,16 +159,21 @@ final class UpdaterConnection: NSObject, UpdaterService, @unchecked Sendable {
         try Installed.check(source, team: team)
         try UpdateProtocol.need(try Installed.version(of: source) == release.version, "The app in the update is not the signed version.")
 
-        // Beside the installed app, so putting it in place is a rename on the same volume.
+        // Beside the installed app, so putting it in place is a rename on the same volume. Copies left by earlier
+        // attempts go first.
+        if let previous = staged?.app { Installed.removeStaged(previous) }
+        staged = nil
+        Installed.removeLeftovers(beside: target)
         let destination = target.deletingLastPathComponent().appendingPathComponent(".Saker-update-\(UUID().uuidString).app", isDirectory: true)
-        try run("/usr/bin/ditto", [source.path, destination.path])
         do {
+            try run("/usr/bin/ditto", [source.path, destination.path])
             try Installed.check(destination, team: team)
+            // The installer checks the version again against this signed manifest.
+            try release.envelope.write(to: Installed.manifest(for: destination), options: .withoutOverwriting)
         } catch {
-            try? FileManager.default.removeItem(at: destination)
+            Installed.removeStaged(destination)
             throw error
         }
-        if let previous = staged?.app { try? FileManager.default.removeItem(at: previous) }
         staged = (destination, release.version)
         updaterLog.notice("Staged \(release.version.description, privacy: .public)")
         return release.version
@@ -182,14 +212,23 @@ func installStaged(_ arguments: [String]) -> Int32 {
     let staged = URL(fileURLWithPath: arguments[2]).standardizedFileURL
     let target = Installed.app
     // Only a staged copy this helper made, beside its own app.
-    guard staged.deletingLastPathComponent() == target.deletingLastPathComponent(), staged.lastPathComponent.hasPrefix(".Saker-update-") else { return 2 }
+    guard staged.deletingLastPathComponent() == target.deletingLastPathComponent(), staged.lastPathComponent.hasPrefix(".Saker-update-"),
+          staged.pathExtension == "app" else { return 2 }
     let deadline = Date().addingTimeInterval(600)
     while kill(pid, 0) == 0 || errno == EPERM {
         if Date() > deadline { updaterLog.error("Saker did not quit; the update waits."); return 1 }
         usleep(200_000)
     }
+    // The staged copy goes whatever happens: installed, or refused.
+    defer { Installed.removeStaged(staged) }
     do {
+        try UpdateProtocol.need(!Installed.isSymbolicLink(staged) && !Installed.isSymbolicLink(target)
+                                && !Installed.isSymbolicLink(Installed.manifest(for: staged)), "The update is a link.")
         try Installed.check(staged, team: try Installed.team(of: target))
+        // Never an older or equal Saker, except a Development→Release return under a manifest this Saker trusts.
+        let envelope = try Data(contentsOf: Installed.manifest(for: staged))
+        try UpdateProtocol.checkInstall(try UpdateClient.trust(inApp: target), envelope: envelope,
+                                        staged: try Installed.version(of: staged), current: try Installed.version(of: target))
         let backup = target.deletingLastPathComponent().appendingPathComponent(".Saker-previous-\(UUID().uuidString).app", isDirectory: true)
         try FileManager.default.moveItem(at: target, to: backup)
         do {

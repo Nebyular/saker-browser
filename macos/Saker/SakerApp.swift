@@ -28,7 +28,7 @@ struct SakerApp: App {
         .defaultSize(width: 640, height: 520)
         .restorationBehavior(.disabled)
 
-        Window("Bookmarks", id: "bookmarks") {
+        Window("Favourites", id: "bookmarks") {
             BookmarksView()
         }
         .defaultSize(width: 640, height: 520)

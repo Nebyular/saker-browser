@@ -56,3 +56,32 @@ struct ProfileCatalogTests {
         #expect(!names.contains(ProfileCatalog.fileName))
     }
 }
+
+struct ProfileColourTests {
+    @Test func profilesGetDistinctColoursAndKeepTheirChoice() throws {
+        var catalog = ProfileCatalog()
+        #expect(catalog.colour(of: ProfileCatalog.defaultID) == .blue)
+        let work = try catalog.create(named: "Work")
+        #expect(catalog.colour(of: work.id) == .purple)
+        try catalog.setColour(work.id, to: .green)
+        #expect(catalog.colour(of: work.id) == .green)
+        let next = try catalog.create(named: "Play")
+        #expect(catalog.colour(of: next.id) == .purple)
+    }
+
+    @Test func anUnknownColourNeverBreaksTheCatalog() throws {
+        let json = #"{"version":1,"current":"default","entries":[{"id":"default","name":"Personal","color":"teal"}]}"#
+        let catalog = try JSONDecoder().decode(ProfileCatalog.self, from: Data(json.utf8))
+        #expect(catalog.isValid)
+        #expect(catalog.colour(of: ProfileCatalog.defaultID) == .blue)
+        // Catalogs from before colours still read.
+        let old = #"{"version":1,"current":"default","entries":[{"id":"default","name":"Personal"}]}"#
+        #expect(try JSONDecoder().decode(ProfileCatalog.self, from: Data(old.utf8)).isValid)
+    }
+
+    @Test func encryptionNamesArePlain() {
+        #expect(EncryptionSummary.name(of: .TLSv13) == "TLS 1.3")
+        #expect(EncryptionSummary.name(of: .TLSv10).contains("outdated"))
+        #expect(EncryptionSummary.name(of: .AES_256_GCM_SHA384) == "TLS_AES_256_GCM_SHA384")
+    }
+}

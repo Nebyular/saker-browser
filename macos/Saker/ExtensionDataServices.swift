@@ -39,7 +39,7 @@ enum ExtensionDataServices {
             return .some(topSites())
         case "downloads" where call != "downloads.download":
             try require("downloads", call, context)
-            return .some(try downloads(call, args))
+            return .some(try downloads(call, args, privateAccess: context.hasAccessToPrivateData))
         case "management":
             return .some(try await management(call, args, context: context))
         case "browsingData":
@@ -356,7 +356,7 @@ enum ExtensionDataServices {
         let state = downloadItem(state: item.state)
         var result: [String: Any] = [
             "id": item.extensionID, "url": item.sourceURL?.absoluteString ?? "", "filename": item.destination?.path ?? item.filename,
-            "incognito": false, "danger": "safe", "mime": "", "startTime": ISO8601DateFormatter().string(from: item.started),
+            "incognito": item.isPrivate, "danger": "safe", "mime": "", "startTime": ISO8601DateFormatter().string(from: item.started),
             "state": state, "paused": false, "canResume": item.state != .downloading && item.state != .completed,
             "bytesReceived": item.receivedBytes, "totalBytes": item.expectedBytes, "fileSize": item.expectedBytes,
             "exists": item.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
@@ -366,10 +366,20 @@ enum ExtensionDataServices {
         return result
     }
 
-    static func downloads(_ call: String, _ args: [Any]) throws -> Any {
+    /// Whether an add-on may know of `item`: private downloads only for add-ons allowed in private windows.
+    static func canSee(_ item: DownloadItem, _ context: WKWebExtensionContext) -> Bool {
+        canSee(item, privateAccess: context.hasAccessToPrivateData)
+    }
+
+    static func canSee(_ item: DownloadItem, privateAccess: Bool) -> Bool { !item.isPrivate || privateAccess }
+
+    /// The downloads API over `items` (Saker's list), showing private downloads only with `privateAccess`.
+    static func downloads(_ call: String, _ args: [Any], privateAccess: Bool,
+                          items all: [DownloadItem] = DownloadManager.shared.items) throws -> Any {
         let manager = DownloadManager.shared
+        let visible = all.filter { canSee($0, privateAccess: privateAccess) }
         func find(_ value: Any?) throws -> DownloadItem {
-            guard let id = number(value), let item = manager.items.first(where: { Double($0.extensionID) == id }) else {
+            guard let id = number(value), let item = visible.first(where: { Double($0.extensionID) == id }) else {
                 throw ServiceError(message: "No download with that id")
             }
             return item
@@ -377,7 +387,7 @@ enum ExtensionDataServices {
         switch call {
         case "downloads.search":
             let query = args.first as? [String: Any] ?? [:]
-            var items = manager.items
+            var items = visible
             if let id = number(query["id"]) { items = items.filter { Double($0.extensionID) == id } }
             if let url = query["url"] as? String { items = items.filter { $0.sourceURL?.absoluteString == url } }
             if let state = query["state"] as? String { items = items.filter { downloadItem($0)["state"] as? String == state } }
@@ -391,10 +401,14 @@ enum ExtensionDataServices {
             return NSNull()
         case "downloads.erase":
             let query = args.first as? [String: Any] ?? [:]
-            let erased = try downloads("downloads.search", [query]) as? [[String: Any]] ?? []
+            let erased = try downloads("downloads.search", [query], privateAccess: privateAccess, items: all) as? [[String: Any]] ?? []
             let ids = Set(erased.compactMap { ($0["id"] as? Int) })
+            let privateIDs = Set(visible.filter { $0.isPrivate && ids.contains($0.extensionID) }.map(\.extensionID))
             manager.forget { ids.contains($0.extensionID) }
-            for id in ids { ExtensionServices.shared.broadcast("downloads.onErased", [id], permission: "downloads") }
+            for id in ids {
+                ExtensionServices.shared.broadcast("downloads.onErased", [id], permission: "downloads",
+                                                   accepts: { !privateIDs.contains(id) || $0.hasAccessToPrivateData })
+            }
             return Array(ids)
         case "downloads.show":
             manager.showInFinder(try find(args.first))
@@ -553,9 +567,10 @@ enum ExtensionDataServices {
             throw ServiceError(message: "launchWebAuthFlow needs an https address")
         }
         guard details["interactive"] as? Bool == true else { throw ServiceError(message: "User interaction required") }
-        let manifest = context.webExtension.manifest
-        let gecko = ((manifest["browser_specific_settings"] ?? manifest["applications"]) as? [String: Any])?["gecko"] as? [String: Any]
-        guard let id = gecko?["id"] as? String else { throw ServiceError(message: "The add-on has no Firefox identifier") }
+        // Only an identifier Saker vouches for (addons.mozilla.org); a file's manifest could claim another add-on's.
+        guard let id = ExtensionManager.shared.trustedFirefoxID(for: context) else {
+            throw ServiceError(message: "The add-on has no verified Firefox identifier")
+        }
         let host = Insecure.SHA1.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined() + ".extensions.allizom.org"
         let redirect = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "redirect_uri" }?.value
             .flatMap(URL.init(string:))

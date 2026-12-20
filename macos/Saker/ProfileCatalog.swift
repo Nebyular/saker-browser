@@ -11,6 +11,29 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
         /// `defaultID` for the first profile; a UUID string otherwise.
         var id: String
         var name: String
+        /// One of the macOS accent colours (`ProfileColour`), for the profile button; nil uses the default for its place.
+        /// Kept as text so an unknown value never makes the catalog unreadable.
+        var color: String?
+    }
+
+    /// The macOS accent colours, in System Settings' order.
+    enum ProfileColour: String, CaseIterable, Sendable {
+        case blue, purple, pink, red, orange, yellow, green, graphite
+
+        var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    }
+
+    /// A profile's colour: its own choice, or blue for the first profile and the next colour along for the others.
+    func colour(of id: String) -> ProfileColour {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .blue }
+        if let chosen = entries[index].color.flatMap(ProfileColour.init(rawValue:)) { return chosen }
+        let all = ProfileColour.allCases
+        return all[index % all.count]
+    }
+
+    mutating func setColour(_ id: String, to colour: ProfileColour) throws {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { throw CatalogError.unknownProfile }
+        entries[index].color = colour.rawValue
     }
 
     enum CatalogError: Error, Equatable, LocalizedError {
@@ -44,7 +67,10 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
         let clean = try Self.validName(name)
         guard entries.count < Self.limit else { throw CatalogError.full }
         guard !entries.contains(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) else { throw CatalogError.duplicateName }
-        let entry = Entry(id: UUID().uuidString, name: clean)
+        // A colour no other profile uses, when one is left.
+        let used = Set(entries.map { colour(of: $0.id) })
+        let free = ProfileColour.allCases.first { !used.contains($0) } ?? ProfileColour.allCases[entries.count % ProfileColour.allCases.count]
+        let entry = Entry(id: UUID().uuidString, name: clean, color: free.rawValue)
         entries.append(entry)
         return entry
     }

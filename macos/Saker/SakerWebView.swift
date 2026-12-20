@@ -7,7 +7,6 @@ final class SakerWebView: WKWebView {
     weak var tab: BrowserTab?
 
     private static let renamed: [String: String] = [
-        "WKMenuItemIdentifierOpenLinkInNewWindow": "Open Link in New Tab",
         "WKMenuItemIdentifierOpenImageInNewWindow": "Open Image in New Tab",
         "WKMenuItemIdentifierOpenMediaInNewWindow": "Open Video in New Tab",
         "WKMenuItemIdentifierOpenFrameInNewWindow": "Open Frame in New Tab",
@@ -20,6 +19,7 @@ final class SakerWebView: WKWebView {
             guard let id = item.identifier?.rawValue else { continue }
             if let title = Self.renamed[id] { item.title = title }
         }
+        arrangeLinkItems(in: menu)
         // Items added by extensions (browser.menus / contextMenus). WebKit adds them itself in some menus (for example
         // in text fields); only the ones it did not add are added here, so none appear twice.
         if let tab {
@@ -31,4 +31,48 @@ final class SakerWebView: WKWebView {
             }
         }
     }
+
+    /// A link's menu: Open Link in New Tab (behind this one), New Window and Private Window, in place of WebKit's
+    /// Open Link (the same as clicking it) and Open Link in New Window. Each runs WebKit's own "open in a new window"
+    /// for the link and tells the tab where it should go.
+    private func arrangeLinkItems(in menu: NSMenu) {
+        guard let tab, let original = menu.items.first(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }),
+              let action = original.action, let index = menu.items.firstIndex(of: original) else { return }
+        menu.items.filter { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }.forEach(menu.removeItem)
+        let position = menu.items.firstIndex(of: original) ?? index
+        menu.removeItem(original)
+        let choices: [(String, BrowserTab.LinkTarget)] = [
+            ("Open Link in New Tab", .backgroundTab),
+            (tab.window?.isPrivate == true ? "Open Link in New Private Window" : "Open Link in New Window", .newWindow),
+            ("Open Link in Private Window", .privateWindow),
+        ].filter { !(tab.window?.isPrivate == true && $0.1 == .privateWindow) }
+        for (offset, choice) in choices.enumerated() {
+            let item = LinkMenuItem(title: choice.0) { [weak tab, weak original] in
+                guard let tab, let original else { return }
+                tab.menuLinkTarget = choice.1
+                NSApp.sendAction(action, to: original.target, from: original)
+                // WebKit asks for the new window shortly after; if it never does (not a web link), the choice lapses so
+                // a later window the page opens isn't redirected.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak tab] in
+                    if tab?.menuLinkTarget == choice.1 { tab?.menuLinkTarget = nil }
+                }
+            }
+            menu.insertItem(item, at: position + offset)
+        }
+    }
+}
+
+/// A menu item that runs a closure.
+private final class LinkMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(runAction), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func runAction() { run() }
 }

@@ -36,7 +36,7 @@ final class PopupBlocking: NSObject, WKScriptMessageHandler {
 
     /// The site's remembered answer for pop-ups, from the profile, or only from the window in a private window.
     static func allowed(_ site: String, in window: BrowserWindowModel?) -> Bool {
-        if window?.isPrivate == true { return window?.privatePermissions[site + " " + SitePermissionKind.popups.rawValue] == true }
+        if window?.isPrivate == true { return (window?.privatePermissions[site + " " + SitePermissionKind.popups.rawValue] ?? ProfileStore.shared.defaultPermission(.popups)) == true }
         return ProfileStore.shared.permission(.popups, for: site) == true
     }
 
@@ -80,7 +80,7 @@ extension BrowserTab {
         guard let url = blockedPopup?.url, let window else { return }
         blockedPopup = nil
         let tab = window.makeTab()
-        tab.webView.load(URLRequest(url: url))
+        tab.loadForUser(url)
         window.insert(tab, after: self, select: true)
     }
 

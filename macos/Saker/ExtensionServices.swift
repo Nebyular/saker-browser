@@ -108,8 +108,10 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Private downloads go only to add-ons allowed in private windows.
     func downloadCreated(_ item: DownloadItem) {
-        broadcast("downloads.onCreated", [ExtensionDataServices.downloadItem(item)], permission: "downloads")
+        broadcast("downloads.onCreated", [ExtensionDataServices.downloadItem(item)], permission: "downloads",
+                  accepts: { ExtensionDataServices.canSee(item, $0) })
     }
 
     func downloadChanged(_ item: DownloadItem, from previous: DownloadItem.State) {
@@ -117,7 +119,7 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
         let before = ExtensionDataServices.downloadItem(state: previous)
         var delta: [String: Any] = ["id": item.extensionID, "state": ["previous": before, "current": current["state"]!]]
         if let error = current["error"] { delta["error"] = ["current": error] }
-        broadcast("downloads.onChanged", [delta], permission: "downloads")
+        broadcast("downloads.onChanged", [delta], permission: "downloads", accepts: { ExtensionDataServices.canSee(item, $0) })
     }
 
     /// webNavigation events WebKit does not send. A tab is named by its window's and its own position as WebKit lists
@@ -333,7 +335,8 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
             return item.extensionID
         }
         guard let address = options["url"] as? String, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              let webView = BrowserWindowModel.lastActive?.selectedTab?.webView else {
+              let webView = BrowserWindowModel.lastActive.flatMap({ !$0.isPrivate || context.hasAccessToPrivateData ? $0 : nil })?
+                .selectedTab?.webView ?? BrowserWindowModel.orderedOpenWindows().last(where: { !$0.isPrivate })?.selectedTab?.webView else {
             throw ServiceError(message: "This download address is not supported.")
         }
         let download = await webView.startDownload(using: URLRequest(url: url))

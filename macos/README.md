@@ -22,8 +22,8 @@ Releases are made with `tools/release/make-dmg.sh` (Developer ID signing and not
 
 The version is plain `X.Y.Z`; that is what tags, update manifests and the updater compare. Where it is shown, the WebKit
 version follows in brackets: `Saker 0.1.0 (WebKit 625.2.8)`. Saker uses the system WebKit, so About shows the WebKit the
-Mac is running, and a release title shows the WebKit it was tested with. Development builds add the word and the source
-commit: `Saker 0.1.1 Development (WebKit 625.2.8, a1b2c3d)`.
+Mac is running. Release titles leave it out (`Saker for macOS 0.1.1`), because Saker doesn't contain WebKit.
+Development builds add the word and the source commit: `Saker 0.1.1 Development (WebKit 625.2.8, a1b2c3d)`.
 
 ## Decisions already made
 

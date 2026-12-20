@@ -30,15 +30,18 @@
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
+			<!-- A primary (Default rank) HTML viewer, as Safari, Chrome and Firefox are: System Settings offers only
+			     those as default web browsers. This doesn't make Saker the default for anything by itself. -->
 			<key>CFBundleTypeName</key>
 			<string>HTML document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
-			<string>Alternate</string>
+			<string>Default</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.html</string>
+				<string>public.xhtml</string>
 			</array>
 		</dict>
 		<dict>

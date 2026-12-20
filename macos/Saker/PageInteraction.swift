@@ -71,6 +71,12 @@ extension BrowserTab {
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
+        // A certificate the user chose to trust for this site (see `CertificateExceptions`); others keep the system's
+        // checks.
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+           CertificateExceptions.allows(trust, host: space.host, in: webView.configuration.websiteDataStore) {
+            return (.useCredential, URLCredential(trust: trust))
+        }
         guard space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic
                 || space.authenticationMethod == NSURLAuthenticationMethodHTTPDigest else {
             // Server trust, client certificates and everything else keep the system's handling.
@@ -123,7 +129,8 @@ extension BrowserTab {
         }
         let isPrivate = window?.isPrivate == true
         func remembered(_ kind: SitePermissionKind) -> Bool? {
-            isPrivate ? window?.privatePermissions[site + " " + kind.rawValue] : ProfileStore.shared.permission(kind, for: site)
+            isPrivate ? (window?.privatePermissions[site + " " + kind.rawValue] ?? ProfileStore.shared.defaultPermission(kind))
+                : ProfileStore.shared.permission(kind, for: site)
         }
         let answers = kinds.map(remembered)
         if answers.allSatisfy({ $0 == true }) { return .grant }

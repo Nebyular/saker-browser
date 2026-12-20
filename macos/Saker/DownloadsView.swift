@@ -9,18 +9,20 @@ struct DownloadsButton: View {
         Button {
             model.showsDownloads.toggle()
         } label: {
-            Label("Downloads", systemImage: manager.activeCount > 0 ? "arrow.down.circle.fill" : "arrow.down.circle")
+            Label("Downloads", systemImage: manager.activeCount(in: model) > 0 ? "arrow.down.circle.fill" : "arrow.down.circle")
         }
-        .help(manager.activeCount > 0 ? "Downloads, \(manager.activeCount) active" : "Downloads")
-        .accessibilityLabel(manager.activeCount > 0 ? "Downloads, \(manager.activeCount) active, this session" : "Downloads, this session")
+        .help(manager.activeCount(in: model) > 0 ? "Downloads, \(manager.activeCount(in: model)) active" : "Downloads")
+        .accessibilityLabel(manager.activeCount(in: model) > 0 ? "Downloads, \(manager.activeCount(in: model)) active, this session" : "Downloads, this session")
         .popover(isPresented: Binding(get: { model.showsDownloads }, set: { model.showsDownloads = $0 }), arrowEdge: .bottom) {
-            DownloadsPanel(manager: manager)
+            DownloadsPanel(manager: manager, model: model)
         }
     }
 }
 
 private struct DownloadsPanel: View {
     let manager: DownloadManager
+    /// The window showing the panel: a private window's downloads are listed only there.
+    let model: BrowserWindowModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -28,14 +30,14 @@ private struct DownloadsPanel: View {
                 .font(.headline)
                 .padding(12)
             Divider()
-            if manager.items.isEmpty {
+            if manager.items(in: model).isEmpty {
                 Text("No downloads this session.")
                     .foregroundStyle(.secondary)
                     .padding(12)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(manager.items) { item in
+                        ForEach(manager.items(in: model)) { item in
                             DownloadRow(item: item, manager: manager)
                             Divider()
                         }

@@ -10,12 +10,32 @@ import WebKit
 @MainActor
 enum PictureInPicture {
     private static let setter = NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")
-    /// Scripts and messages live in their own content world, so websites cannot fake them.
+    /// The script runs in its own content world, so the page cannot change the functions it uses. DOM events are shared
+    /// between worlds, though, so a page can dispatch its own `enterpictureinpicture` and `leavepictureinpicture`: the
+    /// script passes on only events WebKit itself fired (`isTrusted`) at a video.
     private static let world = WKContentWorld.world(name: "Saker picture in picture")
     private static let handlerName = "sakerPictureInPicture"
 
     /// Whether this WebKit lets Saker turn picture in picture on.
     static var isAvailable: Bool { WKPreferences.instancesRespond(to: setter) }
+
+    /// Saker's script for these events, run in `world` in every frame (internal for tests).
+    static let eventScript = """
+    (() => {
+        const real = (event) => event.isTrusted && event.target instanceof HTMLVideoElement;
+        document.addEventListener('enterpictureinpicture', (event) => {
+            if (!real(event)) return;
+            window.webkit.messageHandlers.\(handlerName).postMessage('enter');
+        }, true);
+        document.addEventListener('leavepictureinpicture', (event) => {
+            if (!real(event)) return;
+            const video = event.target;
+            setTimeout(() => {
+                window.webkit.messageHandlers.\(handlerName).postMessage(video.paused ? 'leave' : 'return');
+            }, 0);
+        }, true);
+    })();
+    """
 
     static func enable(in configuration: WKWebViewConfiguration) {
         let preferences = configuration.preferences
@@ -24,37 +44,47 @@ enum PictureInPicture {
         unsafeBitCast(method, to: Setter.self)(preferences, setter, true)
 
         // Tells Saker when a video enters or leaves picture in picture. A video still playing after it leaves came
-        // back through the window's return button, so Saker shows its tab.
-        let source = """
-        document.addEventListener('enterpictureinpicture', () => {
-            window.webkit.messageHandlers.\(handlerName).postMessage('enter');
-        }, true);
-        document.addEventListener('leavepictureinpicture', (event) => {
-            const video = event.target;
-            setTimeout(() => {
-                window.webkit.messageHandlers.\(handlerName).postMessage(video.paused ? 'leave' : 'return');
-            }, 0);
-        }, true);
-        """
+        // back through the window's return button, so Saker shows its tab. Subframes report too (an embedded video
+        // in picture in picture keeps its tab awake), but only the main frame's return brings the tab forward.
         let controller = configuration.userContentController
-        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+        controller.addUserScript(WKUserScript(source: eventScript, injectionTime: .atDocumentStart, forMainFrameOnly: false,
                                               in: world))
         controller.add(Messages(), contentWorld: world, name: handlerName)
+    }
+
+    /// What a message from the page does to a tab.
+    enum Action: Equatable {
+        case none
+        /// Just the tab's picture-in-picture state.
+        case setState(Bool)
+        /// Leaves picture in picture and brings the tab forward.
+        case returnToTab
+    }
+
+    /// The tab is brought forward only for a return from the main frame, after WebKit reported the tab entering picture
+    /// in picture, and only once per entry: never on a message alone.
+    static func action(for body: String, isMainFrame: Bool, wasInPictureInPicture: Bool) -> Action {
+        switch body {
+        case "enter": .setState(true)
+        case "leave": .setState(false)
+        case "return": isMainFrame && wasInPictureInPicture ? .returnToTab : .setState(false)
+        default: .none
+        }
     }
 
     /// One handler per configuration; it finds the tab from the web view that sent the message.
     private final class Messages: NSObject, WKScriptMessageHandler {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let tab = (message.webView as? SakerWebView)?.tab, let body = message.body as? String else { return }
-            switch body {
-            case "enter": tab.isInPictureInPicture = true
-            case "leave": tab.isInPictureInPicture = false
-            case "return":
+            switch PictureInPicture.action(for: body, isMainFrame: message.frameInfo.isMainFrame,
+                                           wasInPictureInPicture: tab.isInPictureInPicture) {
+            case .none: break
+            case .setState(let active): tab.isInPictureInPicture = active
+            case .returnToTab:
                 tab.isInPictureInPicture = false
                 tab.window?.select(tab)
                 tab.window?.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate()
-            default: break
             }
         }
     }

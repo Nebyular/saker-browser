@@ -8,7 +8,8 @@ enum ExtensionPackage {
     struct Installed: Equatable, Sendable {
         var folder: URL
         var name: String
-        /// The Firefox identifier (`browser_specific_settings.gecko.id`), which native messaging hosts allow.
+        /// The Firefox identifier the manifest claims (`browser_specific_settings.gecko.id`). Unsigned, so only a claim:
+        /// Saker trusts it (native messaging hosts, the identity redirect) only for packages from addons.mozilla.org.
         var firefoxID: String?
     }
 
@@ -34,7 +35,8 @@ enum ExtensionPackage {
     static let scriptVersion = 12
 
     /// Unpacks `archive` into a new folder under `parent`, adds the stand-in script, and returns what was installed.
-    static func install(_ archive: Data, into parent: URL) throws -> Installed {
+    /// `trustsFirefoxID` is true only for packages downloaded from addons.mozilla.org.
+    static func install(_ archive: Data, into parent: URL, trustsFirefoxID: Bool) throws -> Installed {
         let bytes = [UInt8](archive)
         let entries = try ZipReader.entries(in: bytes, limits: .extensions)
         guard entries.contains(where: { $0.name == "manifest.json" }) else { throw PackageError.notAnExtension }
@@ -50,7 +52,7 @@ enum ExtensionPackage {
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try ZipReader.contents(of: entry, in: bytes).write(to: destination)
             }
-            return try prepare(folder)
+            return try prepare(folder, fresh: true, trustsFirefoxID: trustsFirefoxID)
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
@@ -64,8 +66,11 @@ enum ExtensionPackage {
         }
     }
 
-    /// Reads the manifest and adds the stand-in script to the extension's pages and background scripts.
-    static func prepare(_ folder: URL) throws -> Installed {
+    /// Reads the manifest and adds the stand-in script to the extension's pages and background scripts. `fresh` is for a
+    /// package just unpacked: anything in it under Saker's own manifest keys is discarded and Saker's record is made
+    /// from the package's manifest. Otherwise (a package Saker prepared before) Saker's earlier record is kept.
+    /// `trustsFirefoxID` is false for packages added from a file: they get no identity redirect address.
+    static func prepare(_ folder: URL, fresh: Bool = false, trustsFirefoxID: Bool = true) throws -> Installed {
         let manifestURL = folder.appendingPathComponent("manifest.json")
         guard var manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any],
               let version = (manifest["manifest_version"] as? NSNumber)?.intValue, version == 2 || version == 3 else {
@@ -74,11 +79,15 @@ enum ExtensionPackage {
         let gecko = ((manifest["browser_specific_settings"] ?? manifest["applications"]) as? [String: Any])?["gecko"] as? [String: Any]
         let firefoxID = gecko?["id"] as? String
         let used = try usedAPIs(in: folder)
-        try shim(used: used, firefoxID: firefoxID).write(to: folder.appendingPathComponent(shimName), atomically: true, encoding: .utf8)
+        try shim(used: used, firefoxID: trustsFirefoxID ? firefoxID : nil).write(to: folder.appendingPathComponent(shimName), atomically: true, encoding: .utf8)
         for retired in retiredScripts { try? FileManager.default.removeItem(at: folder.appendingPathComponent(retired)) }
 
-        // What the add-on itself asked for, kept once (a package prepared again keeps the first record): the review
-        // shows these, Saker's services check them, and only an add-on that asked for native messaging reaches apps.
+        // What the add-on itself asked for, kept once (a package prepared again keeps the first record): only an add-on
+        // that asked for native messaging reaches apps. A package never brings its own record (or any other key Saker
+        // writes): Saker makes it from the manifest it read.
+        if fresh {
+            for key in manifest.keys where key.hasPrefix("saker_") { manifest[key] = nil }
+        }
         if manifest[sakerKey] == nil {
             let permissions = (manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
             let optional = (manifest["optional_permissions"] as? [Any] ?? []).compactMap { $0 as? String }
@@ -111,14 +120,26 @@ enum ExtensionPackage {
 
     /// The permissions (not sites) the add-on asked for itself, including ones only Saker provides (bookmarks…).
     static func addonPermissions(_ manifest: [String: Any]) -> Set<String> {
-        let source = (manifest[sakerKey] as? [String: Any])?["permissions"] ?? manifest["permissions"]
-        return Set((source as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.contains("://") && $0 != "<all_urls>" })
+        Set(ownPermissions(manifest).filter { !$0.contains("://") && $0 != "<all_urls>" })
+    }
+
+    /// The manifest's own permissions, as WebKit grants them, minus only the native messaging Saker adds for its
+    /// services when the add-on did not ask for it. Never a list from Saker's record, so the review and the update
+    /// check show what is granted.
+    static func ownPermissions(_ manifest: [String: Any]) -> [String] {
+        let listed = (manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+        return asksForNativeMessaging(manifest) ? listed : listed.filter { $0 != "nativeMessaging" }
     }
 
     /// Whether the add-on asked for native messaging itself (Saker adds the permission only for its own services).
     static func asksForNativeMessaging(_ manifest: [String: Any]) -> Bool {
-        if let original = manifest[sakerKey] as? [String: Any] { return original["native_messaging"] as? Bool == true }
-        return (manifest["permissions"] as? [Any] ?? []).contains { $0 as? String == "nativeMessaging" }
+        let listed = (manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+        guard listed.contains("nativeMessaging") else { return false }
+        guard let original = manifest[sakerKey] as? [String: Any] else { return true }
+        // Saker's record lists the manifest's permissions as they were before Saker added its own. An older Saker kept
+        // a record a package brought with it; one that does not match the manifest is not believed.
+        let recorded = (original["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+        return original["native_messaging"] as? Bool == true && recorded.contains("nativeMessaging") && Set(recorded) == Set(listed)
     }
 
     // MARK: Updates
@@ -145,8 +166,7 @@ enum ExtensionPackage {
     /// The permissions and sites a manifest asks for when installed (not the optional ones).
     static func requestedAccess(_ manifest: [String: Any]) -> Set<String> {
         // For an installed package, what the add-on asked for itself (not the permission Saker added).
-        let permissions = (manifest[sakerKey] as? [String: Any])?["permissions"] ?? manifest["permissions"]
-        var access = Set((permissions as? [Any] ?? []).compactMap { $0 as? String } + (manifest["host_permissions"] as? [String] ?? []))
+        var access = Set(ownPermissions(manifest) + (manifest["host_permissions"] as? [String] ?? []))
         for script in manifest["content_scripts"] as? [[String: Any]] ?? [] {
             access.formUnion(script["matches"] as? [String] ?? [])
         }

@@ -50,6 +50,10 @@ private struct BrowserWindowContent: View {
         VStack(spacing: 0) {
             TabStrip(model: model)
             Divider()
+            if ProfileStore.shared.settings.showFavouritesBar {
+                FavouritesBar(model: model)
+                Divider()
+            }
             if let tab = model.selectedTab, tab.findVisible {
                 FindBar(tab: tab)
                 Divider()
@@ -67,7 +71,7 @@ private struct BrowserWindowContent: View {
                         StartPageView(tab: tab)
                     }
                     if let failure = tab.failure {
-                        FailureBar(failure: failure) { tab.reload() }
+                        ErrorPageView(tab: tab, failure: failure).id(tab.id)
                     } else if let blocked = tab.blockedPopup {
                         PopupBar(blocked: blocked, tab: tab)
                     } else if !model.isPrivate, let slug = tab.url.flatMap(AMO.listingSlug), tab.dismissedListing != slug {
@@ -102,9 +106,6 @@ private struct BrowserWindowContent: View {
                                     set: { if !$0 { model.showsSetup = false } })) {
             SetupWizard { model.showsSetup = false; model.focusAddressBar() }
         }
-        .sheet(item: Binding(get: { model.bookmarkDraft }, set: { model.bookmarkDraft = $0 })) { draft in
-            BookmarkEditor(draft: draft) { model.bookmarkDraft = nil }
-        }
         .onChange(of: model.selectedTabID) {
             // A blank tab, or one whose address was being typed, gets the address bar; otherwise the page gets focus.
             guard let tab = model.selectedTab else { return }
@@ -115,51 +116,66 @@ private struct BrowserWindowContent: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        // Back, Forward, Reload and Home together, as in Chrome, Edge and Firefox.
         ToolbarItemGroup(placement: .navigation) {
             Button("Back", systemImage: "chevron.left") { model.selectedTab?.goBack() }
                 .disabled(model.selectedTab?.canGoBack != true)
+                .help("Back (⌘[)")
             Button("Forward", systemImage: "chevron.right") { model.selectedTab?.goForward() }
                 .disabled(model.selectedTab?.canGoForward != true)
+                .help("Forward (⌘])")
+            if model.selectedTab?.isLoading == true {
+                Button("Stop", systemImage: "xmark") { model.selectedTab?.stopLoading() }
+                    .help("Stop loading (⌘.)")
+            } else {
+                Button("Reload", systemImage: "arrow.clockwise") { model.selectedTab?.reload() }
+                    .disabled(model.selectedTab == nil)
+                    .help("Reload this page (⌘R)")
+            }
+            if ProfileStore.shared.settings.showHomeButton {
+                Button("Home", systemImage: "house") { model.selectedTab?.goHome() }
+                    .disabled(model.selectedTab == nil)
+                    .help("Home (⇧⌘H)")
+            }
         }
         ToolbarItem(placement: .principal) {
             HStack(spacing: 4) {
                 if let tab = model.selectedTab { ConnectionButton(tab: tab, model: model) }
-                addressField.frame(minWidth: 240, idealWidth: 640, maxWidth: 800)
-            }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            if let tab = model.selectedTab, abs(tab.zoom - 1) > 0.001 {
-                Button("\(Int((tab.zoom * 100).rounded()))%") { tab.resetZoom() }
-                    .help("Reset zoom (⌘0)")
-                    .accessibilityLabel("Zoom \(Int((tab.zoom * 100).rounded())) percent, reset")
+                addressField
+                    .frame(minWidth: 240, idealWidth: 640, maxWidth: 800)
+                    // The zoom level and the star sit inside the field's right end, as in Chrome and Edge.
+                    .overlay(alignment: .trailing) {
+                        HStack(spacing: 6) {
+                            if let tab = model.selectedTab, abs(tab.zoom - 1) > 0.001 {
+                                Button("\(Int((tab.zoom * 100).rounded()))%") { tab.resetZoom() }
+                                    .buttonStyle(.borderless)
+                                    .font(.callout)
+                                    .help("Reset zoom (⌘0)")
+                                    .accessibilityLabel("Zoom \(Int((tab.zoom * 100).rounded())) percent, reset")
+                            }
+                            FavouriteStar(model: model)
+                        }
+                        .padding(.trailing, 8)
+                    }
             }
         }
         ToolbarItem(placement: .primaryAction) {
             ExtensionToolbar(model: model)
         }
         ToolbarItem(placement: .primaryAction) {
-            let bookmarked = ProfileStore.shared.bookmark(for: model.selectedTab?.url) != nil
-            Button(bookmarked ? "Edit Bookmark" : "Bookmark This Page", systemImage: bookmarked ? "star.fill" : "star") {
-                model.bookmarkCurrentPage()
-            }
-            .help(bookmarked ? "Edit Bookmark (⌘D)" : "Bookmark This Page (⌘D)")
-            .disabled(!model.canBookmark)
+            FavouritesMenuButton(model: model)
         }
         ToolbarItem(placement: .primaryAction) {
-            DownloadsButton(model: model)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            if model.selectedTab?.isLoading == true {
-                Button("Stop", systemImage: "xmark") { model.selectedTab?.stopLoading() }
-            } else {
-                Button("Reload", systemImage: "arrow.clockwise") { model.selectedTab?.reload() }
-                    .disabled(model.selectedTab == nil)
+            // Shown once there are downloads this session, as in Safari.
+            if !DownloadManager.shared.items(in: model).isEmpty || model.showsDownloads {
+                DownloadsButton(model: model)
             }
         }
     }
 
     private var addressField: some View {
-        AddressField(tab: model.selectedTab, focusRequest: model.addressFocusRequest)
+        AddressField(tab: model.selectedTab, focusRequest: model.addressFocusRequest,
+                     trailingInset: (model.selectedTab.map { abs($0.zoom - 1) > 0.001 } == true) ? 64 : 26)
     }
 
     @ViewBuilder
@@ -176,27 +192,6 @@ private struct BrowserWindowContent: View {
     }
 }
 
-/// Windows' error bar: what went wrong and a button to try again.
-private struct FailureBar: View {
-    let failure: BrowserTab.PageFailure
-    let retry: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(failure.title).font(.headline)
-                Text(failure.message).font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(failure.action, action: retry)
-                .help(failure.continuesInsecurely ? "Open this site over HTTP until Saker quits" : failure.action)
-        }
-        .padding(12)
-        .background(.regularMaterial)
-        .accessibilityElement(children: .contain)
-    }
-}
 
 /// Windows' pop-up notice: the page tried to open a window without a click.
 private struct PopupBar: View {
@@ -275,22 +270,8 @@ private struct TabStrip: View {
                     .background(.purple.opacity(strong ? 0.6 : 0.35), in: Capsule())
                     .padding(.leading, 6)
                     .help("Private window: no history is saved, and cookies and website data are discarded when it closes.")
-            } else if ActiveProfile.shared.showsName {
-                Button {
-                    openWindow(id: "profiles")
-                } label: {
-                    Label(ActiveProfile.shared.name, systemImage: "person.crop.circle")
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                        .frame(maxWidth: 140)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(strong ? 0.45 : 0.22), in: Capsule())
-                .padding(.leading, 6)
-                .help("Profile: \(ActiveProfile.shared.name). Click to manage or switch profiles.")
-                .accessibilityLabel("Profile: \(ActiveProfile.shared.name)")
+            } else {
+                ProfileButton()
             }
             ScrollViewReader { scroller in
             ScrollView(.horizontal) {

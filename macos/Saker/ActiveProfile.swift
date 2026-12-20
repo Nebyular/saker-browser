@@ -15,6 +15,16 @@ final class ActiveProfile {
     var name: String { catalog.entries.first { $0.id == id }?.name ?? "Personal" }
     /// Profile names are shown only once there is more than one.
     var showsName: Bool { catalog.entries.count > 1 }
+    /// The running profile's colour, for the profile button.
+    var colour: ProfileCatalog.ProfileColour { catalog.colour(of: id) }
+
+    func setColour(_ profileID: String, to colour: ProfileCatalog.ProfileColour) throws {
+        try change { try $0.setColour(profileID, to: colour) }
+        if profileID == id { onChange?() }
+    }
+
+    /// Told when this profile's name or colour changes, for Saker Sync.
+    @ObservationIgnored var onChange: (@MainActor () -> Void)?
 
     /// Websites' cookies, storage and caches for this profile (private windows use their own).
     @ObservationIgnored lazy var websiteDataStore: WKWebsiteDataStore =
@@ -52,6 +62,7 @@ final class ActiveProfile {
 
     func rename(_ profileID: String, to name: String) throws {
         try change { try $0.rename(profileID, to: name) }
+        if profileID == id { onChange?() }
     }
 
     /// Saves this profile, makes `profileID` the one Saker opens, and restarts Saker in it.

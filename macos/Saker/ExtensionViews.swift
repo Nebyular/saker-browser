@@ -7,11 +7,133 @@ struct ExtensionToolbar: View {
     let model: BrowserWindowModel
     private let manager = ExtensionManager.shared
 
+    /// In a private window, only extensions the user allowed there.
+    static func contexts(in model: BrowserWindowModel) -> [WKWebExtensionContext] {
+        ExtensionManager.shared.contexts.filter { !model.isPrivate || $0.hasAccessToPrivateData }
+    }
+
+    static func isPinned(_ context: WKWebExtensionContext) -> Bool {
+        !ProfileStore.shared.settings.unpinnedExtensions.contains(context.uniqueIdentifier)
+    }
+
+    static func setPinned(_ context: WKWebExtensionContext, _ pinned: Bool) {
+        var unpinned = ProfileStore.shared.settings.unpinnedExtensions.filter { $0 != context.uniqueIdentifier }
+        if !pinned { unpinned.append(context.uniqueIdentifier) }
+        ProfileStore.shared.settings.unpinnedExtensions = unpinned
+    }
+
     var body: some View {
-        HStack(spacing: 2) {
-            // In a private window, only extensions the user allowed there.
-            ForEach(manager.contexts.filter { !model.isPrivate || $0.hasAccessToPrivateData }, id: \.uniqueIdentifier) { context in
+        HStack(spacing: 10) {
+            // Pinned extensions have their own buttons; all of them are in the Extensions menu.
+            ForEach(Self.contexts(in: model).filter(Self.isPinned), id: \.uniqueIdentifier) { context in
                 ExtensionButton(context: context, tab: model.selectedTab, revision: manager.actionRevision)
+            }
+            if !Self.contexts(in: model).isEmpty {
+                ExtensionsMenuButton(model: model)
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
+/// The puzzle piece: every extension, to run, pin or unpin, or open its options; and Manage Extensions.
+private struct ExtensionsMenuButton: View {
+    let model: BrowserWindowModel
+    @State private var showing = false
+    @Environment(\.openSettings) private var openSettings
+    private let manager = ExtensionManager.shared
+
+    private var unpinned: [WKWebExtensionContext] {
+        ExtensionToolbar.contexts(in: model).filter { !ExtensionToolbar.isPinned($0) }
+    }
+
+    /// An unpinned extension asking for attention (a badge) shows a dot on the puzzle piece.
+    private var hasBadge: Bool {
+        _ = manager.actionRevision
+        return unpinned.contains { !($0.action(for: model.selectedTab)?.badgeText ?? "").isEmpty }
+    }
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "puzzlepiece.extension")
+                if hasBadge { Circle().fill(.red).frame(width: 6, height: 6).offset(x: 3, y: -2) }
+            }
+            .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.borderless)
+        .help("Extensions")
+        .accessibilityLabel(hasBadge ? "Extensions, one needs attention" : "Extensions")
+        // Popups of unpinned extensions point at the puzzle piece.
+        .background(MenuAnchors(contexts: unpinned))
+        .popover(isPresented: $showing, arrowEdge: .bottom) { panel }
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Extensions").font(.headline).padding(12)
+            Divider()
+            ForEach(ExtensionToolbar.contexts(in: model), id: \.uniqueIdentifier) { context in
+                row(context)
+            }
+            Divider()
+            Button("Manage Extensions…") {
+                showing = false
+                SettingsView.show(.extensions, using: openSettings)
+            }
+            .buttonStyle(.borderless)
+            .padding(12)
+        }
+        .frame(width: 300)
+    }
+
+    private func row(_ context: WKWebExtensionContext) -> some View {
+        let name = context.webExtension.displayName ?? "Extension"
+        let icon = context.webExtension.icon(for: CGSize(width: 16, height: 16))
+        let pinned = ExtensionToolbar.isPinned(context)
+        return HStack(spacing: 8) {
+            Button {
+                showing = false
+                DispatchQueue.main.async { ExtensionManager.shared.performAction(context) }
+            } label: {
+                HStack(spacing: 8) {
+                    if let icon { Image(nsImage: icon).resizable().frame(width: 16, height: 16) }
+                    else { Image(systemName: "puzzlepiece.extension") }
+                    Text(name).lineLimit(1)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open \(name)")
+            if context.optionsPageURL != nil {
+                Button("Options", systemImage: "gearshape") {
+                    showing = false
+                    Task { try? await manager.webExtensionController(manager.controller, openOptionsPageFor: context) }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .help("\(name) options")
+            }
+            Button(pinned ? "Unpin from Toolbar" : "Pin to Toolbar", systemImage: pinned ? "pin.fill" : "pin") {
+                ExtensionToolbar.setPinned(context, !pinned)
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .help(pinned ? "Unpin \(name) from the toolbar" : "Pin \(name) to the toolbar")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+}
+
+private struct MenuAnchors: NSViewRepresentable {
+    let contexts: [WKWebExtensionContext]
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let contexts = self.contexts
+        DispatchQueue.main.async {
+            for extensionContext in contexts {
+                ExtensionManager.shared.registerAnchor(view, for: extensionContext, window: view.window)
             }
         }
     }
@@ -45,7 +167,7 @@ private struct ExtensionButton: View {
                         .offset(x: 6, y: 5)
                 }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: 28, height: 28)
         }
         .buttonStyle(.borderless)
         .disabled(action?.isEnabled == false)
@@ -90,6 +212,9 @@ struct ExtensionsSettings: View {
 
     var body: some View {
         Form {
+            if !SyncManager.isTesting, !SyncManager.shared.extensionSuggestions.isEmpty {
+                SyncedExtensionSuggestions(busy: $busy)
+            }
             Section {
                 if manager.available.filter({ !$0.fromFile }).isEmpty {
                     Text("No Safari web extensions were found in Applications. Install one from the App Store and it appears here.")
@@ -153,8 +278,73 @@ struct ExtensionsSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minHeight: 300)
+        .frame(height: 480)
         .onAppear { manager.refreshAvailable() }
+    }
+}
+
+/// Extensions the user has on other devices (Saker Sync, spec 5.10). Each is only offered: installing goes through the
+/// usual addons.mozilla.org download and permission review, and Safari ones through Turn On or the App Store.
+private struct SyncedExtensionSuggestions: View {
+    @Binding var busy: String?
+    private var sync = SyncManager.shared
+    private let manager = ExtensionManager.shared
+
+    init(busy: Binding<String?>) { _busy = busy }
+
+    var body: some View {
+        Section {
+            ForEach(sync.extensionSuggestions) { suggestion in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(suggestion.name)
+                        Text(suggestion.kind == .firefox ? "Firefox extension from addons.mozilla.org" : "Safari web extension")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    action(for: suggestion)
+                    Button {
+                        sync.dismissSuggestion(suggestion)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Don’t suggest this on this Mac")
+                    .accessibilityLabel("Dismiss \(suggestion.name)")
+                }
+            }
+        } header: {
+            Text("From your other devices")
+        } footer: {
+            Text("Saker Sync lists the extensions you use on your other devices. Nothing is installed unless you choose it here, and you review its permissions first.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func action(for suggestion: SyncExtensionSuggestion) -> some View {
+        switch suggestion.kind {
+        case .firefox:
+            Button("Install…") {
+                busy = suggestion.id
+                Task { await sync.act(on: suggestion); busy = nil }
+            }
+            .disabled(busy != nil)
+            .accessibilityLabel("Install \(suggestion.name)")
+        case .safari:
+            if manager.availableSafariExtension(bundleID: suggestion.extensionID) != nil {
+                Button("Turn On…") {
+                    busy = suggestion.id
+                    Task { await sync.act(on: suggestion); busy = nil }
+                }
+                .disabled(busy != nil)
+                .accessibilityLabel("Turn on \(suggestion.name)")
+            } else if suggestion.appStore != nil {
+                Button("Get in the App Store") { Task { await sync.act(on: suggestion) } }
+                    .accessibilityLabel("Get \(suggestion.name) in the App Store")
+            } else {
+                Text("Install its app from the App Store").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

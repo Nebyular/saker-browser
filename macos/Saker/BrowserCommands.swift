@@ -66,10 +66,15 @@ struct BrowserCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Divider()
             Menu("Fill Address") {
-                ForEach(AddressBook.shared.cards) { card in
-                    Button(card.label) { model?.selectedTab?.fillAddress(card) }
+                if !AddressBook.shared.isOpen && AddressBook.shared.hasSavedFile {
+                    // Opening them reads the key from the keychain, so it waits for the user.
+                    Button("Show Saved Addresses") { AddressBook.shared.open() }
+                } else {
+                    ForEach(AddressBook.shared.cards) { card in
+                        Button(card.label) { model?.selectedTab?.fillAddress(card) }
+                    }
+                    if AddressBook.shared.cards.isEmpty { Text("No saved addresses") }
                 }
-                if AddressBook.shared.cards.isEmpty { Text("No saved addresses") }
                 Divider()
                 SettingsLink { Text("Edit Addresses…") }
             }
@@ -147,6 +152,9 @@ struct BrowserCommands: Commands {
             Divider()
         }
         CommandMenu("History") {
+            Button("Home") { model?.selectedTab?.goHome() }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(model?.selectedTab == nil)
             Button("Back") { model?.selectedTab?.goBack() }
                 .keyboardShortcut("[")
                 .disabled(model?.selectedTab?.canGoBack != true)
@@ -158,24 +166,39 @@ struct BrowserCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(model?.closedTabs.isEmpty != false)
             Divider()
-            Button("Show All History") { openWindow(id: "history") }
+            Button("Show All History") {
+                UserDefaults.standard.set(false, forKey: HistoryView.otherDevicesKey)
+                openWindow(id: "history")
+            }
                 .keyboardShortcut("y")
+            if !SyncManager.isTesting, SyncManager.shared.status != .off {
+                Menu("Tabs on Other Devices") { OtherDevicesMenuItems() }
+            }
             Button("Clear Browsing Data…") { openWindow(id: "clear-data") }
                 .keyboardShortcut(.delete, modifiers: [.command, .shift])
         }
-        CommandMenu("Bookmarks") {
-            Button(ProfileStore.shared.bookmark(for: model?.selectedTab?.url) == nil ? "Bookmark This Page…" : "Edit Bookmark…") {
+        CommandMenu("Favourites") {
+            Button(ProfileStore.shared.bookmark(for: model?.selectedTab?.url) == nil ? "Add to Favourites" : "Edit Favourite…") {
                 model?.bookmarkCurrentPage()
             }
             .keyboardShortcut("d")
             .disabled(model?.canBookmark != true)
-            Button("Show Bookmarks") { openWindow(id: "bookmarks") }
+            Button("Show All Favourites") { openWindow(id: "bookmarks") }
                 .keyboardShortcut("b", modifiers: [.command, .option])
+            Button(ProfileStore.shared.settings.showFavouritesBar ? "Hide Favourites Bar" : "Show Favourites Bar") {
+                ProfileStore.shared.settings.showFavouritesBar.toggle()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
             Divider()
             Button("Add to Reading List") { model?.addCurrentPageToReadingList() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(model?.canBookmark != true)
             Button("Show Reading List") { openWindow(id: "reading-list") }
+            // The favourites themselves, as Safari's Bookmarks menu lists them.
+            if !ProfileStore.shared.bookmarks.isEmpty {
+                Divider()
+                FavouritesMenuItems { model?.selectedTab?.loadForUser($0) }
+            }
         }
         CommandGroup(before: .windowList) {
             Button("Show Previous Tab") { model?.selectPreviousTab() }
@@ -247,6 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ProfileStore.shared.sessionProvider = { BrowserWindowModel.currentSession() }
         ExtensionManager.shared.start()
         SakerUpdates.shared.start()
+        // Only a profile with sync turned on touches the Keychain, and tests never do.
+        if !SyncManager.isTesting { SyncManager.shared.start() }
         // Extensions installed from the App Store while Saker runs appear when Saker comes back to the front.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ExtensionManager.shared.refreshAvailable() }

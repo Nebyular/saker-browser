@@ -1,33 +1,134 @@
 import SwiftUI
 import WebKit
 
-/// Saker › Settings (⌘,).
+/// Saker › Settings (⌘,). Settings belong to the running profile.
 struct SettingsView: View {
+    enum Pane: String, CaseIterable {
+        case general, tabs, appearance, search, privacy, websites, autofill, extensions, sync, updates, advanced
+    }
+
+    /// The pane to show, chosen by the window or by another part of Saker (Manage Extensions…).
+    @MainActor @Observable final class Selection {
+        static let shared = Selection()
+        var pane = Pane.general
+    }
+
+    /// Opens Settings at a pane.
+    @MainActor static func show(_ pane: Pane, using openSettings: OpenSettingsAction) {
+        Selection.shared.pane = pane
+        openSettings()
+    }
+
+    @Bindable private var selection = Selection.shared
+
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            PrivacySettings().tabItem { Label("Privacy & Security", systemImage: "hand.raised") }
-            WebsitesSettings().tabItem { Label("Websites", systemImage: "globe") }
-            AutofillSettings().tabItem { Label("Autofill", systemImage: "person.text.rectangle") }
-            ExtensionsSettings().tabItem { Label("Extensions", systemImage: "puzzlepiece.extension") }
-            AdvancedSettings().tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+        TabView(selection: $selection.pane) {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag(Pane.general)
+            TabsSettings().tabItem { Label("Tabs", systemImage: "square.on.square") }.tag(Pane.tabs)
+            AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintbrush") }.tag(Pane.appearance)
+            SearchSettings().tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Pane.search)
+            PrivacySettings().tabItem { Label("Privacy & Security", systemImage: "hand.raised") }.tag(Pane.privacy)
+            WebsitesSettings().tabItem { Label("Websites", systemImage: "globe") }.tag(Pane.websites)
+            AutofillSettings().tabItem { Label("Autofill", systemImage: "person.text.rectangle") }.tag(Pane.autofill)
+            ExtensionsSettings().tabItem { Label("Extensions", systemImage: "puzzlepiece.extension") }.tag(Pane.extensions)
+            SyncSettingsPane().tabItem { Label("Sync", systemImage: "arrow.left.arrow.right.circle") }.tag(Pane.sync)
+            UpdatesSettings().tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }.tag(Pane.updates)
+            AdvancedSettings().tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }.tag(Pane.advanced)
         }
-        .frame(width: 520)
+        // Wide enough for eleven tabs; panes with lists scroll inside a fixed height instead of resizing the window.
+        .frame(width: 780)
+    }
+}
+
+/// A pane's form: grouped, and a steady height so the window does not jump between panes.
+private struct SettingsPane<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Form { content }
+            .formStyle(.grouped)
+            .frame(height: 480)
+    }
+}
+
+/// Which profile these settings belong to, with a way to the profiles.
+struct ProfileHeader: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        LabeledContent("Settings for profile") {
+            HStack {
+                Text(ActiveProfile.shared.name).fontWeight(.semibold)
+                Button("Profiles…") { openWindow(id: "profiles") }
+            }
+        }
     }
 }
 
 private struct GeneralSettings: View {
     @Bindable private var store = ProfileStore.shared
+    @State private var homeText = ProfileStore.shared.settings.homePage
+
+    private var homeInvalid: Bool {
+        !homeText.isEmpty && BrowserSettings.homeURL(from: homeText) == nil
+    }
 
     var body: some View {
-        Form {
-            Section("Search") {
-                SearchEngineSettings(settings: $store.settings)
+        SettingsPane {
+            Section { ProfileHeader() }
+            Section("Startup and new tabs") {
+                Picker("Saker opens with", selection: $store.settings.restoreSession) {
+                    Text("Tabs and windows from last time").tag(true)
+                    Text("A new window").tag(false)
+                }
+                Picker("New windows open with", selection: $store.settings.newWindowsOpenWith) {
+                    ForEach(BrowserSettings.PageChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("New tabs open with", selection: $store.settings.newTabsOpenWith) {
+                    ForEach(BrowserSettings.PageChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                LabeledContent("Home page") {
+                    HStack {
+                        TextField("Home page", text: $homeText, prompt: Text("Start page"))
+                            .labelsHidden()
+                            .onSubmit(saveHome)
+                            .onChange(of: homeText) { saveHome() }
+                        Button("Set to Current Page") {
+                            if let url = BrowserWindowModel.lastActive?.selectedTab?.url, ["http", "https"].contains(url.scheme ?? "") {
+                                homeText = url.absoluteString
+                                saveHome()
+                            }
+                        }
+                        .disabled(BrowserWindowModel.lastActive?.selectedTab?.url.map { ["http", "https"].contains($0.scheme ?? "") } != true)
+                    }
+                }
+                Text(homeInvalid ? "Enter a web address (http or https). Until then, Home opens the start page."
+                     : "Leave empty to use the start page. History › Home (⇧⌘H) goes there.")
+                    .font(.caption).foregroundStyle(homeInvalid ? .red : .secondary)
             }
-            Section("Startup") {
-                Toggle("Restore tabs and windows when Saker starts", isOn: $store.settings.restoreSession)
+            Section("Downloads") {
+                Toggle("Ask where to save each file", isOn: $store.settings.askWhereToSave)
+                Text("Otherwise files go straight to your Downloads folder, without replacing files already there.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Tabs") {
+            Section("Default browser") {
+                DefaultBrowserControls()
+            }
+        }
+    }
+
+    private func saveHome() {
+        let text = homeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if store.settings.homePage != text { store.settings.homePage = text }
+    }
+}
+
+private struct TabsSettings: View {
+    @Bindable private var store = ProfileStore.shared
+
+    var body: some View {
+        SettingsPane {
+            Section("Sleeping tabs") {
                 Picker("Put unused tabs to sleep", selection: $store.settings.sleepTabsAfterMinutes) {
                     Text("Never").tag(0)
                     ForEach([15, 30, 60, 120, 240], id: \.self) { Text("After \($0) minutes").tag($0) }
@@ -35,20 +136,62 @@ private struct GeneralSettings: View {
                 Text("Sleeping tabs free memory and load again when selected. Tabs playing media are left awake. In Low Power Mode, unused tabs sleep after \(BrowserWindowModel.lowPowerSleepMinutes) minutes.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Default browser") {
-                DefaultBrowserControls()
+            Section("Links") {
+                LabeledContent("⌘-click or middle-click", value: "Opens the link in a new tab behind this one")
+                LabeledContent("⇧⌘-click", value: "Opens the link in a new tab and shows it")
+                LabeledContent("⌘1 to ⌘9", value: "Show the first nine tabs")
             }
         }
-        .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct AppearanceSettings: View {
+    @Bindable private var store = ProfileStore.shared
+
+    var body: some View {
+        SettingsPane {
+            Section("Toolbar") {
+                Toggle("Show Home button", isOn: $store.settings.showHomeButton)
+                Toggle("Show favourites bar", isOn: $store.settings.showFavouritesBar)
+                Text("The favourites bar also turns on and off with ⇧⌘B. Extensions are pinned to the toolbar from its Extensions menu.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Address bar") {
+                Toggle("Show full website address", isOn: $store.settings.showFullAddress)
+                Text("Otherwise the bar shows only the website's name until you click it, as Safari does, so a long address can't hide which site you're on.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Accessibility") {
+                Picker("Never use font sizes smaller than", selection: $store.settings.minimumFontSize) {
+                    Text("No minimum").tag(0)
+                    ForEach([9, 10, 11, 12, 14, 16, 18, 20, 24], id: \.self) { Text("\($0) points").tag($0) }
+                }
+                Text("Applies to tabs opened after the change.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct SearchSettings: View {
+    @Bindable private var store = ProfileStore.shared
+
+    var body: some View {
+        SettingsPane {
+            Section("Address bar searches") {
+                SearchEngineSettings(settings: $store.settings)
+                Text("Suggestions under the address bar come only from your history and favourites on this Mac; nothing you type is sent anywhere until you press Return.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
 private struct PrivacySettings: View {
     @Bindable private var store = ProfileStore.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Form {
+        SettingsPane {
             Section("Security") {
                 Toggle("HTTPS-only mode", isOn: $store.settings.httpsOnly)
                 Text("Pages are loaded over HTTPS. If a site has no secure version, Saker asks before opening it over HTTP. Servers on this Mac are not changed.")
@@ -58,12 +201,16 @@ private struct PrivacySettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Privacy") {
+                Toggle("Prevent cross-site tracking", isOn: .constant(true)).disabled(true)
+                Text("Always on: WebKit's tracking prevention limits cookies and storage that follow you across sites.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Ask websites not to sell or share my data", isOn: $store.settings.globalPrivacyControl)
-                Text("Sends Global Privacy Control with every request. Some websites are required by law to honour it. Cross-site tracking prevention is always on. Applies to new tabs.")
+                Text("Sends Global Privacy Control with every request. Some websites are required by law to honour it. Applies to new tabs.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("History") {
                 HistoryRetentionControls(days: $store.settings.historyRetentionDays)
+                Button("Clear Browsing Data…") { openWindow(id: "clear-data") }
             }
             Section("Media") {
                 Toggle("Block videos and audio that play sound on their own", isOn: $store.settings.blockAutoplayWithSound)
@@ -71,8 +218,17 @@ private struct PrivacySettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct UpdatesSettings: View {
+    var body: some View {
+        SettingsPane {
+            SakerUpdatesView()
+            Section {
+                LabeledContent("This version", value: SakerVersion.display)
+            }
+        }
     }
 }
 
@@ -80,19 +236,21 @@ private struct AdvancedSettings: View {
     @Bindable private var store = ProfileStore.shared
 
     var body: some View {
-        Form {
-            SakerUpdatesView()
+        SettingsPane {
             Section("Developer") {
                 Toggle("Allow Web Inspector from Safari’s Develop menu", isOn: $store.settings.allowWebInspector)
-                Text("Applies to tabs opened after the change.").font(.caption).foregroundStyle(.secondary)
+                    .onChange(of: store.settings.allowWebInspector) { _, allowed in
+                        // Open tabs follow at once.
+                        for window in BrowserWindowModel.orderedOpenWindows() {
+                            for tab in window.tabs { tab.webView.isInspectable = allowed }
+                        }
+                    }
+                Text("View › View Source shows a page's HTML in Saker.").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// Remembered permissions, and the sites that keep cookies or other data, each removable.
 private struct WebsitesSettings: View {
     private let store = ProfileStore.shared
     @State private var dataRecords: [WKWebsiteDataRecord] = []
@@ -100,6 +258,14 @@ private struct WebsitesSettings: View {
 
     var body: some View {
         Form {
+            Section("When a website asks") {
+                PermissionDefaultPicker(kind: .camera)
+                PermissionDefaultPicker(kind: .microphone)
+                PermissionDefaultPicker(kind: .notifications)
+                PermissionDefaultPicker(kind: .popups)
+                Text("Answers you remembered for a site, below, come first. Private windows never show notifications.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Permissions you remembered") {
                 if store.permissions.isEmpty {
                     Text("None. When a site asks for the camera or microphone, tick “Remember for this site” to keep your answer. Sites you let open pop-ups or show notifications are listed here too.")
@@ -135,7 +301,7 @@ private struct WebsitesSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minHeight: 360)
+        .frame(height: 480)
         .task { await reload() }
     }
 
@@ -148,6 +314,29 @@ private struct WebsitesSettings: View {
     private func remove(_ record: WKWebsiteDataRecord) async {
         await ActiveProfile.shared.websiteDataStore.removeData(ofTypes: record.dataTypes, for: [record])
         await reload()
+    }
+}
+
+/// Ask or Block for every site (pop-ups: Block or Allow).
+private struct PermissionDefaultPicker: View {
+    let kind: SitePermissionKind
+    @Bindable private var store = ProfileStore.shared
+
+    var body: some View {
+        let title = kind.name.prefix(1).uppercased() + kind.name.dropFirst()
+        if kind == .popups {
+            Picker(title, selection: Binding(get: { store.settings.permissionDefaults[kind.rawValue] == true },
+                                             set: { store.settings.permissionDefaults[kind.rawValue] = $0 ? true : nil })) {
+                Text("Block and show a notice").tag(false)
+                Text("Allow").tag(true)
+            }
+        } else {
+            Picker(title, selection: Binding(get: { store.settings.permissionDefaults[kind.rawValue] == false },
+                                             set: { store.settings.permissionDefaults[kind.rawValue] = $0 ? false : nil })) {
+                Text("Ask").tag(false)
+                Text("Block").tag(true)
+            }
+        }
     }
 }
 
@@ -336,14 +525,14 @@ struct StartPageView: View {
                      : "Enter an address or search above.")
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("Bookmarks") { openWindow(id: "bookmarks") }
+                    Button("Favourites") { openWindow(id: "bookmarks") }
                     Button("History") { openWindow(id: "history") }
                     Button("Settings") { openSettings() }
                 }
                 Text("Favourites").font(.title2)
                 let favourites = Array(store.bookmarks.prefix(8))
                 if favourites.isEmpty {
-                    Text("Bookmark pages with ⌘D to keep them here.").foregroundStyle(.secondary)
+                    Text("Add pages to Favourites with ⌘D or the star to keep them here.").foregroundStyle(.secondary)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
                         ForEach(favourites) { bookmark in
@@ -412,7 +601,7 @@ struct ClearBrowsingDataView: View {
                 Toggle("Cached images and files", isOn: $cache)
             }
             .formStyle(.grouped)
-            Text("Bookmarks and downloaded files are kept.").font(.caption).foregroundStyle(.secondary)
+            Text("Favourites and downloaded files are kept.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Text(status).font(.callout).foregroundStyle(.secondary)
                 Spacer()
@@ -487,8 +676,9 @@ private struct AutofillSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minHeight: 300)
+        .frame(height: 480)
         .sheet(item: $editing) { card in AddressEditor(card: card) { editing = nil } }
+        .onAppear { book.open() }
     }
 
     private func importVCard() {

@@ -14,10 +14,17 @@ struct ProfilesView: View {
             Text("Keep separate spaces for work, personal browsing or a fresh start. Each profile has its own browsing data, settings and extensions.")
                 .fixedSize(horizontal: false, vertical: true)
             List(profiles.catalog.entries, selection: $selection) { entry in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.name)
-                    Text(entry.id == profiles.id ? "Current profile" : entry.id == ProfileCatalog.defaultID ? "First profile" : "Separate profile")
-                        .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, profiles.catalog.colour(of: entry.id).color)
+                        .font(.title2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.name)
+                        Text(entry.id == profiles.id ? "Current profile" : entry.id == ProfileCatalog.defaultID ? "First profile" : "Separate profile")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.vertical, 2)
                 .tag(entry.id)
@@ -32,6 +39,19 @@ struct ProfilesView: View {
                         .accessibilityLabel("Current profile name")
                     Button("Save Name") { act { try profiles.rename(profiles.id, to: currentName); status = "Profile name saved." } }
                         .disabled(currentName.trimmingCharacters(in: .whitespaces).isEmpty || currentName == profiles.name)
+                }
+                GridRow {
+                    Text("Colour:")
+                    let target = selection ?? profiles.id
+                    Picker("Colour", selection: Binding(get: { profiles.catalog.colour(of: target) },
+                                                        set: { colour in act { try profiles.setColour(target, to: colour) } })) {
+                        ForEach(ProfileCatalog.ProfileColour.allCases, id: \.self) { colour in
+                            Label { Text(colour.title) } icon: { Image(nsImage: colour.swatch) }.tag(colour)
+                        }
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel("Colour for \(profiles.catalog.entries.first { $0.id == target }?.name ?? "profile")")
+                    Text("for \(profiles.catalog.entries.first { $0.id == target }?.name ?? "")").foregroundStyle(.secondary)
                 }
                 GridRow {
                     Text("Create a profile:")

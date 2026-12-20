@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import CryptoKit
 import Observation
 import UniformTypeIdentifiers
@@ -24,10 +25,33 @@ struct ExtensionRecord: Codable, Hashable, Sendable {
     /// Set for extensions installed from a Firefox package; `appexPath` is then their folder.
     var fromFile: Bool?
     var name: String?
-    /// The Firefox identifier, which native messaging hosts allow.
+    /// The Firefox identifier, which native messaging hosts allow. Nil for a package added from a file.
     var firefoxID: String?
     /// An update the user declined because it asked for new access; not offered again automatically.
     var skippedVersion: String?
+    /// Set for a package added from a file (Add from File…). Its manifest's Firefox identifier is unsigned, so only a
+    /// claim: it runs under its own identity (`uniqueIdentifier`), with no Firefox identifier, so no native messaging
+    /// hosts, no identity redirect and no updates from addons.mozilla.org. Records from before this field keep theirs.
+    var localFile: Bool?
+    /// The Firefox identifier a local file's manifest claims, kept only to refuse another file claiming it.
+    var claimedID: String?
+
+    /// The Firefox identifier Saker vouches for (native messaging hosts, the identity redirect): only for packages
+    /// from addons.mozilla.org, never for a file the user added.
+    var trustedFirefoxID: String? { fromFile == true && localFile != true ? firefoxID : nil }
+
+    /// The record for a package added from a file: its own identity, and the identifier it claims kept aside.
+    static func forLocalFile(folder: URL, name: String, claimedID: String?) -> ExtensionRecord {
+        ExtensionRecord(appexPath: folder.path, uniqueIdentifier: UUID().uuidString, enabled: true, privateWindows: false,
+                        fromFile: true, name: name, firefoxID: nil, localFile: true, claimedID: claimedID)
+    }
+
+    /// The installed extension a file claiming `id` would collide with. A file never replaces an installed extension
+    /// or takes its identity and storage, so a match is refused.
+    static func installed(claiming id: String?, in records: [ExtensionRecord]) -> ExtensionRecord? {
+        guard let id else { return nil }
+        return records.first { $0.fromFile == true && ($0.firefoxID == id || $0.claimedID == id) }
+    }
 }
 
 /// Safari web extensions through the system WebKit (`WKWebExtension`): finds them in installed apps, turns them on
@@ -38,7 +62,12 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
     let controller = WKWebExtensionController(configuration: ActiveProfile.shared.extensionConfiguration())
     private(set) var available: [AvailableExtension] = []
-    private(set) var records: [ExtensionRecord] = []
+    private(set) var records: [ExtensionRecord] = [] {
+        didSet { if records != oldValue { syncObserver?() } }
+    }
+    /// Told when the installed extensions change, for Saker Sync's extension list.
+    @ObservationIgnored var syncObserver: (@MainActor () -> Void)?
+    @ObservationIgnored private var recordsLoaded = false
     /// Loaded (turned on) extensions, in the order they were turned on.
     private(set) var contexts: [WKWebExtensionContext] = []
     /// Bumped when an extension's toolbar button changes, so toolbars redraw.
@@ -107,7 +136,15 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     /// Finds Safari web extensions in /Applications, then turns on the ones enabled before.
     func start() {
         watchShortcuts()
-        records = (try? JSONDecoder().decode([ExtensionRecord].self, from: Data(contentsOf: recordsFile))) ?? []
+        if let data = try? Data(contentsOf: recordsFile) {
+            let decoded = try? JSONDecoder().decode([ExtensionRecord].self, from: data)
+            records = decoded ?? []
+            // A list that couldn't be read isn't "no extensions": Saker Sync then leaves the synced list alone.
+            recordsLoaded = decoded != nil
+        } else {
+            records = []
+            recordsLoaded = true
+        }
         available = Self.discover() + installedFromFiles
         Task {
             for record in records where record.enabled {
@@ -184,7 +221,8 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             // Packages added by an older Saker get the current added scripts.
             let folder = URL(fileURLWithPath: record.appexPath, isDirectory: true)
             if ExtensionPackage.needsPreparing(folder) {
-                _ = try await Task.detached { try ExtensionPackage.prepare(folder) }.value
+                let trusted = record.trustedFirefoxID != nil
+                _ = try await Task.detached { try ExtensionPackage.prepare(folder, trustsFirefoxID: trusted) }.value
             }
         }
         let webExtension = try await Self.webExtension(at: record.appexPath, fromFile: record.fromFile == true)
@@ -276,25 +314,38 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         }
     }
 
-    /// Installs a package after the permission review. A package whose Firefox identifier is already installed
-    /// replaces it and keeps its identity, so its storage and sign-ins survive the update.
+    /// Installs a package after the permission review. A package from addons.mozilla.org (`expectedID`) whose Firefox
+    /// identifier is already installed replaces it and keeps its identity, so its storage and sign-ins survive the
+    /// update. A file the user added (no `expectedID`) is unsigned: it gets its own identity and no Firefox identifier,
+    /// and one claiming an installed extension's identifier is refused.
     private func installPackage(_ data: Data, expectedID: String? = nil) async throws {
         try FileManager.default.createDirectory(at: packagesFolder, withIntermediateDirectories: true)
         let parent = packagesFolder
-        let installed = try await Task.detached { try ExtensionPackage.install(data, into: parent) }.value
+        let fromAMO = expectedID != nil
+        let installed = try await Task.detached { try ExtensionPackage.install(data, into: parent, trustsFirefoxID: fromAMO) }.value
         do {
             if let expectedID, installed.firefoxID != expectedID {
                 throw NativeMessagingBridge.BridgeError(message: "The package is not the expected extension.")
             }
+            if !fromAMO, let existing = ExtensionRecord.installed(claiming: installed.firefoxID, in: records) {
+                throw NativeMessagingBridge.BridgeError(message: "It claims to be “\(existing.name ?? "an installed extension")”, which is already installed. A file can’t replace an installed extension; to use this file, remove the installed one first in Settings › Extensions.")
+            }
             let webExtension = try await WKWebExtension(resourceBaseURL: installed.folder)
             let name = webExtension.displayName ?? installed.name
-            guard confirmTurnOn(webExtension, name: name) else {
+            guard confirmTurnOn(webExtension, name: name, fromLocalFile: !fromAMO) else {
                 try? FileManager.default.removeItem(at: installed.folder)
+                return
+            }
+            guard fromAMO else {
+                let record = ExtensionRecord.forLocalFile(folder: installed.folder, name: name, claimedID: installed.firefoxID)
+                upsert(record)
+                refreshAvailable()
+                try await load(record)
                 return
             }
             var record = ExtensionRecord(appexPath: installed.folder.path, uniqueIdentifier: UUID().uuidString, enabled: true,
                                          privateWindows: false, fromFile: true, name: name, firefoxID: installed.firefoxID)
-            if let firefoxID = installed.firefoxID, let existing = records.first(where: { $0.fromFile == true && $0.firefoxID == firefoxID }) {
+            if let firefoxID = installed.firefoxID, let existing = records.first(where: { $0.trustedFirefoxID == firefoxID }) {
                 // An update: the same identity, the new files; the old files go.
                 if let context = contexts.first(where: { $0.uniqueIdentifier == existing.uniqueIdentifier }) {
                     try? controller.unload(context)
@@ -326,7 +377,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
                                           name: "1Password")
     }
 
-    var hasOnePassword: Bool { records.contains { $0.fromFile == true && $0.firefoxID == Listing.onePassword.firefoxID } }
+    var hasOnePassword: Bool { records.contains { $0.trustedFirefoxID == Listing.onePassword.firefoxID } }
 
     /// Settings › Extensions › Get 1Password: the latest package from addons.mozilla.org, after the user agrees to the
     /// download, checked against the listing's SHA-256 and the expected identifier, then the usual review.
@@ -400,7 +451,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         do {
             let release = try await Self.latestRelease(listing: slug, firefoxID: firefoxID)
             let listing = Listing(slug: slug, firefoxID: release.firefoxID, name: name ?? release.name)
-            if let existing = records.first(where: { $0.fromFile == true && $0.firefoxID == listing.firefoxID }),
+            if let existing = records.first(where: { $0.trustedFirefoxID == listing.firefoxID }),
                installedManifest(existing)?["version"] as? String == release.version {
                 let current = NSAlert()
                 current.messageText = "\(listing.name) is up to date"
@@ -432,7 +483,8 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     /// Extensions added from Firefox packages update from addons.mozilla.org, as in Firefox: a minute after launch,
     /// then daily.
     private func scheduleUpdateChecks() {
-        guard updateTimer == nil else { return }
+        // Never under the test runner: it runs inside the user's real profile and must not change their extensions.
+        guard updateTimer == nil, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(60), tolerance: .seconds(30))
             await checkForUpdates(interactive: false)
@@ -450,7 +502,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         lastUpdateCheck = Date()
         var updated: [String] = [], failed: [String] = []
         for record in records where record.fromFile == true {
-            guard let firefoxID = record.firefoxID, let installed = installedManifest(record),
+            guard let firefoxID = record.trustedFirefoxID, let installed = installedManifest(record),
                   let version = installed["version"] as? String else { continue }
             let name = record.name ?? "Extension"
             do {
@@ -461,7 +513,7 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
                 let data = try await Self.download(release)
                 try FileManager.default.createDirectory(at: packagesFolder, withIntermediateDirectories: true)
                 let parent = packagesFolder
-                let package = try await Task.detached { try ExtensionPackage.install(data, into: parent) }.value
+                let package = try await Task.detached { try ExtensionPackage.install(data, into: parent, trustsFirefoxID: true) }.value
                 guard package.firefoxID == firefoxID,
                       let manifest = try? JSONSerialization.jsonObject(with: Data(contentsOf: package.folder.appendingPathComponent("manifest.json"))) as? [String: Any]
                 else {
@@ -540,16 +592,68 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         refreshAvailable()
     }
 
+    // MARK: Saker Sync
+
+    private struct SafariInfo: Equatable {
+        var bundleID: String
+        var name: String
+        var appStore: String?
+    }
+    /// Successful lookups only, so an app that is briefly missing (an App Store update) is looked up again.
+    @ObservationIgnored private var safariInfo: [String: SafariInfo] = [:]
+
+    /// The extension list Saker Sync carries (spec 5.10): extensions from addons.mozilla.org and Safari web extensions
+    /// turned on here, never ones added from a file. Nil until the list is loaded.
+    var syncList: [SyncExtension]? {
+        guard recordsLoaded else { return nil }
+        return records.compactMap { record in
+            if let id = record.trustedFirefoxID {
+                return SyncExtension(kind: .firefox, id: id, name: record.name ?? id, enabled: record.enabled)
+            }
+            // A Safari extension whose app is briefly missing keeps what was last read this launch; one never read
+            // this launch is left out (its entry is deleted from the list; devices that have it keep it).
+            guard record.fromFile != true, let info = info(forAppex: record.appexPath) else { return nil }
+            return SyncExtension(kind: .safari, id: info.bundleID, name: info.name, enabled: record.enabled, appStore: info.appStore)
+        }
+    }
+
+    private func info(forAppex path: String) -> SafariInfo? {
+        if let known = safariInfo[path], FileManager.default.fileExists(atPath: path) { return known }
+        var found: SafariInfo?
+        if let bundle = Bundle(path: path), let id = bundle.bundleIdentifier {
+            let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            // The containing app's App Store id, from Spotlight's metadata, when it came from the App Store.
+            let app = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            var link: String?
+            if let item = MDItemCreateWithURL(nil, app as CFURL),
+               let value = MDItemCopyAttribute(item, "kMDItemAppStoreAdamID" as CFString) as? NSNumber, value.int64Value > 0 {
+                link = "https://apps.apple.com/app/id\(value.int64Value)"
+            }
+            found = SafariInfo(bundleID: id, name: name, appStore: link)
+        }
+        if let found { safariInfo[path] = found }
+        return found ?? safariInfo[path]
+    }
+
+    /// A Safari web extension on this Mac with this bundle identifier, for a synced suggestion's Turn On.
+    func availableSafariExtension(bundleID: String) -> AvailableExtension? {
+        available.first { !$0.fromFile && info(forAppex: $0.appexPath)?.bundleID == bundleID }
+    }
+
     private func upsert(_ record: ExtensionRecord) {
         records.removeAll { $0.appexPath == record.appexPath }
         records.append(record)
         if let data = try? JSONEncoder().encode(records) { try? data.write(to: recordsFile, options: .atomic) }
     }
 
-    private func confirmTurnOn(_ webExtension: WKWebExtension, name: String) -> Bool {
+    private func confirmTurnOn(_ webExtension: WKWebExtension, name: String, fromLocalFile: Bool = false) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Turn on “\(name)”?"
         var lines: [String] = []
+        if fromLocalFile {
+            lines.append("Unverified: this extension comes from a file, not addons.mozilla.org. It runs as a separate extension and can’t talk to apps on this Mac.")
+        }
         // For Firefox packages, what the add-on asked for itself, including permissions only Saker provides
         // (bookmarks, history…), not the native messaging Saker adds for its own services.
         let manifest = webExtension.manifest
@@ -659,15 +763,23 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
     // MARK: Native messaging
 
-    /// The Firefox identifier of an extension installed from a package; other extensions get no native messaging.
-    private func firefoxID(for context: WKWebExtensionContext) -> String? {
-        records.first { $0.uniqueIdentifier == context.uniqueIdentifier && $0.fromFile == true }?.firefoxID
+    /// The record of an extension installed from a package; other extensions get no native messaging.
+    private func packageRecord(for context: WKWebExtensionContext) -> ExtensionRecord? {
+        records.first { $0.uniqueIdentifier == context.uniqueIdentifier && $0.fromFile == true }
     }
+
+    /// The Firefox identifier Saker vouches for (addons.mozilla.org packages only), which native messaging hosts and
+    /// the identity redirect go by; nil for packages added from a file.
+    func trustedFirefoxID(for context: WKWebExtensionContext) -> String? {
+        packageRecord(for: context)?.trustedFirefoxID
+    }
+
+    private static let unverifiedMessage = "Extensions added from a file can’t talk to apps on this Mac. Install it from addons.mozilla.org instead."
 
     // Completion-handler form on purpose: the port's handlers are attached before this returns (see the bridge).
     func webExtensionController(_ controller: WKWebExtensionController, connectUsing port: WKWebExtension.MessagePort,
                                 for extensionContext: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
-        guard let id = firefoxID(for: extensionContext) else {
+        guard let record = packageRecord(for: extensionContext) else {
             completionHandler(NativeMessagingBridge.BridgeError(message: "Native messaging is available only to extensions added from a Firefox package."))
             return
         }
@@ -675,6 +787,10 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
         if port.applicationIdentifier == ExtensionServices.channel {
             ExtensionServices.shared.attach(port, for: extensionContext)
             completionHandler(nil)
+            return
+        }
+        guard let id = record.trustedFirefoxID else {
+            completionHandler(NativeMessagingBridge.BridgeError(message: Self.unverifiedMessage))
             return
         }
         // Saker adds the native messaging permission to every package for its own services; apps on this Mac are
@@ -688,9 +804,10 @@ final class ExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
     func webExtensionController(_ controller: WKWebExtensionController, sendMessage message: Any, toApplicationWithIdentifier applicationIdentifier: String?,
                                 for extensionContext: WKWebExtensionContext) async throws -> Any? {
-        guard let id = firefoxID(for: extensionContext) else {
+        guard let record = packageRecord(for: extensionContext) else {
             throw NativeMessagingBridge.BridgeError(message: "Native messaging is available only to extensions added from a Firefox package.")
         }
+        guard let id = record.trustedFirefoxID else { throw NativeMessagingBridge.BridgeError(message: Self.unverifiedMessage) }
         guard ExtensionPackage.asksForNativeMessaging(extensionContext.webExtension.manifest) else {
             throw NativeMessagingBridge.BridgeError(message: "This extension did not ask for native messaging.")
         }

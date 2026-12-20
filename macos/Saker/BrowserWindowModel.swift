@@ -47,6 +47,21 @@ final class BrowserWindowModel: NSObject {
     @ObservationIgnored static weak var lastActive: BrowserWindowModel?
     /// Addresses waiting for the next new browser window (opened from History or Bookmarks with no window open).
     @ObservationIgnored static var pendingAddresses: [URL] = []
+    /// Links waiting for the next private window (Open Link in Private Window).
+    @ObservationIgnored static var pendingPrivateAddresses: [URL] = []
+
+    /// Opens a link in a new window: a private one when asked, or when the link comes from a private window, so a
+    /// link never moves from private browsing to ordinary browsing.
+    static func openInNewWindow(_ url: URL, isPrivate: Bool) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        if isPrivate {
+            pendingPrivateAddresses.append(url)
+            openPrivateWindow?()
+        } else {
+            pendingAddresses.append(url)
+            openBrowserWindow?()
+        }
+    }
     /// Opens a new browser window; set by the first window, for open requests that arrive with none open.
     @ObservationIgnored static var openBrowserWindow: (@MainActor () -> Void)?
     /// Opens a new private window; set by the first window, for the Dock menu.
@@ -91,8 +106,11 @@ final class BrowserWindowModel: NSObject {
         if let saved, !saved.tabs.isEmpty, !isPrivate {
             for savedTab in saved.tabs { append(BrowserTab(restoring: savedTab, configuration: makeConfiguration()), at: tabs.endIndex) }
             selectedTabID = tabs[min(max(saved.selected, 0), tabs.count - 1)].id
+        } else if isPrivate, !Self.pendingPrivateAddresses.isEmpty {
+            for address in Self.pendingPrivateAddresses { open(address, select: true) }
+            Self.pendingPrivateAddresses.removeAll()
         } else if Self.pendingAddresses.isEmpty || isPrivate {
-            newTab()
+            newTab(opening: ProfileStore.shared.settings.newWindowsOpenWith)
         }
         // Links and files from other apps (or from History and Bookmarks) that arrived with no window open.
         if !isPrivate {
@@ -153,10 +171,20 @@ final class BrowserWindowModel: NSObject {
         BrowserTab(configuration: makeConfiguration())
     }
 
-    func newTab() {
+    func newTab(opening choice: BrowserSettings.PageChoice = ProfileStore.shared.settings.newTabsOpenWith) {
         let tab = makeTab()
         append(tab, at: tabs.endIndex)
         selectedTabID = tab.id
+        switch choice {
+        case .homePage where ProfileStore.shared.settings.homeURL != nil:
+            let home = ProfileStore.shared.settings.homeURL!
+            ExtensionManager.shared.afterStart { [weak tab] in tab?.loadForUser(home) }
+            return
+        case .blankPage:
+            tab.showsBlank = true
+        default:
+            break
+        }
         focusAddressBar()
     }
 
@@ -169,7 +197,7 @@ final class BrowserWindowModel: NSObject {
     /// Opens an address in a new tab at the end of the strip.
     func open(_ url: URL, select: Bool) {
         let tab = makeTab()
-        ExtensionManager.shared.afterStart { [weak tab] in tab?.webView.load(URLRequest(url: url)) }
+        ExtensionManager.shared.afterStart { [weak tab] in tab?.loadForUser(url) }
         append(tab, at: tabs.endIndex)
         if select { selectedTabID = tab.id }
     }
@@ -373,13 +401,16 @@ final class BrowserWindowModel: NSObject {
 
     var canBookmark: Bool { BrowsingDataRules.isRecordable(selectedTab?.url) && selectedTab?.isDeferred == false }
 
-    /// ⌘D: add the page as a bookmark, or edit its existing bookmark.
+    /// ⌘D and the star: adds the page to Favourites at once and shows its editor by the star (name, folder,
+    /// Remove), as Chrome and Edge do; a page already there opens its editor.
     func bookmarkCurrentPage() {
         guard canBookmark, let tab = selectedTab, let url = tab.url else { return }
         if let existing = ProfileStore.shared.bookmark(for: url) {
             bookmarkDraft = BookmarkDraft(existing: existing.id, title: existing.title, url: url, folder: existing.folder)
         } else {
-            bookmarkDraft = BookmarkDraft(title: tab.title, url: url, folder: "")
+            let id = ProfileStore.shared.saveBookmark(title: tab.title, url: url, folder: "")
+            let saved = ProfileStore.shared.bookmarks.first { $0.id == id }
+            bookmarkDraft = BookmarkDraft(existing: id, isNew: true, title: saved?.title ?? tab.title, url: url, folder: "")
         }
     }
 
@@ -428,6 +459,7 @@ final class BrowserWindowModel: NSObject {
         }
         isClosed = true
         Self.open.remove(self)
+        if isPrivate { DownloadManager.shared.privateWindowClosed(self) }
         windowObservers.forEach(NotificationCenter.default.removeObserver)
         windowObservers = []
         ProfileStore.shared.sessionDidChange()

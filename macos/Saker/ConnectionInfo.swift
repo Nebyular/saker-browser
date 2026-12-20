@@ -14,7 +14,11 @@ struct ConnectionButton: View {
     }
 
     private var state: (symbol: String, title: String, detail: String)? {
-        guard let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
+        guard tab.failure == nil, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
+        if tab.hasUntrustedCertificate {
+            return ("lock.slash.fill", "Not secure: certificate error",
+                    "This Mac doesn't trust the certificate of \(url.host() ?? "this site"); you chose to visit it anyway. Others may be able to read or change what you send.")
+        }
         switch scheme {
         case "https" where tab.isSecure:
             return ("lock.fill", "Connection is secure", "Information you send to \(url.host() ?? "this site") is private.")
@@ -34,20 +38,32 @@ struct ConnectionButton: View {
         if let state {
             Button(state.title, systemImage: state.symbol) { showing.toggle() }
                 .labelStyle(.iconOnly)
+                .foregroundStyle(tab.hasUntrustedCertificate ? Color.red : Color.primary)
                 .help(state.title)
                 .popover(isPresented: Binding(get: { model.showsConnectionInfo }, set: { model.showsConnectionInfo = $0 }), arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(state.title, systemImage: state.symbol).font(.headline)
                         Text(state.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if tab.webView.serverTrust != nil {
-                            Button("Show Certificate") {
-                                showing = false
-                                showCertificate()
+                        if let trust = tab.webView.serverTrust, let url = tab.url, url.scheme == "https" {
+                            ConnectionDetailsView(trust: trust, url: url)
+                        }
+                        HStack {
+                            if tab.webView.serverTrust != nil {
+                                Button("Show Certificate") {
+                                    showing = false
+                                    showCertificate()
+                                }
+                            }
+                            if tab.hasUntrustedCertificate {
+                                Button("Stop Trusting") {
+                                    showing = false
+                                    tab.stopTrustingCertificate()
+                                }
                             }
                         }
                     }
                     .padding(14)
-                    .frame(width: 300, alignment: .leading)
+                    .frame(width: 380, alignment: .leading)
                 }
         }
     }
@@ -81,5 +97,60 @@ extension BrowserWindowModel {
             newTabFromFile(tab)
         }
         tab.openFile(file)
+    }
+}
+
+/// The padlock's Connection Details: the site's certificate, and the encryption when the user asks for it.
+private struct ConnectionDetailsView: View {
+    let trust: SecTrust
+    let url: URL
+    @State private var encryption: EncryptionSummary?
+    @State private var checking = false
+    @State private var problem: String?
+
+    var body: some View {
+        let certificate = CertificateSummary(trust: trust)
+        Divider()
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
+            row("Encryption", encryption.map { "\($0.protocolVersion)" } ?? "Not checked")
+            if let encryption { row("Cipher suite", encryption.cipherSuite) }
+            if let certificate {
+                row("Issued to", certificate.subject)
+                row("Issued by", certificate.issuer)
+                if let until = certificate.validUntil {
+                    row("Valid", (certificate.validFrom.map { $0.formatted(date: .abbreviated, time: .omitted) + " to " } ?? "until ")
+                        + until.formatted(date: .abbreviated, time: .omitted))
+                }
+                row("Public key", certificate.key)
+                row("Certificates", "\(certificate.chainLength) in the chain")
+            }
+        }
+        .font(.callout)
+        .textSelection(.enabled)
+        if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+        if encryption == nil {
+            Button(checking ? "Checking…" : "Check Encryption", action: check)
+                .disabled(checking)
+                .help("Opens one new connection to \(url.host() ?? "this site") without cookies to read its TLS version and cipher suite")
+        }
+    }
+
+    private func row(_ name: String, _ value: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            Text(value).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func check() {
+        checking = true
+        problem = nil
+        let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first.map { SecCertificateCopyData($0) as Data }
+        let target = url
+        Task {
+            do { encryption = try await EncryptionSummary.check(target, acceptedLeaf: leaf) }
+            catch { problem = "Couldn't check: \(error.localizedDescription)" }
+            checking = false
+        }
     }
 }

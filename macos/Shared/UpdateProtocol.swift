@@ -230,6 +230,22 @@ enum UpdateProtocol {
         return true
     }
 
+    /// The installer's own check (`SakerUpdater --install`), whose arguments any process could give: the staged app must
+    /// be the version of a manifest this Saker trusts, still valid, and newer than the installed one, unless it is a
+    /// Development→Release return (an installed Development build, a Release manifest).
+    @discardableResult
+    static func checkInstall(_ trust: Trust, envelope: Data, staged: Version, current: Version, now: Date = Date()) throws -> Release {
+        let release: Release
+        if let signed = try? verify(trust, envelope: envelope, channel: "release", now: now) {
+            release = signed
+        } else {
+            release = try verify(trust, envelope: envelope, channel: "development", now: now)
+        }
+        try need(release.version == staged, "The staged app is not the signed version.")
+        try isExplicitRevert(trust, target: release, current: current, requested: release.version <= current)
+        return release
+    }
+
     // MARK: Addresses
 
     static func assetURL(tag: String, asset: String) throws -> URL {

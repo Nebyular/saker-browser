@@ -40,6 +40,21 @@ final class ProfileStore {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var quitting = false
 
+    /// Told when favourites, the Reading List or settings change here (not when sync applies a change), so Saker Sync
+    /// can stamp and send them.
+    @ObservationIgnored var syncObserver: (@MainActor () -> Void)?
+    @ObservationIgnored private var applyingSync = false
+
+    /// What the user did to history here, for Saker Sync (spec 5.6). Not told when sync applies a change.
+    enum HistoryChange: Equatable {
+        case added
+        case deleted(Set<UUID>)
+        case cleared(after: Date, before: Date)
+    }
+    @ObservationIgnored var historyObserver: (@MainActor (HistoryChange) -> Void)?
+    /// Told when the open windows or tabs change, for Saker Sync's open tabs.
+    @ObservationIgnored var tabsObserver: (@MainActor () -> Void)?
+
     /// Remembered website permission answers.
     private(set) var permissions: [SitePermission] = []
 
@@ -67,6 +82,7 @@ final class ProfileStore {
         pruneHistory()
         schedule(.history)
         ExtensionDataServices.visited(record)
+        historyObserver?(.added)
         return record.id
     }
 
@@ -84,17 +100,20 @@ final class ProfileStore {
     func deleteVisits(_ ids: Set<UUID>) {
         history.removeAll { ids.contains($0.id) }
         schedule(.history)
+        historyObserver?(.deleted(ids))
     }
 
     func clearHistory() {
         history.removeAll()
         schedule(.history)
+        historyObserver?(.cleared(after: Date(timeIntervalSince1970: 0), before: Date()))
     }
 
     /// Removes visits made at or after `date`.
     func clearHistory(since date: Date) {
         history.removeAll { $0.visited >= date }
         schedule(.history)
+        historyObserver?(.cleared(after: date, before: Date()))
     }
 
     /// Adds imported visits in date order, skipping ones already present and ones older than the retention period.
@@ -115,6 +134,7 @@ final class ProfileStore {
         history = (history + added).sorted { $0.visited < $1.visited }
         pruneHistory()
         schedule(.history)
+        historyObserver?(.added)
         return (added.count, duplicates, tooOld)
     }
 
@@ -165,6 +185,15 @@ final class ProfileStore {
         }
         if added > 0 { schedule(.bookmarks) }
         return (added, duplicates)
+    }
+
+    /// Moves a favourite before another (the favourites bar's drag to reorder), or to the end.
+    func moveBookmark(_ id: UUID, before target: UUID?) {
+        guard id != target, let from = bookmarks.firstIndex(where: { $0.id == id }) else { return }
+        let record = bookmarks.remove(at: from)
+        let to = target.flatMap { t in bookmarks.firstIndex { $0.id == t } } ?? bookmarks.endIndex
+        bookmarks.insert(record, at: to)
+        schedule(.bookmarks)
     }
 
     func removeBookmarks(_ ids: Set<UUID>) {
@@ -248,8 +277,14 @@ final class ProfileStore {
 
     // MARK: Website permissions
 
+    /// The remembered answer for a site, or else the setting for all sites (Settings › Websites); nil asks.
     func permission(_ kind: SitePermissionKind, for origin: String) -> Bool? {
-        permissions.first { $0.origin == origin && $0.kind == kind }?.allowed
+        permissions.first { $0.origin == origin && $0.kind == kind }?.allowed ?? defaultPermission(kind)
+    }
+
+    func defaultPermission(_ kind: SitePermissionKind) -> Bool? {
+        let value = settings.permissionDefaults[kind.rawValue]
+        return kind == .popups ? value : (value == false ? false : nil)
     }
 
     func remember(_ kind: SitePermissionKind, for origin: String, allowed: Bool) {
@@ -275,6 +310,7 @@ final class ProfileStore {
     func sessionDidChange() {
         guard !quitting else { return }
         schedule(.session)
+        tabsObserver?()
     }
 
     /// Saves everything now and ignores the window closing that follows when the app quits.
@@ -297,7 +333,32 @@ final class ProfileStore {
 
     private func url(for kind: FileKind) -> URL { directory.appendingPathComponent("\(kind.rawValue).json") }
 
+    // MARK: Sync
+
+    /// Applies changes from Saker Sync, saving them like any other change. Settings come first, so history is pruned
+    /// with the synced retention.
+    func applySynced(bookmarks: [BookmarkRecord], readingList: [ReadingListRecord], settings: BrowserSettings,
+                     history: [HistoryRecord]? = nil) {
+        applyingSync = true
+        defer { applyingSync = false }
+        if self.settings != settings { self.settings = settings }
+        if let history, self.history != history {
+            self.history = history
+            pruneHistory()
+            schedule(.history)
+        }
+        if self.bookmarks != bookmarks {
+            self.bookmarks = bookmarks
+            schedule(.bookmarks)
+        }
+        if self.readingList != readingList {
+            self.readingList = Array(readingList.prefix(Self.readingListLimit))
+            schedule(.readingList)
+        }
+    }
+
     private func schedule(_ kind: FileKind) {
+        if !applyingSync, kind == .bookmarks || kind == .readingList || kind == .settings { syncObserver?() }
         pending.insert(kind)
         guard saveTask == nil else { return }
         saveTask = Task { [weak self] in
