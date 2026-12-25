@@ -100,7 +100,7 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY; $manifest = 'Saker-update-x64.json'; $signer = "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe"
           function Get-Release($tag) { gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json }
           function Get-Asset($release, $name) { @($release.assets | Where-Object name -ceq $name) }
-          function Save-Asset($asset, $path) { gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($asset.id)" --output $path; if ($LASTEXITCODE) { throw "Download of $($asset.name) failed." } }
+          function Save-Asset($asset, $path) { curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' "https://api.github.com/repos/$repo/releases/assets/$($asset.id)" -o $path; if ($LASTEXITCODE) { throw "Download of $($asset.name) failed." } }
           function Rename-Asset($asset, $name) { gh api -X PATCH "repos/$repo/releases/assets/$($asset.id)" -f name=$name | Out-Null; if ($LASTEXITCODE) { throw "Renaming $($asset.name) failed." } }
           function Remove-Asset($asset) { gh api -X DELETE "repos/$repo/releases/assets/$($asset.id)" | Out-Null; if ($LASTEXITCODE) { throw "Deleting $($asset.name) failed." } }
           # Resolves whatever an interrupted swap left (manifest, .old, .new in any mix). The

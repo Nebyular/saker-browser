@@ -101,7 +101,7 @@ jobs:
           $msi = $release.assets | Where-Object name -ceq 'Saker-x64.msi'; $zip = $release.assets | Where-Object name -ceq 'Saker-legacy-x64.zip'
           New-Item -ItemType Directory "$env:RUNNER_TEMP/in" | Out-Null
           foreach ($asset in @($msi, $zip)) {
-            gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)" --output (Join-Path "$env:RUNNER_TEMP/in" $asset.name)
+            curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)" -o (Join-Path "$env:RUNNER_TEMP/in" $asset.name)
             if ($LASTEXITCODE) { throw "Download of $($asset.name) failed." }
           }
           [IO.File]::WriteAllText("$env:RUNNER_TEMP/in/notes.txt", [string]$release.body, [Text.UTF8Encoding]::new($false))
@@ -177,9 +177,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory "$env:RUNNER_TEMP/in" | Out-Null
-          gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$env:MSI_ASSET" --output "$env:RUNNER_TEMP/in/Saker-x64.msi"
+          curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$env:MSI_ASSET" -o "$env:RUNNER_TEMP/in/Saker-x64.msi"
           if ($LASTEXITCODE) { exit 1 }
-          gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$env:LEGACY_ASSET" --output "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip"
+          curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$env:LEGACY_ASSET" -o "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip"
           if ($LASTEXITCODE) { exit 1 }
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID" | ConvertFrom-Json
           [IO.File]::WriteAllText("$env:RUNNER_TEMP/in/notes.txt", [string]$release.body, [Text.UTF8Encoding]::new($false))
