@@ -101,12 +101,14 @@ final class ProfileStore {
         history.removeAll { ids.contains($0.id) }
         schedule(.history)
         historyObserver?(.deleted(ids))
+        pruneSiteIcons()
     }
 
     func clearHistory() {
         history.removeAll()
         schedule(.history)
         historyObserver?(.cleared(after: Date(timeIntervalSince1970: 0), before: Date()))
+        pruneSiteIcons()
     }
 
     /// Removes visits made at or after `date`.
@@ -114,6 +116,12 @@ final class ProfileStore {
         history.removeAll { $0.visited >= date }
         schedule(.history)
         historyObserver?(.cleared(after: date, before: Date()))
+        pruneSiteIcons()
+    }
+
+    /// Sites removed from history take their icons with them (unless they are favourites or in the Reading List).
+    private func pruneSiteIcons() {
+        if self === ProfileStore.shared { SiteIcons.shared.pruneToProfile() }
     }
 
     /// Adds imported visits in date order, skipping ones already present and ones older than the retention period.

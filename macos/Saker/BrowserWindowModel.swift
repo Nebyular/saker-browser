@@ -71,7 +71,7 @@ final class BrowserWindowModel: NSObject {
     /// SwiftUI delivers each one to a browser window (making one if none is open); a private window passes it on to
     /// the most recent ordinary window, or a new one.
     static func handleOpen(_ urls: [URL], in receiver: BrowserWindowModel? = nil) {
-        let accepted = urls.filter { $0.isFileURL || BrowsingDataRules.isRecordable($0) }
+        let accepted = urls.filter { $0.isFileURL || BrowsingDataRules.isRecordable($0) || RemoteAddress($0) != nil }
         guard !accepted.isEmpty else { return }
         let target = receiver.flatMap { $0.isPrivate ? nil : $0 } ?? lastActive
         if let model = target, open.contains(model) || model === receiver, !model.isPrivate {

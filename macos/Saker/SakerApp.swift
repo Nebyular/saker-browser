@@ -44,6 +44,12 @@ struct SakerApp: App {
         .defaultSize(width: 680, height: 520)
         .restorationBehavior(.disabled)
 
+        Window("Downloads", id: "downloads") {
+            DownloadsWindowView()
+        }
+        .defaultSize(width: 640, height: 520)
+        .restorationBehavior(.disabled)
+
         Window("Clear Browsing Data", id: "clear-data") {
             ClearBrowsingDataView()
         }

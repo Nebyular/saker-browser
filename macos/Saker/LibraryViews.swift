@@ -57,7 +57,12 @@ struct HistoryView: View {
     private var historyList: some View {
         VStack(spacing: 0) {
             Table(results, selection: $selection) {
-                TableColumn("Title") { Text($0.title.isEmpty ? $0.url : $0.title).lineLimit(1) }
+                TableColumn("Title") { record in
+                    HStack(spacing: 6) {
+                        SiteIcon(url: URL(string: record.url))
+                        Text(record.title.isEmpty ? record.url : record.title).lineLimit(1)
+                    }
+                }
                 TableColumn("Address") { Text($0.url).lineLimit(1).foregroundStyle(.secondary) }
                 TableColumn("Visited") { Text($0.visited, format: .dateTime.day().month().hour().minute()) }
                     .width(min: 110, ideal: 130)
@@ -216,7 +221,12 @@ struct BookmarksView: View {
             Table(results, selection: $selection) {
                 TableColumn("Folder") { Text($0.folder).lineLimit(1).foregroundStyle(.secondary) }
                     .width(min: 80, ideal: 120)
-                TableColumn("Title") { Text($0.title).lineLimit(1) }
+                TableColumn("Title") { record in
+                    HStack(spacing: 6) {
+                        SiteIcon(url: URL(string: record.url))
+                        Text(record.title).lineLimit(1)
+                    }
+                }
                 TableColumn("Address") { Text($0.url).lineLimit(1).foregroundStyle(.secondary) }
             }
             .contextMenu(forSelectionType: BookmarkRecord.ID.self) { ids in

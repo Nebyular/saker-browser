@@ -27,6 +27,8 @@ enum AddressResolution: Equatable, Sendable {
     case navigate(URL)
     /// Another app's link (mailto:, facetime: …), opened only after the user confirms.
     case external(URL)
+    /// An FTP, FTPS or SFTP server, which Saker shows itself.
+    case remote(URL)
     /// Nothing is loaded; the message explains why and the typed text is kept.
     case rejected(String)
 }
@@ -68,6 +70,9 @@ enum AddressResolver {
                     return .navigate(URL(string: "about:blank")!)
                 case "file":
                     return .rejected(localFilesUnavailable)
+                case "ftp", "ftps", "sftp":
+                    guard let url = URL(string: text), RemoteAddress(url) != nil else { return .rejected(unsupportedAddress) }
+                    return .remote(url)
                 default:
                     guard let url = externalAppURL(text) else { return .rejected(unsupportedAddress) }
                     return .external(url)
@@ -104,6 +109,7 @@ enum AddressResolver {
     static func externalAppURL(_ text: String) -> URL? {
         guard text.count <= 8192, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
               !internalSchemes.contains(scheme), scheme != "http", scheme != "https",
+              RemoteAddress.Scheme(rawValue: scheme) == nil,
               url.user == nil, url.password == nil else { return nil }
         return url
     }

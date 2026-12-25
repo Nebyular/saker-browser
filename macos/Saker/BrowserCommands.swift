@@ -8,15 +8,7 @@ struct BrowserCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About Saker") {
-                // The About window shows the detailed falcon artwork rather than the app icon.
-                var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
-                if let artwork = NSImage(named: "saker-about") { options[.applicationIcon] = artwork }
-                // The panel shows "Version <applicationVersion> (<version>)": "Version 0.1.0 (WebKit 625.2.8)".
-                options[.applicationVersion] = SakerVersion.name
-                options[.version] = SakerVersion.detail.isEmpty ? "" : SakerVersion.detail
-                NSApp.orderFrontStandardAboutPanel(options: options)
-            }
+            Button("About Saker") { AboutSaker.show() }
             Button("Check for Updates…") { Task { await SakerUpdatesView.checkFromMenu() } }
             Button("Set Up Saker…") { model?.showsSetup = true }
                 .disabled(model == nil || model?.isPrivate == true)
@@ -101,9 +93,11 @@ struct BrowserCommands: Commands {
         }
         CommandGroup(after: .toolbar) {
             // Every toolbar control is also here, for keyboard and VoiceOver users.
-            Button("Show Downloads") { model?.showsDownloads.toggle() }
-                .keyboardShortcut("l", modifiers: [.command, .option])
-                .disabled(model == nil)
+            Button("Show Downloads") {
+                // With its toolbar button off there is nothing to open the panel from.
+                if let model, model.isPrivate || ProfileStore.shared.settings.showDownloadsButton { model.showsDownloads.toggle() } else { openWindow(id: "downloads") }
+            }
+            .keyboardShortcut("l", modifiers: [.command, .option])
             Button("Connection Information") { model?.showsConnectionInfo.toggle() }
                 .disabled(model?.selectedTab?.url == nil)
             Button("Search Tabs…") { model?.searchingTabs.toggle() }
@@ -261,9 +255,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let downloads = DownloadManager.shared
+        guard downloads.hasActive else {
+            downloads.save()
+            finishQuitting()
+            return .terminateNow
+        }
+        let lost = downloads.lostByQuitting
+        if lost > 0 {
+            let alert = NSAlert()
+            alert.messageText = lost == 1 ? "A download is still in progress" : "\(lost) downloads are still in progress"
+            alert.informativeText = "Quitting now stops \(lost == 1 ? "it, and it" : "them, and they") can't go on later. Other downloads pause, and you can resume them from Downloads."
+            alert.addButton(withTitle: "Keep Downloading")
+            alert.addButton(withTitle: "Quit")
+            if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
+        Task {
+            await downloads.pauseForQuit()
+            finishQuitting()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private func finishQuitting() {
         ProfileStore.shared.prepareForQuit()
         SakerUpdates.shared.installOnQuitIfReady()
-        return .terminateNow
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

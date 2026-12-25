@@ -52,6 +52,82 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// The addons.mozilla.org listing whose "Add to Saker" bar the user dismissed in this tab.
     var dismissedListing: String?
 
+    /// The page's icon.
+    private(set) var icon: NSImage?
+    /// Set while the page is a PDF (see `PDFTab`).
+    private(set) var pdf: PDFTab?
+
+    /// The FTP or SFTP folder on screen, drawn over a blank page. Every folder visited is a blank page in WebKit's own
+    /// Back and Forward list, told apart by a random name no website can know.
+    private(set) var remote: RemotePage?
+    @ObservationIgnored private var remotePages: [String: RemotePage] = [:]
+    @ObservationIgnored private var remoteSessions: [RemoteAddress: RemoteSession] = [:]
+
+    private static let remoteBlank = "about:blank#"
+
+    /// Shows an FTP, FTPS or SFTP address: typed, clicked, or from another app.
+    func openRemote(_ address: RemoteAddress) {
+        statusMessage = nil
+        failure = nil
+        isEditingAddress = false
+        var server = address.server
+        // Signed in to this server already (its address may not name the user).
+        if server.user == nil, let known = remote?.session.server, known.scheme == server.scheme, known.host == server.host, known.port == server.port { server = known }
+        var address = address
+        address = RemoteAddress(scheme: server.scheme, host: server.host, port: server.port, user: server.user, path: address.path)
+        let session = remoteSessions[server] ?? RemoteSession(server: server, isPrivate: webView.configuration.websiteDataStore.isPersistent == false)
+        remoteSessions[server] = session
+        let page = RemotePage(address: address, session: session)
+        page.addressChanged = { [weak self] in self?.window?.sessionDidChange() }
+        let name = UUID().uuidString
+        remotePages[name] = page
+        page.load()
+        webView.load(URLRequest(url: URL(string: Self.remoteBlank + name)!))
+    }
+
+    /// The folder a blank page stands for. (`URL.fragment` is nil for about: addresses.)
+    private func remotePage(at url: URL?) -> RemotePage? {
+        guard let text = url?.absoluteString, text.hasPrefix(Self.remoteBlank) else { return nil }
+        return remotePages[String(text.dropFirst(Self.remoteBlank.count))]
+    }
+
+    /// Shows the folder the blank page on screen stands for, if it does.
+    private func syncRemote(_ shown: URL?) {
+        let page = remotePage(at: shown)
+        guard page !== remote else { return }
+        remote?.stop()
+        remote = page
+        if page?.phase == .failed("Stopped.") { page?.load() }
+        window?.sessionDidChange()
+    }
+
+    func download(_ entry: RemoteEntry, at address: RemoteAddress) {
+        guard let remote else { return }
+        remote.session.download(entry, at: address, window: window)
+        window?.showsDownloads = true
+    }
+
+    /// What the page on screen is, once it has loaded: its icon, and whether it is a PDF.
+    private func inspectPage() {
+        guard let page = url, remote == nil else { return }
+        let webView = webView
+        Task {
+            if await PDFTab.isPDF(webView) {
+                if webView === self.webView, url == page, pdf == nil { pdf = PDFTab(url: page, tab: self) }
+                return
+            }
+            let found = await SiteIcons.shared.load(for: webView, page: page, isPrivate: window?.isPrivate == true)
+            if webView === self.webView, Self.sameSite(page, url) { icon = found }
+        }
+    }
+
+    /// The symbol for tabs without a website's icon.
+    var fallbackSymbol: String {
+        if remote != nil || (url?.scheme?.lowercased()).flatMap(RemoteAddress.Scheme.init) != nil { return "externaldrive.connected.to.line.below" }
+        if url?.isFileURL == true || pdf != nil { return "doc" }
+        return showsStartPage ? "plus.square" : "globe"
+    }
+
     /// Text being typed in the address bar for this tab, kept while switching tabs.
     var addressDraft = ""
     var isEditingAddress = false
@@ -160,7 +236,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// Whether the tab may sleep now: it has a page, is not selected, not loading, plays no media and has no video in
     /// picture in picture.
     func canSleep() async -> Bool {
-        guard deferred == nil, failure == nil, !isLoading, !isInPictureInPicture, window?.selectedTabID != id,
+        guard deferred == nil, failure == nil, remote == nil, !isLoading, !isInPictureInPicture, window?.selectedTabID != id,
               sessionTab() != nil else { return false }
         let media = await webView.requestMediaPlaybackState()
         return media != .playing && window?.selectedTabID != id
@@ -179,6 +255,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         deferred = saved
         findVisible = false
         currentVisit = nil
+        pdf?.close()
+        pdf = nil
         webView = SakerWebView(frame: .zero, configuration: old.configuration)
         (webView as? SakerWebView)?.tab = self
         setUpWebView()
@@ -219,7 +297,15 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// File › Print…; the system print panel also saves as PDF.
     func print() {
         guard let host = webView.window else { return }
-        let operation = webView.printOperation(with: NSPrintInfo.shared)
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        if pdf != nil {
+            // A PDF's pages bring their own margins; more would cut off what lies in them.
+            info.leftMargin = 0
+            info.rightMargin = 0
+            info.topMargin = 0
+            info.bottomMargin = 0
+        }
+        let operation = webView.printOperation(with: info)
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
         // WKWebView prints a blank page unless the operation's view has a size.
@@ -237,6 +323,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         }
         guard let saved = deferred else { return }
         deferred = nil
+        if let address = URL(string: saved.url).flatMap(RemoteAddress.init) {
+            openRemote(address)
+            return
+        }
         skipNextVisit = true
         if let state = saved.state {
             webView.interactionState = state as NSData
@@ -248,6 +338,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// What the session file keeps for this tab; nil for a blank tab.
     func sessionTab() -> SessionSnapshot.Tab? {
         if var deferred { deferred.pinned = isPinned; deferred.muted = isMuted ? true : nil; return deferred }
+        if let remote {
+            return SessionSnapshot.Tab(url: remote.address.url.absoluteString, title: remote.title, state: nil,
+                                       pinned: isPinned ? true : nil, muted: isMuted ? true : nil)
+        }
         // A tab whose page failed keeps the address it was opening, so it comes back to try again.
         if url == nil, let failed = failure?.url, BrowsingDataRules.isRecordable(failed) {
             return SessionSnapshot.Tab(url: failed.absoluteString, title: title, state: nil,
@@ -266,6 +360,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     var displayTitle: String {
+        if let remote { return remote.title }
         if !title.isEmpty { return title }
         if let host = (url ?? failure?.url)?.host(), !host.isEmpty { return host }
         // A local file without a title (a PDF, a text file) shows its name.
@@ -276,9 +371,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// The address the bar shows: a failed page's address, an address the user is loading, or the page on screen.
     /// A blank page shows an empty bar.
     var shownURL: URL? {
+        if let remote, failure == nil, !navigationPending { return remote.address.url }
         // After a crash WebKit forgets the address; keep showing the page that stopped.
         guard let shown = failure?.url ?? (navigationPending ? userPendingURL : nil) ?? url,
-              shown.absoluteString != "about:blank" else { return nil }
+              !shown.absoluteString.hasPrefix("about:blank") else { return nil }
         return shown
     }
 
@@ -307,7 +403,9 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// The page on screen changed address: a committed load, or a same-page change (#fragment, history.pushState).
     private func showCommitted(_ new: URL?) {
         isSecure = webView.hasOnlySecureContent && new?.scheme == "https" && !hasUntrustedCertificate
+        syncRemote(new)
         guard new != url else { return }
+        if !Self.sameSite(new ?? URL(string: "about:blank")!, url) { icon = nil }
         url = new
         window?.sessionDidChange()
         tellExtensions(.URL)
@@ -315,6 +413,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     /// Starts a load the user asked for; its address shows while it loads.
     func loadForUser(_ target: URL) {
+        if let address = RemoteAddress(target) { openRemote(address); return }
         userPendingURL = target
         // WebKit shows the new address at once; the padlock and bar keep the page on screen until it commits.
         navigationPending = true
@@ -338,6 +437,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             isEditingAddress = false
             loadForUser(target)
             webView.window?.makeFirstResponder(webView)
+        case .remote(let target):
+            if let address = RemoteAddress(target) { openRemote(address) }
         case .external(let target):
             statusMessage = nil
             confirmOpeningExternal(target)
@@ -406,6 +507,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     func goForward() { webView.goForward() }
     func reload() {
         statusMessage = nil
+        if let remote { remote.load(); return }
         // After a crash or a failed load, load the address again rather than the error state.
         if let failure, failure.continuesInsecurely, let target = failure.url, let host = target.host()?.lowercased() {
             Self.insecureExceptions.insert(host)
@@ -421,7 +523,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             webView.reload()
         }
     }
-    func stopLoading() { webView.stopLoading() }
+    func stopLoading() { remote?.stop(); webView.stopLoading() }
 
     // MARK: Zoom
 
@@ -565,6 +667,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         if openInNewTab(navigationAction) { return .cancel }
+        if navigationAction.navigationType == .reload { pdf?.jumpedTo = nil }
         // HTTPS-only mode: main-frame http pages are tried over https first.
         if navigationAction.targetFrame?.isMainFrame == true, ProfileStore.shared.settings.httpsOnly,
            let target = navigationAction.request.url, let secure = BrowsingDataRules.httpsUpgrade(of: target),
@@ -593,6 +696,17 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
            !showsExtensionPages {
             return .cancel
         }
+        // FTP and SFTP links open only when clicked; pages cannot start those connections themselves.
+        if let target = navigationAction.request.url, RemoteAddress.Scheme(rawValue: target.scheme?.lowercased() ?? "") != nil {
+            if navigationAction.navigationType == .linkActivated, let address = RemoteAddress(target) {
+                if navigationAction.targetFrame == nil, let window {
+                    let tab = window.makeTab()
+                    window.insert(tab, after: self)
+                    tab.openRemote(address)
+                } else { openRemote(address) }
+            }
+            return .cancel
+        }
         // Links for other apps are offered to the user only when they clicked them; pages cannot open apps themselves.
         if let target = navigationAction.request.url, navigationAction.targetFrame?.isMainFrame != false,
            let external = AddressResolver.externalAppURL(target.absoluteString) {
@@ -601,7 +715,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         }
         // Links with the download attribute.
         if navigationAction.shouldPerformDownload { return .download }
-        if navigationAction.targetFrame?.isMainFrame == true, !Self.isSameDocument(navigationAction, from: webView.url) {
+        if navigationAction.targetFrame?.isMainFrame == true, !Self.isSameDocument(navigationAction, from: webView.url),
+           remotePage(at: navigationAction.request.url) == nil {
             // Until it commits, the bar keeps the page on screen; a load the page started replaces the user's.
             navigationPending = true
             if navigationAction.request.url != userPendingURL { userPendingURL = nil }
@@ -641,8 +756,11 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         showCommitted(webView.url)
         checkCommittedCertificate()
         loadedURL = webView.url
+        if let pdf, let jumpedTo = pdf.jumpedTo, webView.url == jumpedTo { return }
         PageNotifications.shared.pageChanged(self)
         blockedPopup = nil
+        pdf?.close()
+        pdf = nil
         applyPopupPermission()
         if webView.url?.scheme == "https" { upgradedFrom = nil }
         if skipNextVisit || window?.isPrivate == true {
@@ -652,6 +770,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         }
         currentVisit = webView.url.flatMap { ProfileStore.shared.addVisit(url: $0, title: webView.title ?? "") }
     }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { inspectPage() }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         navigationPending = false

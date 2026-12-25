@@ -152,8 +152,11 @@ private struct AppearanceSettings: View {
         SettingsPane {
             Section("Toolbar") {
                 Toggle("Show Home button", isOn: $store.settings.showHomeButton)
+                Toggle("Show Favourites button", isOn: $store.settings.showFavouritesButton)
+                Toggle("Show Downloads button", isOn: $store.settings.showDownloadsButton)
+                Toggle("Show Saker Sync button", isOn: $store.settings.showSyncButton)
                 Toggle("Show favourites bar", isOn: $store.settings.showFavouritesBar)
-                Text("The favourites bar also turns on and off with ⇧⌘B. Extensions are pinned to the toolbar from its Extensions menu.")
+                Text("With its button off, Downloads still appears while there are downloads in progress. The favourites bar also turns on and off with ⇧⌘B. Extensions are pinned to the toolbar from its Extensions menu.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Address bar") {
@@ -253,8 +256,8 @@ private struct AdvancedSettings: View {
 
 private struct WebsitesSettings: View {
     private let store = ProfileStore.shared
-    @State private var dataRecords: [WKWebsiteDataRecord] = []
-    @State private var loading = true
+    @State private var dataCount: Int?
+    @State private var managingData = false
 
     var body: some View {
         Form {
@@ -284,36 +287,20 @@ private struct WebsitesSettings: View {
                     }
                 }
             }
-            Section("Websites storing data") {
-                if loading {
-                    ProgressView().controlSize(.small)
-                } else if dataRecords.isEmpty {
-                    Text("No websites are storing cookies or other data.").foregroundStyle(.secondary)
+            Section("Website data") {
+                LabeledContent {
+                    Button("Manage Website Data…") { managingData = true }
+                } label: {
+                    Text(dataCount.map { $0 == 0 ? "No websites are storing data" : "\($0) website\($0 == 1 ? "" : "s") storing data" } ?? "Websites storing data")
                 }
-                ForEach(dataRecords, id: \.displayName) { record in
-                    HStack {
-                        Text(record.displayName)
-                        Spacer()
-                        Button("Remove") { Task { await remove(record) } }
-                            .accessibilityLabel("Remove data stored by \(record.displayName)")
-                    }
-                }
+                Text("Cookies, caches and other data websites keep on this Mac. Search the list and remove some or all of it.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .frame(height: 480)
-        .task { await reload() }
-    }
-
-    private func reload() async {
-        let records = await ActiveProfile.shared.websiteDataStore.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
-        dataRecords = records.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        loading = false
-    }
-
-    private func remove(_ record: WKWebsiteDataRecord) async {
-        await ActiveProfile.shared.websiteDataStore.removeData(ofTypes: record.dataTypes, for: [record])
-        await reload()
+        .task { dataCount = await WebsiteDataView.load().count }
+        .sheet(isPresented: $managingData, onDismiss: { Task { dataCount = await WebsiteDataView.load().count } }) { WebsiteDataView() }
     }
 }
 
@@ -539,9 +526,12 @@ struct StartPageView: View {
                             Button {
                                 tab.submitAddress(bookmark.url)
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(bookmark.title).lineLimit(1)
-                                    Text(BrowsingDataRules.stripped(bookmark.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                HStack(spacing: 10) {
+                                    SiteIcon(url: URL(string: bookmark.url))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bookmark.title).lineLimit(1)
+                                        Text(BrowsingDataRules.stripped(bookmark.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(10)
@@ -581,6 +571,7 @@ struct ClearBrowsingDataView: View {
 
     @State private var range = Range.lastHour
     @State private var history = true
+    @State private var downloads = true
     @State private var siteData = false
     @State private var cache = true
     @State private var status = ""
@@ -597,6 +588,7 @@ struct ClearBrowsingDataView: View {
                     ForEach(Range.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Browsing history", isOn: $history)
+                Toggle("List of downloads", isOn: $downloads)
                 Toggle("Cookies and website data (signs you out of most websites)", isOn: $siteData)
                 Toggle("Cached images and files", isOn: $cache)
             }
@@ -609,7 +601,7 @@ struct ClearBrowsingDataView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Clear Data", role: .destructive) { Task { await clear() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(working || !(history || siteData || cache))
+                    .disabled(working || !(history || downloads || siteData || cache))
             }
         }
         .padding(20)
@@ -625,6 +617,7 @@ struct ClearBrowsingDataView: View {
         if history {
             if range == .allTime { ProfileStore.shared.clearHistory() } else { ProfileStore.shared.clearHistory(since: since) }
         }
+        if downloads { DownloadManager.shared.forget { $0.started >= since } }
         var types = Set<String>()
         if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(Self.cacheTypes)) }
         if cache { types.formUnion(Self.cacheTypes) }

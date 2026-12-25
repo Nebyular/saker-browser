@@ -14,6 +14,14 @@ struct ConnectionButton: View {
     }
 
     private var state: (symbol: String, title: String, detail: String)? {
+        if tab.failure == nil, let remote = tab.remote {
+            let host = remote.address.host
+            switch remote.address.scheme {
+            case .ftp: return ("lock.open", "Connection is not encrypted", "FTP sends files and passwords to \(host) without encryption.")
+            case .ftps: return !remote.isConnected ? nil : ("lock.fill", "Connection is encrypted", "\(host) proved its identity with a certificate this Mac trusts.")
+            case .sftp: return !remote.isConnected ? nil : ("lock.fill", "Connection is encrypted", "\(host) is checked against the key you confirmed.")
+            }
+        }
         guard tab.failure == nil, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
         if tab.hasUntrustedCertificate {
             return ("lock.slash.fill", "Not secure: certificate error",

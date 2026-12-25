@@ -346,7 +346,7 @@ enum ExtensionDataServices {
 
     static func downloadItem(state: DownloadItem.State) -> String {
         switch state {
-        case .downloading: "in_progress"
+        case .downloading, .paused: "in_progress"
         case .completed: "complete"
         case .cancelled, .failed: "interrupted"
         }
@@ -357,7 +357,7 @@ enum ExtensionDataServices {
         var result: [String: Any] = [
             "id": item.extensionID, "url": item.sourceURL?.absoluteString ?? "", "filename": item.destination?.path ?? item.filename,
             "incognito": item.isPrivate, "danger": "safe", "mime": "", "startTime": ISO8601DateFormatter().string(from: item.started),
-            "state": state, "paused": false, "canResume": item.state != .downloading && item.state != .completed,
+            "state": state, "paused": item.state == .paused, "canResume": item.state != .downloading && item.state != .completed,
             "bytesReceived": item.receivedBytes, "totalBytes": item.expectedBytes, "fileSize": item.expectedBytes,
             "exists": item.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
         ]
@@ -398,6 +398,11 @@ enum ExtensionDataServices {
             return items.map(downloadItem)
         case "downloads.cancel":
             manager.cancel(try find(args.first))
+            return NSNull()
+        case "downloads.pause":
+            let item = try find(args.first)
+            guard item.state == .downloading, item.canPause else { throw ServiceError(message: "This download can't be paused") }
+            manager.pause(item)
             return NSNull()
         case "downloads.erase":
             let query = args.first as? [String: Any] ?? [:]

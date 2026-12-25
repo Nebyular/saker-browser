@@ -66,8 +66,22 @@ private struct BrowserWindowContent: View {
             }
             ZStack(alignment: .top) {
                 if let tab = model.selectedTab {
-                    WebViewHost(webView: tab.webView)
-                    if tab.showsStartPage {
+                    VStack(spacing: 0) {
+                        if let pdf = tab.pdf, tab.failure == nil {
+                            PDFBar(pdf: pdf, tab: tab)
+                            Divider()
+                        }
+                        HStack(spacing: 0) {
+                            if let pdf = tab.pdf, pdf.showsPages, tab.failure == nil {
+                                PDFPagesList(pdf: pdf)
+                                Divider()
+                            }
+                            WebViewHost(webView: tab.webView)
+                        }
+                    }
+                    if let remote = tab.remote {
+                        RemoteSiteView(page: remote, tab: tab).id(ObjectIdentifier(remote))
+                    } else if tab.showsStartPage {
                         StartPageView(tab: tab)
                     }
                     if let failure = tab.failure {
@@ -162,14 +176,21 @@ private struct BrowserWindowContent: View {
         ToolbarItem(placement: .primaryAction) {
             ExtensionToolbar(model: model)
         }
+        let settings = ProfileStore.shared.settings
         ToolbarItem(placement: .primaryAction) {
-            FavouritesMenuButton(model: model)
+            // Sync belongs to the profile, never to a private window.
+            if settings.showSyncButton, !model.isPrivate, !SyncManager.isTesting { SyncButton() }
         }
         ToolbarItem(placement: .primaryAction) {
-            // Shown once there are downloads this session, as in Safari.
-            if !DownloadManager.shared.items(in: model).isEmpty || model.showsDownloads {
+            if settings.showFavouritesButton { FavouritesMenuButton(model: model) }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            if settings.showDownloadsButton || model.showsDownloads || DownloadManager.shared.activeCount(in: model) > 0 {
                 DownloadsButton(model: model)
             }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            BrowserMenuButton(model: model)
         }
     }
 
@@ -291,7 +312,8 @@ private struct TabStrip: View {
             .scrollIndicators(.never)
             // Keep the selected tab in view when it changes (a new tab, a link from another app, ⌘9).
             .onChange(of: model.selectedTabID) { _, id in
-                if let id { withAnimation { scroller.scrollTo(id) } }
+                // A tab just added is laid out first.
+                if let id { DispatchQueue.main.async { withAnimation { scroller.scrollTo(id) } } }
             }
             // A restored window starts with its selected tab in view too.
             .onAppear {
@@ -302,13 +324,15 @@ private struct TabStrip: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help("Search Tabs (⇧⌘A)")
+                .padding(.leading, 6)
+                .padding(.trailing, 8)
                 .popover(isPresented: Binding(get: { model.searchingTabs }, set: { model.searchingTabs = $0 }), arrowEdge: .bottom) {
                     TabSearch(model: model) { model.searchingTabs = false }
                 }
             Button("New Tab", systemImage: "plus") { model.newTab() }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .padding(.trailing, 8)
+                .padding(.trailing, 12)
                 .help("New Tab (⌘T)")
         }
         .padding(.vertical, 4)
@@ -337,9 +361,12 @@ private struct TabSearch: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(matches) { tab in
                         Button { pick(tab) } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(tab.displayTitle).lineLimit(1)
-                                Text(tab.displayAddress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            HStack(spacing: 8) {
+                                SiteIcon(url: tab.shownURL, image: tab.icon, fallback: tab.fallbackSymbol)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(tab.displayTitle).lineLimit(1)
+                                    Text(tab.displayAddress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6)
@@ -398,6 +425,8 @@ private struct TabButton: View {
                 Image(systemName: "moon.zzz").font(.caption2).foregroundStyle(.secondary)
                     .help("Sleeping: loads again when selected")
             }
+            SiteIcon(url: tab.shownURL, image: tab.icon, fallback: tab.fallbackSymbol)
+                .opacity(tab.isAsleep && !selected ? 0.6 : 1)
             Text(tab.displayTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)

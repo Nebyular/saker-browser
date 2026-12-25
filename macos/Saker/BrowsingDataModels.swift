@@ -88,6 +88,10 @@ struct BrowserSettings: Codable, Equatable, Sendable {
     var showHomeButton = false
     /// The favourites bar under the toolbar. Off by default.
     var showFavouritesBar = false
+    /// The Favourites (star), Downloads and Saker Sync buttons in the toolbar. On by default; kept on this Mac only.
+    var showFavouritesButton = true
+    var showDownloadsButton = true
+    var showSyncButton = true
     /// Smallest text size pages may use, in points; 0 for no minimum (Safari's Accessibility setting).
     var minimumFontSize = 0
     /// A save panel for every download instead of saving straight to Downloads. Off by default.
@@ -144,6 +148,9 @@ struct BrowserSettings: Codable, Equatable, Sendable {
         homePage = try values.decodeIfPresent(String.self, forKey: .homePage) ?? ""
         showHomeButton = try values.decodeIfPresent(Bool.self, forKey: .showHomeButton) ?? false
         showFavouritesBar = try values.decodeIfPresent(Bool.self, forKey: .showFavouritesBar) ?? false
+        showFavouritesButton = try values.decodeIfPresent(Bool.self, forKey: .showFavouritesButton) ?? true
+        showDownloadsButton = try values.decodeIfPresent(Bool.self, forKey: .showDownloadsButton) ?? true
+        showSyncButton = try values.decodeIfPresent(Bool.self, forKey: .showSyncButton) ?? true
         askWhereToSave = try values.decodeIfPresent(Bool.self, forKey: .askWhereToSave) ?? false
         minimumFontSize = min(max(0, try values.decodeIfPresent(Int.self, forKey: .minimumFontSize) ?? 0), 24)
         permissionDefaults = (try values.decodeIfPresent([String: Bool].self, forKey: .permissionDefaults) ?? [:])

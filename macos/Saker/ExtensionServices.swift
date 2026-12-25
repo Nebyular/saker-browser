@@ -339,8 +339,11 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
                 .selectedTab?.webView ?? BrowserWindowModel.orderedOpenWindows().last(where: { !$0.isPrivate })?.selectedTab?.webView else {
             throw ServiceError(message: "This download address is not supported.")
         }
-        let download = await webView.startDownload(using: URLRequest(url: url))
-        return DownloadManager.shared.track(download, from: webView).extensionID
+        return await withCheckedContinuation { continuation in
+            webView.startDownload(using: URLRequest(url: url)) {
+                continuation.resume(returning: DownloadManager.shared.track($0, from: webView).extensionID)
+            }
+        }
     }
 }
 
