@@ -25,7 +25,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32(1200,820));
         AppWindow.Changed+=(_,args)=>{if(args.DidPositionChange || args.DidSizeChange)host?.DismissExtensionActionPopups();};
         Activated+=(_,args)=>ExtensionMainActivationChanged(args.WindowActivationState!=WindowActivationState.Deactivated);
-        RootGrid.ActualThemeChanged+=(_,_)=>UpdateCaptionInsets();
+        RootGrid.ActualThemeChanged+=(_,_)=>{UpdateCaptionInsets();host?.SetDarkPages(RootGrid.ActualTheme==ElementTheme.Dark);};
         RootGrid.LayoutUpdated += (_,_) => UpdateBounds();
         // Synchronous draft capture keeps deferred programmatic TextChanged
         // events from turning a navigation/download repaint into a user edit.
@@ -57,7 +57,7 @@ public sealed partial class MainWindow : Window
         BrowserTabs.TabItemsChanged+=(_,_)=>{CancelStaleTabHeaderVisibility();SaveSessionSnapshot();};
         Closed += (_,_) => Cleanup();
     }
-    private void Cleanup() {if(closing)return;SaveSessionSnapshot();closing=true;DisposeDOMFullscreenUI();CancelStartupProvenancePreparation();DisposePerformancePhaseDiagnostics();DisposePictureInPictureUI();DisposeSakerFeedback();DisposeSakerUpdates();DisposeDownloadToolbar();DisposeDownloadApplications();DisposeProfileTaskbarRelaunch();DisposeFirstLaunchSetup();CancelSetupAddonInstall();DisposePasswordManagerOnboarding();passwordManagerInstallIntent=null;DisposeExtensionToolbarPreferences();DisposeExtensionThemeUI();DisposeExtensionNotificationsUI();DisposeWebsitePermissionUI();DisposeBrowserPrintingUI();CancelTabHeaderVisibility();browserImportCancellation?.Cancel();DisposeExtensionTabService();timer.Stop();appDialog?.Hide();CancelFileExchange();CancelWebsiteInteractionUI();ClosePageSourceWindows();DisposeResourceControls();foreach(var record in closedTabs)record.Snapshot.Dispose();closedTabs.Clear();host?.Dispose();host=null;powerMonitor?.Dispose();powerMonitor=null;DisposeStartupProfile();FinishStartupProvenancePreparation();CompletePendingBrowserRestart();CompletePendingSakerUpdate();Log.Shutdown();}
+    private void Cleanup() {if(closing)return;SaveSessionSnapshot();closing=true;DisposeDOMFullscreenUI();CancelStartupProvenancePreparation();DisposePerformancePhaseDiagnostics();DisposePictureInPictureUI();DisposeSakerFeedback();DisposeSakerUpdates();DisposeDownloadToolbar();DisposeDownloadApplications();DisposeProfileTaskbarRelaunch();DisposeFirstLaunchSetup();CancelSetupAddonInstall();DisposePasswordManagerOnboarding();passwordManagerInstallIntent=null;DisposeExtensionToolbarPreferences();DisposeExtensionThemeUI();DisposeExtensionNotificationsUI();DisposeWebsitePermissionUI();DisposeBrowserPrintingUI();CancelTabHeaderVisibility();browserImportCancellation?.Cancel();DisposeExtensionTabService();timer.Stop();sleepTimer?.Stop();appDialog?.Hide();SaveDownloadListAtExit();CancelFileExchange();CancelWebsiteInteractionUI();ClosePageSourceWindows();DisposeResourceControls();foreach(var record in closedTabs)record.Snapshot.Dispose();closedTabs.Clear();host?.Dispose();host=null;powerMonitor?.Dispose();powerMonitor=null;DisposeStartupProfile();FinishStartupProvenancePreparation();CompletePendingBrowserRestart();CompletePendingSakerUpdate();Log.Shutdown();}
     // TabView.Padding is forwarded into its tab list, leaving a caption-sized
     // gap before the add button. Reserve caption space outside the whole strip.
     private void UpdateCaptionInsets() {var scale=RootGrid.XamlRoot?.RasterizationScale??1;BrowserTabs.Margin=new Thickness(0,0,AppWindow.TitleBar.RightInset/scale,0);}
@@ -106,7 +106,7 @@ public sealed partial class MainWindow : Window
     private void ApplyTabSelection(EngineTab tab)
     {
         if(SessionTabBatchActive || closing || host==null || tab.Closed)return;
-        Log.Write("Selected tab="+tab.Id+" index="+BrowserTabs.SelectedIndex);
+        tab.LastUsedTick=Environment.TickCount64;Log.Write("Selected tab="+tab.Id+" index="+BrowserTabs.SelectedIndex);
         switchingTab=true;selectionGeneration++;addressOwner=null;
         try {host.Select(tab);if(!windowCloseRequested)EnsureRestoredTabLoaded(tab);RefreshChrome(tab);} finally {switchingTab=false;}
         RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();PublishExtensionTabState();QueueSelectedTabHeaderVisibility();QueueSelectedFocus(tab);DispatcherQueue.TryEnqueue(PumpScriptDialogs);
@@ -127,7 +127,7 @@ public sealed partial class MainWindow : Window
         QueueMaintenance();QueueRefusedTabRetry();
         if(!tab.IsExtensionHost)RecordProfileState(tab);
         PublishExtensionTabState();
-        if(items.TryGetValue(tab,out var item)){var label=IsOwnedBrowserTab(tab)?OwnedExtensionTabLabel(tab):tab.Title;item.Header=label+(HasPendingDialog(tab) ? " — needs attention" : "");ToolTipService.SetToolTip(item,label);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,label+(HasPendingDialog(tab)?", needs attention":""));}
+        if(items.TryGetValue(tab,out var item)){var label=IsOwnedBrowserTab(tab)?OwnedExtensionTabLabel(tab):tab.Title;item.Header=label+(HasPendingDialog(tab) ? " — needs attention" : "");ToolTipService.SetToolTip(item,label);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,label+(HasPendingDialog(tab)?", needs attention":""));UpdateSiteIcon(tab,item);}
         if(SelectedTab==tab)RefreshChrome(tab);
     }
     private static string DisplayUrl(EngineTab tab)
@@ -148,7 +148,7 @@ public sealed partial class MainWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ReloadButton,name);ToolTipService.SetToolTip(ReloadButton,name);
         LoadingBar.Visibility=tab.Loading ? Visibility.Visible : Visibility.Collapsed;
         if(tab.Loading)LoadingBar.Value=Math.Clamp(WK.WKPageGetEstimatedProgress(tab.Page)*100,0,100);
-        ErrorBar.Title=tab.RendererTerminated ? "Page renderer stopped" : "Can't open this page";RetryButton.Content=tab.RendererTerminated ? "Reload page" : "Retry";
+        ErrorBar.Title=tab.RendererTerminated ? "Page renderer stopped" : tab.InsecureFallback!=null ? "Secure connection not available" : "Can't open this page";RetryButton.Content=tab.RendererTerminated ? "Reload page" : tab.InsecureFallback!=null ? "Continue to HTTP site" : "Retry";
         RetryButton.IsEnabled=!tab.IsExtensionHost;
         ErrorBar.Message=tab.Error=="" ? "" : tab.IsExtensionHost?OwnedExtensionTabLabel(tab)+Environment.NewLine+"This extension page could not be loaded. Close it and open the extension again.":DisplayUrl(tab)+Environment.NewLine+tab.Error;ErrorBar.IsOpen=tab.Error!="";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ErrorBar,ErrorBar.Title+". "+ErrorBar.Message);
@@ -158,7 +158,7 @@ public sealed partial class MainWindow : Window
     private void BackClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Back(tab);}
     private void ForwardClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Forward(tab);}
     private void ReloadClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.ReloadStop(tab);}
-    private void RetryClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Navigate(tab,tab.FailedUrl,browserFileIntent:true);}
+    private void RetryClicked(object sender,RoutedEventArgs args) {if(SelectedTab is not {IsExtensionHost:false} tab)return;if(tab.InsecureFallback!=null && !tab.RendererTerminated)host?.OpenInsecureFallback(tab);else host?.Navigate(tab,tab.FailedUrl,browserFileIntent:true);}
     private void EditAddressClicked(object sender,RoutedEventArgs args)=>FocusAddress();
     private void FocusAddress(bool selectAll=true){addressOwner=SelectedTab;AddressBox.Focus(FocusState.Programmatic);if(addressOwner is {IsExtensionHost:false} tab){tab.Editing=true;tab.Draft=AddressBox.Text;}if(selectAll)AddressBox.SelectAll();}
     private void AddressKeyDown(object sender,KeyRoutedEventArgs args)
@@ -201,8 +201,9 @@ public sealed partial class MainWindow : Window
             powerMonitor=new WindowsPowerMonitor(WinRT.Interop.WindowNative.GetWindowHandle(this),QueueMaintenance);
             using(StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.HostConstruction))
             host=new WebKitHost(WinRT.Interop.WindowNative.GetWindowHandle(this),runtime,EngineChanged,extensions,profile?.DirectoryPath,
-                privateFrames:new ExtensionFrameProductionOptions(reviewedBackend),
-                originalPolicies:new ExtensionRootPolicyOptions(reviewedBackend,DeclarativeHeaders:true));
+                // A private window runs no extensions, so it needs none of their page support.
+                privateFrames:PrivateWindowSettings.Active?null:new ExtensionFrameProductionOptions(reviewedBackend),
+                originalPolicies:PrivateWindowSettings.Active?null:new ExtensionRootPolicyOptions(reviewedBackend,DeclarativeHeaders:true));
             using(StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.FeatureAttachment)){
             host.ActivityChanged=QueueMaintenance;
             host.AttachExtensionBrowser(this);
@@ -232,7 +233,10 @@ public sealed partial class MainWindow : Window
             AttachPictureInPictureUI();
             AttachDOMFullscreenUI();
             AttachExternalProtocols();
-            if(profile!=null)host.DownloadDirectory=profile.Settings.DownloadDirectory;
+            host.DownloadsReset=DownloadListChanged;host.SetDarkPages(RootGrid.ActualTheme==ElementTheme.Dark);
+            if(profile!=null){host.DownloadDirectory=profile.Settings.DownloadDirectory;_=InitializeDownloadListAsync(profile,host);}
+            else if(PrivateWindowSettings.Active)host.DownloadDirectory=PrivateWindowSettings.Current.DownloadDirectory;
+            InitializePrivateWindow();ApplyInterfacePreferences();
             host.ContentFocused=tab=>{
                 if(closing || switchingTab || tab.Closed || SelectedTab!=tab)return;
                 var editing=tab.Editing;tab.Editing=false;
@@ -327,6 +331,8 @@ public sealed partial class MainWindow : Window
         ||
         control && shift && !alt && key==0x7B && Environment.GetCommandLineArgs().Contains("--interaction-probe",StringComparer.Ordinal)
         ||
+        control && shift && !alt && key==0x4E
+        ||
         control && !alt && (key is 0x55 or 0x54 or 0x09 or 0x44 or 0x48 or 0x4A or 0x4F || shift && key is 0x41 or 0x42 || !shift && key is 0x50 or 0x4C or 0x57 or 0x52 or 0x46 or 0x30 or 0x60 or 0x6B or 0x6D or 0xBD || key==0xBB)
         || alt && !control && !shift && (key is 0x25 or 0x27)
         || !control && !alt && (key is 0x72 or 0x75 || !shift && key is 0x74 or 0x1B or 0x7A or 0x7B);
@@ -355,6 +361,7 @@ public sealed partial class MainWindow : Window
         else if(control && shift && key==0x42)ShowLibrary();
         else if(control && key==0x54 && shift)ReopenClosedTab();
         else if(control && key==0x54)AddTab();
+        else if(control && shift && key==0x4E)OpenPrivateWindow();
         else if(control && key==0x46)ShowFind();
         else if(control && key is 0xBB or 0x6B)ChangeZoom(1);
         else if(control && key is 0xBD or 0x6D)ChangeZoom(-1);

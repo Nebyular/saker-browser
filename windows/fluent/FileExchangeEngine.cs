@@ -48,7 +48,7 @@ internal sealed class FileSelectionRequest
     }
 }
 
-internal sealed class BrowserDownload
+internal sealed partial class BrowserDownload
 {
     internal long Id;
     internal IntPtr Native;
@@ -173,10 +173,11 @@ internal sealed partial class WebKitHost
                     else NavigationBlocked?.Invoke(tab,"This address type is not supported or needs a direct click. External applications were not opened.");
                     return;
                 }
+                if(HttpsOnly && !nativeDownload && target is {Scheme:"http"} && IsMainFrameAction(action) && UpgradeInsecureNavigation(tab,listener,target))return;
                 if(!FileWK.WKNavigationActionShouldPerformDownload(action) && HoldProductionPrivateFrameNavigation(tab,action,listener,text))return;
                 CaptureExtensionNavigationAction(tab,action);
                 if(FileWK.WKNavigationActionShouldPerformDownload(action)){BeginDownloadNavigation(tab);FileWK.WKFramePolicyListenerDownload(listener);}
-                else FileWK.WKFramePolicyListenerUse(listener);
+                else UsePolicy(action,listener);
             }catch(Exception error){Log.Write("Navigation action policy: "+error.GetType().Name);FileWK.WKFramePolicyListenerIgnore(listener);}
             finally{if(url!=IntPtr.Zero)WK.WKRelease(url);if(request!=IntPtr.Zero)WK.WKRelease(request);}
         };
@@ -234,7 +235,7 @@ internal sealed partial class WebKitHost
     }
     internal void CancelAllFileExchange() {
         foreach(var request in fileRequests.ToArray())request.Complete(null);
-        foreach(var download in downloads.Where(value=>value.IsActive).ToArray())CancelDownload(download);
+        foreach(var download in downloads.Where(value=>value.IsActive).ToArray()){if(download.Transfer!=null)StopTransferKeepingPart(download);else CancelDownload(download);}
     }
     private static string ExternalProtocolSourceDescription(EngineTab tab,IntPtr action)
     {
@@ -292,7 +293,7 @@ internal sealed partial class WebKitHost
             item.Failed=(download,error,resume,info)=>{try{CompleteDownload(current,"Failed",WK.TakeString(WK.WKErrorCopyLocalizedDescription(error)));}catch(Exception failure){Log.Write("Download failure callback: "+failure.GetType().Name);CompleteDownload(current,"Failed","Download failed");}};
             var callbacks=new IntPtr[6];callbacks[2]=Marshal.GetFunctionPointerForDelegate(item.Destination);callbacks[3]=Marshal.GetFunctionPointerForDelegate(item.Written);callbacks[4]=Marshal.GetFunctionPointerForDelegate(item.Finished);callbacks[5]=Marshal.GetFunctionPointerForDelegate(item.Failed);
             var client=new FileWK.DownloadClient {Version=0,Callbacks=callbacks};FileWK.WKDownloadSetClient(native,ref client);
-            downloads.Add(item);while(downloads.Count>100 && downloads.FirstOrDefault(value=>!value.IsActive) is {} old)downloads.Remove(old);
+            downloads.Add(item);while(downloads.Count>100 && downloads.FirstOrDefault(value=>!value.IsActive && !value.IsPaused) is {} old)downloads.Remove(old);
             // Downloads are independent of the originating page after handoff.
             if(tab.FileDownloadNavigation && tab.DownloadReturnGeneration==tab.DocumentGeneration) {
                 tab.Committed=tab.DownloadReturnUrl;tab.Loading=false;tab.Pending=tab.Committed;tab.Error="";
@@ -322,6 +323,7 @@ internal sealed partial class WebKitHost
         }catch(Exception error){item.Error="Download destination unavailable: "+error.Message;return IntPtr.Zero;}
     }
     internal void CancelDownload(BrowserDownload item) {
+        if(CurrentDownload(item) && item.IsPaused){CancelPausedDownload(item);return;}
         if(ReferenceEquals(item.Host,this) && item.IsActive && item.ManagedCancel is {} cancel){if(item.Status!="Cancelling"){item.Status="Cancelling";NotifyDownload(item);cancel();}return;}
         if(!ReferenceEquals(item.Host,this) || !item.IsActive || item.Native==IntPtr.Zero || item.Status=="Cancelling")return;
         item.Status="Cancelling";cancellingDownloads[item.Id]=item;NotifyDownload(item);
@@ -330,8 +332,12 @@ internal sealed partial class WebKitHost
     private void NotifyDownload(BrowserDownload item) {if(!disposed)DownloadChanged?.Invoke(item);}
     private void CompleteDownload(BrowserDownload item,string status,string error) {
         try {
-            if(!item.IsActive)return;
-            item.Status=status;item.Error=error;
+            if(!item.IsActive || item.CheckingPart)return;
+            // Pausing ends the engine's transfer. If the file finished first, it is complete.
+            if(item.Resume is {} point && item.Transfer==null && item.Native!=IntPtr.Zero){
+                if(status=="Completed"){item.Resume=null;DeletePart(point.PartPath);item.Status=status;item.Error=error;}
+                else FinishPause(item,point);
+            }else{item.Status=status;item.Error=error;}
             if(status=="Completed" && item.FilePath!="") {
                 try {
                     // Successful finish follows native file closure. The actual

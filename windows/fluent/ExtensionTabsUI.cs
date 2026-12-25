@@ -112,10 +112,10 @@ public sealed partial class MainWindow : IExtensionTabBrowser
         var item=ExtensionItem(id);
         if(item.Tag is EngineTab {CloseNegotiationPending:true} or EngineTab {ResourceDiscardPending:true})throw new InvalidOperationException("A close or discard decision is pending for this tab.");
         if(item.Tag is DeferredSessionTab deferred && properties.Url==null && properties.Active!=true){
-            if(properties.Pinned is {} pinned){deferred.Session=deferred.Session with {Pinned=pinned};item.IsClosable=!pinned;item.IconSource=pinned?new SymbolIconSource {Symbol=Symbol.Pin}:null;}
+            if(properties.Pinned is {} pinned){deferred.Session=deferred.Session with {Pinned=pinned};item.IsClosable=!pinned;RefreshTabIcons();}
             if(properties.Muted is {} muted)deferred.AudioMuted=muted;
         }else if(item.Tag is ResourceDiscardedTab discarded && properties.Url==null && properties.Active!=true) {
-            if(properties.Pinned is {} pinned){discarded.Session=discarded.Session with {Pinned=pinned};item.IsClosable=!pinned;item.IconSource=pinned?new SymbolIconSource {Symbol=Symbol.Pin}:null;}
+            if(properties.Pinned is {} pinned){discarded.Session=discarded.Session with {Pinned=pinned};item.IsClosable=!pinned;RefreshTabIcons();}
             // There is no live audio source while discarded. Retain the desired
             // flag and apply it before native navigation when the tab restores.
             if(properties.Muted is {} muted)discarded.Snapshot.AudioMuted=muted;

@@ -44,6 +44,7 @@ public sealed partial class MainWindow
     }
     private async Task InitializeProfileAsync()
     {
+        if(PrivateWindowSettings.Active)return;
         // Diagnostics use an ephemeral logical profile: never rewrite normal
         // browsing history/session just because an internal fixture was run.
         var arguments=Environment.GetCommandLineArgs();
@@ -73,7 +74,7 @@ public sealed partial class MainWindow
             using(StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.WebsitePermissionsOpen))permissions=await WebsitePermissionStore.OpenAsync(opened.DirectoryPath);
             if(closing || windowCloseRequested || !ReferenceEquals(profile,previous))return;
             using var publicationWork=StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.ProfilePublication);
-            websitePermissionStore=permissions;profile=opened;published=true;ConfigureProfileTaskbarRelaunch(opened);
+            websitePermissionStore=permissions;profile=opened;published=true;ConfigureProfileTaskbarRelaunch(opened);InitializeSiteIcons(opened);await InitializeInterfacePreferencesAsync(opened);
             await InitializePdfOpenPreferencesAsync(opened);
             if(closing || windowCloseRequested || !ReferenceEquals(profile,opened))return;
             // Publish only on the original live UI/profile continuation. A failed
@@ -125,6 +126,7 @@ public sealed partial class MainWindow
         if(!explicitSearch && !text.Any(char.IsWhiteSpace) && (text.Contains('.') || text.StartsWith("localhost",StringComparison.OrdinalIgnoreCase) || text.StartsWith("127.") || text.StartsWith('['))){url="https://"+text;return true;}
         // Only an explicit submit resolves a query. Rejection retains the draft;
         // no fallback provider or accidental reload sends it somewhere else.
+        if(PrivateWindowSettings.Active)return PrivateWindowSettings.Current.TryResolveSearch(text,out url,out error);
         if(profile==null){error="Search settings are unavailable.";return false;}
         return SearchTemplate.TryResolveQuery(profile.Settings,profile.SearchEngines,text,out url,out error);
     }
@@ -161,8 +163,8 @@ public sealed partial class MainWindow
         var deletionStatus=Label("");if(history)body.Children.Add(deletionStatus);
         void Refresh() {
             results.Items.Clear();
-            if(history)foreach(var entry in profile.QueryHistory(query.Text).Take(200))results.Items.Add(new ListViewItem{Tag=entry,Content=entry.Title+"\n"+entry.Url+"\n"+entry.VisitedUtc.ToLocalTime().ToString("g")});
-            else foreach(var entry in profile.QueryBookmarks(query.Text).Take(200))results.Items.Add(new ListViewItem{Tag=entry,Content=(entry.Folder=="" ? "" : entry.Folder+" / ")+entry.Title+"\n"+entry.Url});
+            if(history)foreach(var entry in profile.QueryHistory(query.Text).Take(200))results.Items.Add(new ListViewItem{Tag=entry,Content=SiteIconRow(entry.Url,entry.Title+"\n"+entry.Url+"\n"+entry.VisitedUtc.ToLocalTime().ToString("g"))});
+            else foreach(var entry in profile.QueryBookmarks(query.Text).Take(200))results.Items.Add(new ListViewItem{Tag=entry,Content=SiteIconRow(entry.Url,(entry.Folder=="" ? "" : entry.Folder+" / ")+entry.Title+"\n"+entry.Url)});
         }
         query.TextChanged+=(_,_)=>Refresh();
         remove.Click+=async(_,_)=>{
@@ -172,7 +174,7 @@ public sealed partial class MainWindow
             remove.IsEnabled=false;deletionStatus.Text="Removing history entry…";
             try{
                 owner.DeleteVisit(visit.Id);await owner.FlushAsync();
-                if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="History entry removed.";Refresh();}
+                if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="History entry removed.";PruneSiteIcons(owner);Refresh();}
             }catch(Exception error){
                 if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="History removal is not complete: "+error.Message;Refresh();}
             }finally{if(!closing && ReferenceEquals(profile,owner))remove.IsEnabled=true;}
@@ -196,7 +198,15 @@ public sealed partial class MainWindow
         var keepHistory=new ToggleSwitch{Header="History retention",OnContent="Keep history until I clear it",OffContent="Remove older visits",IsOn=settings.HistoryRetentionDays==0};
         var retention=new NumberBox{Header="History retention in days",Minimum=1,Maximum=3650,Value=settings.HistoryRetentionDays==0?90:settings.HistoryRetentionDays,IsEnabled=!keepHistory.IsOn,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact};
         keepHistory.Toggled+=(_,_)=>retention.IsEnabled=!keepHistory.IsOn;
-        body.Children.Add(search);body.Children.Add(manageSearch);body.Children.Add(restore);body.Children.Add(download);body.Children.Add(keepHistory);body.Children.Add(retention);
+        var starButton=new ToggleSwitch{Header="Bookmarks button in the toolbar",IsOn=interfacePreferences.ShowBookmarksButton};
+        body.Children.Add(search);body.Children.Add(manageSearch);body.Children.Add(restore);body.Children.Add(starButton);body.Children.Add(download);body.Children.Add(keepHistory);body.Children.Add(retention);
+        var httpsOnly=new ToggleSwitch{Header="HTTPS-only mode",OnContent="Try HTTPS first, and ask before opening an HTTP site",OffContent="Off",IsOn=interfacePreferences.HttpsOnly};
+        var privacyControl=new ToggleSwitch{Header="Ask websites not to sell or share my data",OnContent="On (Global Privacy Control)",OffContent="Off",IsOn=interfacePreferences.GlobalPrivacyControl};
+        var autoplay=new ToggleSwitch{Header="Play media with sound automatically",OnContent="On",OffContent="Wait for a click",IsOn=interfacePreferences.AutoplaySound};
+        var sleepChoices=new[]{0,5,15,30,60,120,240}.Append(interfacePreferences.SleepTabsAfterMinutes).Distinct().Order().ToArray();
+        var sleep=new ComboBox{Header="Put unused tabs to sleep",ItemsSource=sleepChoices.Select(value=>value==0?"Never":value<60?"After "+value+" minutes":value==60?"After 1 hour":value%60==0?"After "+value/60+" hours":"After "+value+" minutes").ToArray(),SelectedIndex=Array.IndexOf(sleepChoices,interfacePreferences.SleepTabsAfterMinutes),HorizontalAlignment=HorizontalAlignment.Stretch};
+        body.Children.Add(httpsOnly);body.Children.Add(privacyControl);body.Children.Add(autoplay);body.Children.Add(sleep);
+        body.Children.Add(Label("Sleeping tabs free memory and load again when selected. Tabs playing media, or with unsaved form entries, stay awake. With battery saver on, unused tabs sleep after 5 minutes."));
         body.Children.Add(Label("Searches are sent only when submitted. Restore recovers addresses and zoom; unsaved form contents are not restored."));
         var setup=new Button{Content="Set up browser…"};var profiles=new Button{Content="Profiles…"};
         body.Children.Add(setup);body.Children.Add(profiles);
@@ -226,7 +236,7 @@ public sealed partial class MainWindow
                 }
                 // Publication precedes persistence. A failed write keeps the
                 // applied values; Retry saving only flushes that committed state.
-                await owner.FlushAsync();
+                await owner.FlushAsync();await SaveInterfacePreferencesAsync(owner,interfacePreferences with{ShowBookmarksButton=starButton.IsOn,HttpsOnly=httpsOnly.IsOn,GlobalPrivacyControl=privacyControl.IsOn,AutoplaySound=autoplay.IsOn,SleepTabsAfterMinutes=sleepChoices[Math.Max(0,sleep.SelectedIndex)]});
             }
             catch(Exception error){args.Cancel=true;dialog.PrimaryButtonText=committed?"Retry saving":"Save";status.Text=(committed?"Settings were applied, but could not be saved. Retry saving or close and try again later. ":"")+error.Message;}
             finally{deferral.Complete();}
@@ -245,7 +255,7 @@ public sealed partial class MainWindow
         var dialog=new ContentDialog{Title="Clear browsing history?",Content="Remove saved page visits from this profile. Bookmarks, website cookies and downloaded files are retained.",PrimaryButtonText="Clear history",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
         if(await ShowAppDialogAsync(dialog)!=ContentDialogResult.Primary || closing || !ReferenceEquals(profile,owner))return;
         try{
-            owner.ClearHistory();StatusText.Text="Clearing browsing history…";
+            owner.ClearHistory();PruneSiteIcons(owner);StatusText.Text="Clearing browsing history…";
             await owner.FlushAsync();
             if(!closing && ReferenceEquals(profile,owner))StatusText.Text="Browsing history cleared.";
         }catch(Exception error){if(!closing && ReferenceEquals(profile,owner))StatusText.Text="History clearing is not complete: "+error.Message;}
@@ -260,16 +270,18 @@ public sealed partial class MainWindow
         if(profile==null || host==null || closing)return;var owner=profile;var engine=host;
         var body=Form();body.Children.Add(Label("Clear selected categories for all sites and all time in this profile. Reload open pages afterward. Bookmarks and downloaded files are retained."));
         var history=new CheckBox{Content="Browsing history",IsChecked=true};
+        var downloadEntries=new CheckBox{Content="Downloads list (the files are kept)",IsChecked=true};
         var cookies=new CheckBox{Content="Cookies (sign out of websites)"};
         var storage=new CheckBox{Content="Website storage and service workers"};
         var cache=new CheckBox{Content="Cached pages and resources"};
         var addresses=new CheckBox{Content="Saved addresses and contact details"};
         var formValues=new CheckBox{Content="Saved form values",IsChecked=false};
-        body.Children.Add(history);body.Children.Add(cookies);body.Children.Add(storage);body.Children.Add(cache);body.Children.Add(addresses);body.Children.Add(formValues);
+        body.Children.Add(history);body.Children.Add(downloadEntries);body.Children.Add(cookies);body.Children.Add(storage);body.Children.Add(cache);body.Children.Add(addresses);body.Children.Add(formValues);
         if(await ShowAppDialogAsync(new ContentDialog{Title="Clear browsing data",Content=body,PrimaryButtonText="Clear selected",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close})!=ContentDialogResult.Primary)return;
         if(closing || !ReferenceEquals(profile,owner) || !ReferenceEquals(host,engine))return;
         try {
-            if(history.IsChecked==true)owner.ClearHistory();
+            if(history.IsChecked==true){owner.ClearHistory();PruneSiteIcons(owner);}
+            if(downloadEntries.IsChecked==true)engine.RemoveFinishedDownloads();
             if(addresses.IsChecked==true || formValues.IsChecked==true)await owner.ClearSecureDataAsync(false,false,addresses.IsChecked==true,formValues.IsChecked==true);
             await owner.FlushAsync();if(closing || !ReferenceEquals(host,engine))return;
             WebsiteDataCategory categories=0;

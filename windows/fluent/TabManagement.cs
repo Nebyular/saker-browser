@@ -11,7 +11,7 @@ public sealed partial class MainWindow
     private TabViewItem? bulkCloseReturnTab;
     private void ConfigureTabItem(TabViewItem item,EngineTab tab)
     {
-        item.IsClosable=!tab.Pinned;item.IconSource=tab.Pinned?new SymbolIconSource {Symbol=Symbol.Pin}:null;
+        item.IsClosable=!tab.Pinned;ShowTabIcon(item,tab.Committed.Length!=0?tab.Committed:tab.Pending,tab.Pinned);
         ConfigureLogicalTabItem(item);
     }
     private void ConfigureLogicalTabItem(TabViewItem item)=>ConfigureTabContextMenu(item);
@@ -26,7 +26,7 @@ public sealed partial class MainWindow
         if(!CanChangeLogicalTabPinned(item))return;
         var changed=LogicalSessionTab(item)?.Pinned!=pinned;
         if(item.Tag is EngineTab tab)tab.Pinned=pinned;else if(item.Tag is DeferredSessionTab record)record.Session=record.Session with {Pinned=pinned};
-        item.IsClosable=!pinned;item.IconSource=pinned ? new SymbolIconSource{Symbol=Symbol.Pin} : null;
+        item.IsClosable=!pinned;RefreshTabIcons();
         if(changed){SaveSessionSnapshot();PublishExtensionTabState();}
         UpdateCommandState();if(ReferenceEquals(BrowserTabs.SelectedItem,item) && SelectedTab is {} selected)QueueSelectedFocus(selected);
     }

@@ -67,7 +67,7 @@ public sealed partial class MainWindow
     private void ConfigureDeferredSessionItem(TabViewItem item,DeferredSessionTab record)
     {
         item.Header=record.Session.Title==""?WebKitHost.Fallback(record.Session.Url):record.Session.Title;
-        item.IsClosable=!record.Session.Pinned;item.IconSource=record.Session.Pinned?new SymbolIconSource {Symbol=Symbol.Pin}:null;
+        item.IsClosable=!record.Session.Pinned;ShowTabIcon(item,record.Session.Url,record.Session.Pinned);
         ToolTipService.SetToolTip(item,item.Header);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,(string)item.Header);
         ConfigureLogicalTabItem(item);
     }

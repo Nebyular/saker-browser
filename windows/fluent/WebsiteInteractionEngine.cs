@@ -139,7 +139,7 @@ internal sealed partial class WebKitHost
             });
             owned=IntPtr.Zero;dialogRequests.Add(request);
             Log.Write("Script dialog requested id="+request.Id+" kind="+kind+" tab="+tab.Id);
-            if(DialogRequested==null)request.Complete(false);else DialogRequested(request);
+            if(DialogRequested==null || isClose && tab.AutomaticSleepPending)request.Complete(false);else DialogRequested(request);
         } catch(Exception error) {
             Log.Write("Script dialog callback: "+error);
             try {if(request!=null)request.Complete(false);else if(owned!=IntPtr.Zero)ScriptDialogRequest.CompleteNative(kind,owned,false);}catch(Exception cleanup){Log.Write("Script dialog fallback: "+cleanup);}

@@ -42,7 +42,8 @@ public sealed partial class MainWindow
     }
     private bool HandleResourceCloseCancelled(EngineTab tab) {
         if(!tab.ResourceDiscardPending)return false;
-        tab.ResourceDiscardPending=false;if(!closing){StatusText.Text="Discard cancelled; the live page was retained.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
+        tab.ResourceDiscardPending=false;var automatic=tab.AutomaticSleepPending;tab.AutomaticSleepPending=false;tab.LastUsedTick=Environment.TickCount64;
+        if(!closing){if(!automatic)StatusText.Text="Discard cancelled; the live page was retained.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
         CancelExtensionRecycle("A page asked to stay. Extension changes apply after a restart.",false);return true;
     }
     private void CommitResourceDiscard(EngineTab tab) {
@@ -51,7 +52,7 @@ public sealed partial class MainWindow
             var currentUrl=WebKitHost.RecoverableUrl(tab);
             var session=new SessionTab(currentUrl,tab.Zoom,tab.Title,tab.Pinned,host.BrowserFileIntentSnapshot(tab,currentUrl));
             var record=new ResourceDiscardedTab(host.CaptureAndDiscard(tab),session);discardedResourceTabs.Add(record);
-            items.Remove(tab);recordedVisits.Remove(tab);restoreZoom.Remove(tab);item.Tag=record;item.Header=session.Title+" — discarded";
+            items.Remove(tab);recordedVisits.Remove(tab);restoreZoom.Remove(tab);item.Tag=record;item.Header=session.Title+(tab.AutomaticSleepPending?" — asleep":" — discarded");
             var flyout=new MenuFlyout {ShouldConstrainToRootBounds=false};var restore=new MenuFlyoutItem {Text="Restore tab"};
             // Restoring replaces ContextFlyout; closing removes its anchor.
             // Defer both until dismissal and keep the captured record identity.
@@ -63,7 +64,7 @@ public sealed partial class MainWindow
             flyout.Closed+=(_,_)=>TrackChromeFlyout(flyout,false);
             host.UpdateVisibility();RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();
             PublishExtensionTabState();
-            if(!windowCloseRequested)discardedResourceRestoreButton?.Focus(FocusState.Programmatic);
+            if(!windowCloseRequested && !tab.AutomaticSleepPending)discardedResourceRestoreButton?.Focus(FocusState.Programmatic);
             Log.Write("Native view discarded tab="+tab.Id+"; session snapshot retained");
             if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);
             ExtensionRecycleTabDiscarded();

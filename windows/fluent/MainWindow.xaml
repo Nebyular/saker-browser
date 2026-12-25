@@ -34,7 +34,8 @@
       <Button x:Name="BackButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="0" Click="BackClicked" IsEnabled="False" ToolTipService.ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back"><FontIcon Glyph="&#xE72B;" FontSize="16" /></Button>
       <Button x:Name="ForwardButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="1" Click="ForwardClicked" IsEnabled="False" ToolTipService.ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward"><FontIcon Glyph="&#xE72A;" FontSize="16" /></Button>
       <Button x:Name="ReloadButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="2" Click="ReloadClicked" ToolTipService.ToolTip="Reload" AutomationProperties.Name="Reload"><FontIcon x:Name="ReloadIcon" Glyph="&#xE72C;" FontSize="16" /></Button>
-      <Grid Grid.Column="3" ColumnDefinitions="36,*" ColumnSpacing="4">
+      <Grid Grid.Column="3" ColumnDefinitions="36,*,Auto" ColumnSpacing="4">
+        <TextBlock x:Name="PrivateLabel" Grid.Column="2" Text="Private" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0" Visibility="Collapsed" ToolTipService.ToolTip="Private window: history, cookies and website data are gone when you close it" />
         <Button x:Name="SiteInformationButton" Grid.Column="0" Style="{StaticResource BrowserIconButtonStyle}" Click="SiteInformationClicked" AutomationProperties.Name="Site information and website permissions" ToolTipService.ToolTip="Site information and website permissions"><FontIcon Glyph="&#xE946;" FontSize="16" /></Button>
         <TextBox x:Name="AddressBox" Grid.Column="1" PlaceholderText="Enter website address" MinHeight="36" CornerRadius="8" VerticalAlignment="Center" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" KeyDown="AddressKeyDown" GotFocus="AddressGotFocus" LostFocus="AddressLostFocus" AutomationProperties.Name="Address" />
         <Button x:Name="PictureInPictureButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Style="{StaticResource BrowserIconButtonStyle}" Visibility="Collapsed" Click="PictureInPictureClicked" AutomationProperties.Name="Open video in picture-in-picture" ToolTipService.ToolTip="Picture-in-picture"><FontIcon Glyph="&#xE8A7;" FontSize="16" /></Button>
@@ -50,21 +51,21 @@
           </StackPanel>
         </Flyout></Button.Flyout>
       </Button>
-      <Button x:Name="DownloadsButton" Grid.Column="6" Style="{StaticResource BrowserIconButtonStyle}" AutomationProperties.Name="Downloads, this session" ToolTipService.ToolTip="Downloads for this session">
+      <Button x:Name="DownloadsButton" Grid.Column="6" Style="{StaticResource BrowserIconButtonStyle}" AutomationProperties.Name="Downloads" ToolTipService.ToolTip="Downloads">
         <Grid Width="28" Height="28" IsHitTestVisible="False"><FontIcon Glyph="&#xE896;" FontSize="16" /><ProgressRing x:Name="DownloadActivityRing" Width="28" Height="28" IsActive="False" Visibility="Collapsed" /></Grid>
         <Button.Flyout><Flyout x:Name="DownloadsFlyout" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="DownloadsFlyoutOpening" Closed="DownloadsFlyoutClosed">
           <StackPanel Width="360" Spacing="8">
             <TextBlock Text="Downloads" Style="{ThemeResource SubtitleTextBlockStyle}" Margin="4,0,4,0" />
-            <TextBlock x:Name="DownloadSessionSummary" Text="No downloads this session." TextWrapping="Wrap" Margin="4,0,4,4" />
+            <TextBlock x:Name="DownloadSessionSummary" Text="No downloads." TextWrapping="Wrap" Margin="4,0,4,4" />
             <ScrollViewer MaxHeight="440" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DownloadSessionRows" /></ScrollViewer>
             <TextBlock x:Name="DownloadSessionLimit" TextWrapping="Wrap" Visibility="Collapsed" Margin="4,0" />
-            <Button x:Name="AllSessionDownloadsButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ShowAllSessionDownloads" AutomationProperties.Name="View all session downloads, Control J" Content="View all downloads (Ctrl+J)" />
+            <Button x:Name="AllSessionDownloadsButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ShowAllSessionDownloads" AutomationProperties.Name="View all downloads, Control J" Content="View all downloads (Ctrl+J)" />
           </StackPanel>
         </Flyout></Button.Flyout>
       </Button>
       <Button x:Name="ExtensionStoreInstallButton" Grid.Column="7" Style="{StaticResource AccentButtonStyle}" Height="36" Padding="12,0" VerticalAlignment="Center" Visibility="Collapsed" Content="Install extension" Click="InstallFromExtensionStore" AutomationProperties.Name="Install from Firefox Add-ons" ToolTipService.ToolTip="Review and install this Firefox add-on" />
-      <Button x:Name="LibraryButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="8" AutomationProperties.Name="Library" ToolTipService.ToolTip="Library: bookmarks, history and downloads">
-        <FontIcon Glyph="&#xE8F1;" FontSize="16" />
+      <Button x:Name="LibraryButton" Style="{StaticResource BrowserIconButtonStyle}" Grid.Column="8" AutomationProperties.Name="Bookmarks and library" ToolTipService.ToolTip="Bookmarks, history and Reading List">
+        <FontIcon Glyph="&#xE734;" FontSize="16" />
         <Button.Flyout><MenuFlyout x:Name="LibraryMenu" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="LibraryMenuOpening" Closed="ToolbarMenuClosed">
           <MenuFlyoutItem x:Name="LibraryBookmarkMenuItem" Text="Bookmark this page" KeyboardAcceleratorTextOverride="Ctrl+D" Click="MenuBookmark" />
           <MenuFlyoutItem x:Name="LibraryAddReadingListMenuItem" Text="Add page to Reading List" Click="MenuAddReadingList" />
@@ -72,15 +73,6 @@
           <MenuFlyoutItem Text="Bookmarks" KeyboardAcceleratorTextOverride="Ctrl+Shift+B" Click="MenuBookmarks" />
           <MenuFlyoutItem Text="History" KeyboardAcceleratorTextOverride="Ctrl+H" Click="MenuHistory" />
           <MenuFlyoutItem Text="Reading List" Click="MenuReadingList" />
-          <MenuFlyoutItem Text="Import browser data…" Click="MenuImportBrowserData" />
-          <MenuFlyoutItem Text="Imported sessions…" Click="MenuImportedSessions" />
-          <MenuFlyoutItem Text="Imported download history…" Click="MenuImportedDownloads" />
-          <MenuFlyoutItem Text="Password manager…" Click="MenuPasswordManager" />
-          <MenuFlyoutItem Text="Profiles…" Click="MenuProfiles" />
-          <MenuFlyoutItem Text="Set up browser…" Click="MenuFirstLaunchSetup" />
-          <MenuFlyoutItem Text="Saved addresses and contacts…" Click="MenuSavedAddresses" />
-          <MenuFlyoutItem x:Name="LibrarySavedFormValuesMenuItem" Text="Saved form values…" Click="MenuSavedFormValues" IsEnabled="False" />
-          <MenuFlyoutItem x:Name="LibraryFillFormValueMenuItem" Text="Fill saved form value…" Click="MenuFillFormValue" IsEnabled="False" />
           <MenuFlyoutItem x:Name="LibraryDownloadsMenuItem" Text="Downloads" KeyboardAcceleratorTextOverride="Ctrl+J" Click="MenuDownloads" />
         </MenuFlyout></Button.Flyout>
       </Button>
@@ -98,6 +90,7 @@
         <Grid Width="28" Height="28"><FontIcon Glyph="&#xE712;" FontSize="16" /><Border x:Name="SakerUpdateBadge" Width="6" Height="6" CornerRadius="3" Background="{ThemeResource AccentFillColorDefaultBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,2,0" Visibility="Collapsed" IsHitTestVisible="False" /></Grid>
         <Button.Flyout><MenuFlyout x:Name="BrowserMenu" ShouldConstrainToRootBounds="False" Placement="BottomEdgeAlignedRight" Opening="BrowserMenuOpening" Closed="BrowserMenuClosed">
           <MenuFlyoutItem Text="New tab" KeyboardAcceleratorTextOverride="Ctrl+T" Click="MenuNewTab" />
+          <MenuFlyoutItem Text="New private window" KeyboardAcceleratorTextOverride="Ctrl+Shift+N" Click="MenuNewPrivateWindow" />
           <MenuFlyoutSubItem Text="Tabs">
             <MenuFlyoutItem x:Name="DuplicateTabMenuItem" Text="Duplicate tab" Click="MenuDuplicate" />
             <MenuFlyoutItem x:Name="PinTabMenuItem" Text="Pin tab" Click="MenuPinTab" />

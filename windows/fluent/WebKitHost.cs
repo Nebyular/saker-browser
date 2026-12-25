@@ -146,8 +146,9 @@ internal sealed partial class WebKitHost : IDisposable
             NativeWindow.SetWindowPos(window,IntPtr.Zero,0,0,0,0,0x1|0x2|0x4|0x10|0x20);
         }
         Log.Write("Native composition probe="+(nativeProbe=="" ? "none" : nativeProbe));
-        var dataConfig=WK.WKWebsiteDataStoreConfigurationCreate();
-        try {if(profileDirectory!=null)ProfileWebsiteData.Configure(dataConfig,profileDirectory);store=WK.WKWebsiteDataStoreCreateWithConfiguration(dataConfig);} finally {WK.WKRelease(dataConfig);}
+        if(PrivateWindowSettings.Active)store=WKWebsiteDataStoreCreateNonPersistentDataStore();
+        else{var dataConfig=WK.WKWebsiteDataStoreConfigurationCreate();
+        try {if(profileDirectory!=null)ProfileWebsiteData.Configure(dataConfig,profileDirectory);store=WK.WKWebsiteDataStoreCreateWithConfiguration(dataConfig);} finally {WK.WKRelease(dataConfig);}}
         var config=WK.WKContextConfigurationCreate();
         try {
             if(extensions!=null && !ExtensionHostBridge.ConfigureContextConfiguration(config,Path.Combine(AppContext.BaseDirectory,"FluentExtensionAdapter.dll")))Log.Write("Extension adapter unavailable; local packages remain inactive");
@@ -160,6 +161,7 @@ internal sealed partial class WebKitHost : IDisposable
         // ordinary and packaged pages; no timer-based extension polyfill.
         var idleFeature=WK.WKStringCreateWithUTF8CString(Encoding.UTF8.GetBytes("RequestIdleCallbackEnabled\0"));
         try{WK.WKPreferencesSetExperimentalFeatureForKey(preferences,true,idleFeature);}finally{WK.WKRelease(idleFeature);}
+        ConfigureWebFeatures();
         ConfigureBrowserInputPickerPreferences();
         ConfigureProductionPrivateFramePreferences(preferences,extensions,privateFrames);
         if(privateFrameOptions!=null)InstallNativeInvalidMessageDiagnostics();
@@ -211,7 +213,7 @@ internal sealed partial class WebKitHost : IDisposable
         using var creation=extensionBridge?.ReserveCreationPage(extensionPage,tab.ExtensionTabId,extensionWindowId);
         var config=suppliedConfiguration==IntPtr.Zero ? WK.WKPageConfigurationCreate() : suppliedConfiguration;
         try {
-            if(suppliedConfiguration==IntPtr.Zero){WK.WKPageConfigurationSetContext(config,context);WK.WKPageConfigurationSetWebsiteDataStore(config,extensionStore==IntPtr.Zero?store:extensionStore);WK.WKPageConfigurationSetPreferences(config,preferences);}
+            if(suppliedConfiguration==IntPtr.Zero){WK.WKPageConfigurationSetContext(config,context);WK.WKPageConfigurationSetWebsiteDataStore(config,extensionStore==IntPtr.Zero?store:extensionStore);WK.WKPageConfigurationSetPreferences(config,preferences);if(!extensionPage)SetDefaultPagePolicies(config);}
             if(privateFamily!=null){var related=PrivateViewAnchor(privateFamily);if(related!=IntPtr.Zero)PrivateViewNative.WKPageConfigurationSetRelatedPage(config,related);}
             // The complete native plan/role exists before initial frame creation,
             // including an engine-supplied related configuration.
@@ -264,14 +266,14 @@ internal sealed partial class WebKitHost : IDisposable
             if(tab.Stopped && (n==IntPtr.Zero || n==tab.Navigation))return;
             RetireDOMFullscreen(tab);ClosePictureInPicture(tab);tab.DocumentGeneration++;CancelTabRequests(tab,"Navigation changed");tab.RendererTerminated=false;tab.FileDownloadNavigation=false;tab.PolicyNavigationIgnored=false;
             InvalidateFindForNavigation(tab);
-            tab.Stopped=false;tab.Navigation=n;tab.Loading=true;tab.Error="";
+            ApplyDarkPage(tab);tab.Stopped=false;tab.Navigation=n;tab.Loading=true;tab.Error="";tab.InsecureFallback=null;
             var active=WK.ActiveUrl(p);if(active!="")tab.Pending=active;changed(tab);
         });
         // A page the engine could not retire may not get a document (OF3): a commit
         // that arrives after the refusal is stopped and not shown (nor reported to
         // extensions, OF7). The engine has made the document anyway, so the tab is
         // closed (queued, OF3 option c).
-        tab.CommittedCallback=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n) || tab.Stopped)return;if(Unretired(tab)){WK.WKPageStopLoading(tab.Page);Log.Write("Commit refused for a page that could not be retired tab="+tab.Id);QueueRefusedTabClose(tab);changed(tab);return;}tab.Committed=WK.CommittedUrl(p);tab.Pending=tab.Committed;tab.Title=Fallback(tab.Committed);AttachDOMFullscreen(tab);Log.Write("Commit tab="+tab.Id+" url="+SafeUrl(tab.Committed));changed(tab);});
+        tab.CommittedCallback=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n) || tab.Stopped)return;if(Unretired(tab)){WK.WKPageStopLoading(tab.Page);Log.Write("Commit refused for a page that could not be retired tab="+tab.Id);QueueRefusedTabClose(tab);changed(tab);return;}tab.Committed=WK.CommittedUrl(p);ApplyDarkPage(tab);tab.UpgradedFrom=null;tab.Pending=tab.Committed;tab.Title=Fallback(tab.Committed);AttachDOMFullscreen(tab);Log.Write("Commit tab="+tab.Id+" url="+SafeUrl(tab.Committed));changed(tab);});
         tab.Finished=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n) || tab.RendererTerminated)return;if(Unretired(tab)){changed(tab);return;}tab.Loading=false;AttachDOMFullscreen(tab);changed(tab);});
         tab.Failed=(p,n,e,u,i)=>Safe(tab,()=> {
             if(Stale(tab,n) || tab.RendererTerminated)return;
@@ -281,7 +283,7 @@ internal sealed partial class WebKitHost : IDisposable
             tab.Loading=false;
             if((tab.FileDownloadNavigation || tab.PolicyNavigationIgnored) && WK.WKErrorGetErrorCode(e)==102){tab.Pending=tab.Committed;tab.Error="";changed(tab);return;}
             if(tab.Stopped) {changed(tab);return;}
-            tab.FailedUrl=tab.Pending;tab.Error=WK.TakeString(WK.WKErrorCopyLocalizedDescription(e))+" ("+WK.WKErrorGetErrorCode(e)+")";
+            tab.FailedUrl=tab.Pending;var domain=WK.TakeString(WK.WKErrorCopyDomain(e));var code=WK.WKErrorGetErrorCode(e);tab.Error=LoadErrorText(domain,code,tab.FailedUrl,WK.TakeString(WK.WKErrorCopyLocalizedDescription(e)));ExplainFailedUpgrade(tab);ExplainCertificate(tab,domain,code);
             Log.Write("Navigation failed tab="+tab.Id+" "+tab.Error);changed(tab);
         });
         // The refused document of an unretired page changes no tab state (OF10).
@@ -489,7 +491,7 @@ internal sealed partial class WebKitHost : IDisposable
         }
         BeginDocumentChange(tab,"Navigation requested");tab.RendererTerminated=false;
         AttachNetworkBroker(tab);
-        tab.Editing=false;tab.Pending=uri.AbsoluteUri;tab.Draft=uri.AbsoluteUri=="about:blank" ? "" : uri.AbsoluteUri;tab.Error="";tab.FailedUrl="";tab.Stopped=false;tab.Loading=true;tab.Navigation=IntPtr.Zero;
+        tab.Editing=false;tab.Pending=uri.AbsoluteUri;tab.Draft=uri.AbsoluteUri=="about:blank" ? "" : uri.AbsoluteUri;tab.Error="";tab.FailedUrl="";tab.InsecureFallback=null;tab.UpgradedFrom=null;tab.Stopped=false;tab.Loading=true;tab.Navigation=IntPtr.Zero;
         var url=WK.WKURLCreateWithUTF8CString(Encoding.UTF8.GetBytes(uri.AbsoluteUri+"\0"));
         try {
             if(uri.IsFile){
@@ -816,7 +818,7 @@ internal sealed partial class WebKitHost : IDisposable
     }
     public void Dispose()
     {
-        if(disposed)return;AssertProductionPrivateFramesDrained();DisposeDOMFullscreen();DisposeStartupProtection();DisposeTabPresentations();DetachChromeMenuDismissal();extensionRuntime?.Dispose();extensionRuntime=null;DisposeOriginalExtensionPolicies();DisposeFileExchange();DisposeWebsitePermissions();DisposeBrowserPrinting();disposed=true;foreach(var tab in tabs.ToArray())CloseTab(tab);reservedSessionTabIds.Clear();
+        if(disposed)return;AssertProductionPrivateFramesDrained();RetireSiteIconDecoder();DisposeDOMFullscreen();DisposeStartupProtection();DisposeTabPresentations();DetachChromeMenuDismissal();extensionRuntime?.Dispose();extensionRuntime=null;DisposeOriginalExtensionPolicies();DisposeFileExchange();DisposeWebsitePermissions();DisposeBrowserPrinting();disposed=true;foreach(var tab in tabs.ToArray())CloseTab(tab);reservedSessionTabIds.Clear();
         if(container!=IntPtr.Zero)WK.DestroyWindow(container);
         extensionResourceScheme?.Dispose();extensionResourceScheme=null;
         extensionHTTPAuthentication?.Dispose();extensionHTTPAuthentication=null;

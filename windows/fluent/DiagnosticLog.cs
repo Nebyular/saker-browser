@@ -21,7 +21,8 @@ internal static class Log
     }
     internal static void Write(string text)
     {
-        if(stopping)return;
+        // A private window leaves no trace of the addresses it opened.
+        if(stopping || PrivateWindowSettings.Active)return;
         // Diagnostics must not block page input or grow without bound.
         var entry=DateTime.UtcNow.ToString("o")+" "+(text.Length>16384 ? text[..16384]+" [truncated]" : text);
         try {if(!queue.TryAdd(entry))Interlocked.Increment(ref dropped);}catch(InvalidOperationException) { }
@@ -35,6 +36,7 @@ internal static class Log
             // GetThreadInformation does not document querying PowerThrottling;
             // report the documented setter result, not an unsupported readback.
             WriterEcoQoSEnabled=tagged;
+            if(PrivateWindowSettings.Active)return;
             Directory.CreateDirectory(Folder);
             using var output=new StreamWriter(new FileStream(FilePath,FileMode.Append,FileAccess.Write,FileShare.ReadWrite),new UTF8Encoding(false));
             output.WriteLine(DateTime.UtcNow.ToString("o")+$" Dedicated diagnostic writer EcoQoS accepted={tagged} error={error}; UI/helper QoS unchanged");

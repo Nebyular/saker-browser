@@ -107,8 +107,32 @@ features:
     description: A downloads panel with progress, retry, cancel, copy link and show in folder.
     scope: shared
     priority: must
-    windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). The list covers the current session; imported download history is a separate archive."}
-    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). The list covers the current session; a private window's downloads show only in that window. Settings › General › Ask where to save each file (not yet tried in the running app) (test record 2026-12-10-m33-0.1.1.md)."}
+    windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). Downloads pause and resume, also after restarting Saker, when the server supports it; a file that changed on the server starts again. The list is kept between launches; Remove takes one item off it and Delete file moves the file to the Recycle Bin (checked 2026-12-25 with a development build in a Windows 11 virtual machine). Resuming sends no cookies, so downloads that need a sign-in cannot pause."}
+    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). Remove takes one item off the list and Delete File moves a finished file to the Trash (unit test; not yet clicked in the running app). A toolbar button with a progress ring, a panel with speed and time left, and a searchable Downloads window; the list is kept between launches as long as history. Downloads pause and resume, also after quitting or a crash, when the server supports it; Saker asks for the rest itself and checks that the parts fit (test record 2026-12-25-m36-menu-icons-downloads-remote.md). A private window's downloads show only in that window. Settings › General › Ask where to save each file (not yet tried in the running app) (test record 2026-12-10-m33-0.1.1.md)."}
+  - id: browsing.menu
+    area: browsing
+    title: Browser menu
+    description: A menu in the toolbar with windows, tabs, lists, page actions, sync and settings.
+    scope: shared
+    priority: should
+    windows: {status: done, notes: "At the end of the toolbar. The star button beside it opens bookmarks and the library and can be turned off in Settings (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
+    macos: {status: done, notes: "At the end of the toolbar, with the same commands as the menu bar. The Favourites (star), Downloads and Saker Sync buttons beside it can be turned off in Settings › Appearance (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
+  - id: browsing.site-icons
+    area: browsing
+    title: Website icons
+    description: Show each website's icon on its tabs and in favourites, history and lists.
+    scope: shared
+    priority: must
+    windows: {status: done, notes: "On tabs, in bookmarks and in history. PNG, SVG and strict sites such as GitHub work; a broken icon shows a globe. Icons are decoded in a separate web view, kept in the profile as plain pixels for seven days, and removed with the history and bookmarks they belong to; private windows save none (checked 2026-12-25 with a development build in a Windows 11 virtual machine). On plain HTTP, a site whose own rules block icon loading shows a globe."}
+    macos: {status: done, notes: "On tabs, the start page, favourites, history and the website data list. Icons are drawn in a separate web view without network access and kept in the profile as plain pixels; they go when the site leaves history and favourites, and private windows save none (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
+  - id: browsing.file-servers
+    area: browsing
+    title: FTP, FTPS and SFTP servers
+    description: Browse folders on FTP, FTPS and SFTP servers and download files from them.
+    scope: shared
+    priority: later
+    windows: {status: planned}
+    macos: {status: done, notes: "Folder lists with sorting, search, Back and Forward; password or, for SFTP, key sign-in, never saved; downloads that pause and resume. SFTP uses macOS's own ssh and shows a new server's fingerprint first; a changed one is refused. FTPS needs a certificate the Mac trusts, and FTP is marked Not encrypted. Reading only: no uploads (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
   - id: browsing.uploads
     area: browsing
     title: File uploads
@@ -207,7 +231,7 @@ features:
     description: Unused tabs are put to sleep to save memory and power, and wake when you return.
     scope: shared
     priority: must
-    windows: {status: partial, notes: "Manual discard/restore with activity guards only; automatic sleeping is not built (implemented-capabilities.md B29, resource-controls.md, performance-and-power.md)."}
+    windows: {status: done, notes: "Manual sleep, and automatic sleep of tabs unused for a set time (60 minutes by default, 5 with battery saver). Tabs playing media or with unsaved form entries stay awake. An idle tab slept and loaded again when selected (checked 2026-12-25 with a development build in a Windows 11 virtual machine); battery saver not tried."}
     macos: {status: done, notes: "Sleep Tab, and automatic sleeping of background tabs unused for a set time (60 minutes by default); tabs playing media stay awake (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: tabs.reopen
     area: tabs
@@ -411,7 +435,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "No automatic telemetry, upload or log attachment (saker-feedback.md)."}
-    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md). The one exception is the padlock's Check Encryption, which, when clicked, opens a cookie-free connection to the site on screen to read its TLS version (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
+    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md). The one exception is the padlock's Check Encryption, which, when clicked, opens a cookie-free connection to the site on screen to read its TLS version (test record 2026-12-13-m34-profiles-tls-default-browser.md). A page's icon is asked for as part of the page; an icon on another server only over HTTPS and without cookies (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
     privacy: No analytics or usage pings.
   - id: privacy.crash-reports
     area: privacy
@@ -428,7 +452,7 @@ features:
     description: Block cookies from sites other than the one you are visiting.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: done, engine: own-webkit, notes: "A cross-site frame could not set or read cookies (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
     macos: {status: done, engine: system-webkit, notes: "A cross-site iframe cannot set or read cookies (test record 2026-11-29-m7-capabilities.md)."}
   - id: privacy.partitioning
     area: privacy
@@ -436,7 +460,7 @@ features:
     description: Embedded sites get separate storage on each site, so they cannot track you across sites.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: done, engine: own-webkit, notes: "A cross-site frame gets its own temporary local storage, not what the same site saved when open itself (checked 2026-12-25 with a development build in a Windows 11 virtual machine). Other kinds of storage not measured."}
     macos: {status: done, engine: system-webkit, notes: "Cross-site iframe storage is partitioned from the same site at top level (test record 2026-11-29-m7-capabilities.md)."}
   - id: privacy.tracking-protection
     area: privacy
@@ -461,7 +485,7 @@ features:
     scope: shared
     priority: should
     spec: https://privacycg.github.io/gpc-spec/
-    windows: {status: planned}
+    windows: {status: done, notes: "On by default, with a switch in Settings: HTTPS requests carry Sec-GPC and navigator.globalPrivacyControl is true (checked 2026-12-25 with a development build in a Windows 11 virtual machine). WebKit does not send the header over plain HTTP."}
     macos: {status: done, engine: system-webkit, notes: "Settings › Privacy & Security › Ask websites not to sell or share my data, on by default: requests carry Sec-GPC: 1 and navigator.globalPrivacyControl is true, through the system WebKit's own setting (test record 2026-12-01-m18-measure-privacy-access.md)."}
   - id: privacy.referrer
     area: privacy
@@ -477,7 +501,7 @@ features:
     description: Browse without saving history, cookies or site data after the window closes.
     scope: shared
     priority: must
-    windows: {status: planned, notes: "Needs non-persistent data stores per private window and a private-window mode (gap-analysis.md)."}
+    windows: {status: partial, notes: "Ctrl+Shift+N opens a separate Saker process with in-memory website data and no profile, history or log. Cookies did not carry over from the normal window or between private windows (checked 2026-12-25 with a development build in a Windows 11 virtual machine). Not yet tried in an installed build."}
     macos: {status: done, engine: system-webkit, notes: "⇧⌘N; each private window has its own in-memory website data, records no history and is never restored (test record 2026-11-29-m5-tabs-and-windows.md)."}
   - id: privacy.site-data
     area: privacy
@@ -486,7 +510,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Site information and remembered per-site permissions with reset; in alpha validation (site-information-permissions.md, saker-feature-changelog.md). Per-site data removal is not separate yet."}
-    macos: {status: done, notes: "Settings › Websites lists remembered permissions and the sites storing data, each removable (test record 2026-11-29-m9-site-permissions.md)."}
+    macos: {status: done, notes: "Settings › Websites lists remembered permissions and the number of sites storing data; Manage Website Data lists them with search, sorting, a cookies filter and removing one, several or all (test record 2026-11-29-m9-site-permissions.md, test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
 
   # ---------------------------------------------------------------- Security
   - id: security.engine-updates
@@ -528,7 +552,7 @@ features:
     description: Upgrade every connection to HTTPS, and warn before loading an insecure page.
     scope: shared
     priority: must
-    windows: {status: planned}
+    windows: {status: done, notes: "Setting, off by default: http pages are tried over https, and Saker asks before opening the http page. An https page opened directly, and an http-only site showed the question and opened after Continue (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
     macos: {status: done, notes: "Setting (off by default): http pages are tried over https; without a secure version Saker asks before opening the http page (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: security.certificates
     area: security
@@ -544,9 +568,9 @@ features:
     description: A clear warning page when a site's certificate is invalid.
     scope: shared
     priority: must
-    windows: {status: unknown, notes: "Not measured."}
+    windows: {status: partial, notes: "Saker refuses the page and names the problem; wrong-site and self-signed certificates checked, an expired one was refused (checked 2026-12-25 with a development build in a Windows 11 virtual machine). There is no way to continue past the warning."}
     macos: {status: done, engine: system-webkit, notes: "An error page in the tab names the problem (expired, wrong site, self-signed, unknown issuer); Show Details, Visit This Website and a confirmation accept that certificate for that site until Saker quits, per profile and private window, with a red padlock and Stop Trusting. Never for revoked certificates or TLS failures (test record 2026-12-10-m33-0.1.1.md)."}
-    differences: "macOS: like Chrome's bypass, but without Chrome's refusal on HSTS sites, because the system WebKit offers no public way to tell."
+    differences: "macOS: like Chrome's bypass, but without Chrome's refusal on HSTS sites, because the system WebKit offers no public way to tell. Windows has no bypass."
   - id: security.client-certs
     area: security
     title: Client certificates
@@ -569,7 +593,7 @@ features:
     description: Block insecure scripts and frames on secure pages, and upgrade insecure images.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Site information reports mixed content (site-information-permissions.md); blocking behaviour not measured."}
+    windows: {status: partial, engine: own-webkit, notes: "An insecure script on a secure page did not run (checked 2026-12-25 with a development build in a Windows 11 virtual machine). Insecure images and frames not measured. Site information reports mixed content (site-information-permissions.md)."}
     macos: {status: done, engine: system-webkit, notes: "Insecure scripts are blocked on secure pages; insecure images appear upgraded (test record 2026-11-29-m8-security-and-resilience.md)."}
   - id: security.safe-browsing
     area: security
@@ -598,7 +622,7 @@ features:
     description: Faster page loads over HTTP/2.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "curl network backend; not measured (gpl-publication-plan.md lists it for acceptance)."}
+    windows: {status: done, engine: own-webkit, notes: "h2 on cloudflare.com (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
     macos: {status: done, engine: system-webkit, notes: "h2 on ipv6.google.com (test record 2026-12-03-feature-list-checks.md)."}
   - id: networking.http3
     area: networking
@@ -614,7 +638,7 @@ features:
     description: Connect over IPv6 networks.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: unknown, engine: own-webkit, notes: "The test network has no IPv6."}
     macos: {status: done, engine: system-webkit, notes: "ipv6.google.com (IPv6 only) loads (test record 2026-12-03-feature-list-checks.md)."}
   - id: networking.doh
     area: networking
@@ -798,7 +822,7 @@ features:
     description: Play VP9 video.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe (windows-media-and-auth.md). VP9 in WebM did not play in an ARM64 virtual machine running the x64 build under emulation; not yet tried on an x64 PC."}
     macos: {status: done, engine: system-webkit, notes: "VP9 video plays with decoded pictures, in WebM and through Media Source (test record 2026-12-04-m27-must-checks.md)."}
   - id: media.av1
     area: media
@@ -822,7 +846,7 @@ features:
     description: Play Opus audio.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe; playback not tested (windows-media-and-auth.md)."}
+    windows: {status: unknown, engine: own-webkit, notes: "Media Foundation reports support in a native probe (windows-media-and-auth.md). Opus in WebM did not play in an ARM64 virtual machine running the x64 build under emulation; not yet tried on an x64 PC."}
     macos: {status: done, engine: system-webkit, notes: "Opus audio plays, alone in WebM and with VP9 (test record 2026-12-04-m27-must-checks.md)."}
   - id: media.hw-decode
     area: media
@@ -885,7 +909,7 @@ features:
     description: Show captions on video, following system caption style settings.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: partial, engine: own-webkit, notes: "WebVTT cues load and become active when a page turns them on (checked 2026-12-25 with a development build in a Windows 11 virtual machine). A default track did not turn on by itself; following the Windows caption style is not checked."}
     macos: {status: done, engine: system-webkit, notes: "WebVTT subtitles show over playing video in the system caption style and follow a style changed in System Settings › Accessibility › Captions (test record 2026-12-03-m24-must-gaps.md, test record 2026-12-04-m29-checks-addon-ui.md)."}
   - id: media.autoplay
     area: media
@@ -893,7 +917,7 @@ features:
     description: Block video with sound from playing on its own, per site.
     scope: shared
     priority: should
-    windows: {status: unknown, notes: "No autoplay policy setting documented; not measured."}
+    windows: {status: done, notes: "Audio and video with sound wait for a click by default, and muted video plays (checked 2026-12-25 with a development build in a Windows 11 virtual machine). One switch in Settings for all sites."}
     macos: {status: done, engine: system-webkit, notes: "Media with sound waits for a click by default, muted autoplay works; switch in Settings (test record 2026-11-29-m7-capabilities.md)."}
   - id: media.fullscreen
     area: media
@@ -970,7 +994,7 @@ features:
     description: Modern GPU graphics and compute in web pages.
     scope: shared
     priority: later
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: planned, engine: own-webkit, notes: "Not in this engine build."}
     macos: {status: partial, engine: system-webkit, notes: "WebGPU adapter obtained (test record 2026-11-29-m7-capabilities.md); rendering not yet tested."}
   - id: web.webauthn
     area: web
@@ -1020,7 +1044,7 @@ features:
     description: Websites get fair storage space, and can ask to keep it.
     scope: shared
     priority: should
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: partial, engine: own-webkit, notes: "storage.estimate reports about 1 GB; persist() returns false (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
     macos: {status: partial, engine: system-webkit, notes: "storage.estimate reports about 19 GB; persist() returns false (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.geolocation
     area: web
@@ -1038,7 +1062,7 @@ features:
     description: Websites can copy and paste, with your permission for reading.
     scope: shared
     priority: should
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: partial, engine: own-webkit, notes: "Clipboard API present on secure pages (checked 2026-12-25 with a development build in a Windows 11 virtual machine); reading and writing not tried."}
     macos: {status: partial, engine: system-webkit, notes: "Clipboard API present (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.gamepad
     area: web
@@ -1046,7 +1070,7 @@ features:
     description: Use game controllers in web games.
     scope: shared
     priority: later
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: planned, engine: own-webkit, notes: "Not in this engine build."}
     macos: {status: partial, engine: system-webkit, notes: "Gamepad API present (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.file-system
     area: web
@@ -1054,7 +1078,7 @@ features:
     description: Web apps can store files in a private sandboxed file system.
     scope: shared
     priority: later
-    windows: {status: unknown, engine: own-webkit, notes: "Not measured."}
+    windows: {status: planned, engine: own-webkit, notes: "The engine contains it, but opening the private file system fails, so it stays off."}
     macos: {status: done, engine: system-webkit, notes: "Origin private file system write and read back (test record 2026-11-29-m7-capabilities.md)."}
     differences: WebKit implements the origin private file system but not the showOpenFilePicker/showSaveFilePicker pickers.
   - id: web.device-apis
@@ -1071,7 +1095,7 @@ features:
     description: System fonts, web fonts and colour emoji render correctly.
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Web fonts render in app checks (project-status.md); colour emoji not measured."}
+    windows: {status: done, engine: own-webkit, notes: "Web fonts render in app checks (project-status.md); system fonts and colour emoji (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
     macos: {status: done, engine: system-webkit, notes: "System fonts and colour emoji (test record 2026-11-29-m7-capabilities.md)."}
   - id: web.hdr
     area: web
@@ -1087,7 +1111,7 @@ features:
     description: Websites follow the system light or dark setting (prefers-color-scheme).
     scope: shared
     priority: must
-    windows: {status: unknown, engine: own-webkit, notes: "Native form controls draw light and dark (website-controls.md); prefers-color-scheme not measured."}
+    windows: {status: done, engine: own-webkit, notes: "Pages follow the light or dark setting, also when it changes while they are open (checked 2026-12-25 with a development build in a Windows 11 virtual machine). A page can see light for a moment before it turns dark. Native form controls draw light and dark (website-controls.md)."}
     macos: {status: done, engine: system-webkit, notes: "Pages follow the system light or dark appearance (test record 2026-11-28-m1-browser-shell.md)."}
   - id: web.workers
     area: web
@@ -1200,7 +1224,7 @@ features:
     scope: shared
     priority: must
     windows: {status: planned, notes: "No built-in viewer (the engine has no PDF plugin); PDFs download and can open in the system PDF app (documents-and-printing.md)."}
-    macos: {status: done, engine: system-webkit, notes: "PDFs open in WebKit's PDF view with zoom and download (test record 2026-11-29-m7-capabilities.md)."}
+    macos: {status: done, engine: system-webkit, notes: "PDFs open in WebKit's PDF view (test record 2026-11-29-m7-capabilities.md) under a bar with a list of page pictures, go to page, zoom, find, print and save; the pictures are drawn in a separate sandboxed helper (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
   - id: tools.reader
     area: tools
     title: Reader mode

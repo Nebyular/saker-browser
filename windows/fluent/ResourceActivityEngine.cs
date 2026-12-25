@@ -56,7 +56,7 @@ internal sealed partial class WebKitHost
         }catch {tab.ResourceMediaKnown=false;return "Media activity is unknown. Keep this tab active.";}
         return "";
     }
-    internal async Task<ResourceDiscardAssessment> CheckManualDiscardAsync(EngineTab tab) {
+    internal async Task<ResourceDiscardAssessment> CheckManualDiscardAsync(EngineTab tab,bool allowFrames=false) {
         RequireLiveTab(tab);tab.ResourceAssessmentGeneration=-1;
         var reason=ResourceBlockReason(tab);if(reason!="")return new(false,reason);
         var generation=tab.DocumentGeneration;
@@ -64,12 +64,14 @@ internal sealed partial class WebKitHost
             // Explicit user command only: no periodic JavaScript polling and no
             // forced user gesture. DOM observation is a conservative hint, not
             // proof that arbitrary page background tasks cannot exist.
-            var result=await EvaluateJavaScriptAsync(tab,"JSON.stringify((()=>{const inputs=Array.from(document.querySelectorAll('input,textarea,select'));return {dirty:inputs.some(e=>e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected):e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.type==='file'?false:e.value!==e.defaultValue),files:inputs.some(e=>e.type==='file'&&e.files&&e.files.length>0),editable:!!document.querySelector('[contenteditable]:not([contenteditable=\"false\"])'),frames:!!document.querySelector('iframe,frame'),media:Array.from(document.querySelectorAll('audio,video')).some(e=>!e.paused&&!e.ended),opener:window.opener!==null};})())");
+            var result=await EvaluatePlainAsync(tab.Page,"return JSON.stringify((()=>{const inputs=Array.from(document.querySelectorAll('input,textarea,select'));return {dirty:inputs.some(e=>e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected):e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.type==='file'?false:e.value!==e.defaultValue),files:inputs.some(e=>e.type==='file'&&e.files&&e.files.length>0),editable:!!document.querySelector('[contenteditable]:not([contenteditable=\"false\"])'),frames:!!document.querySelector('iframe,frame'),media:Array.from(document.querySelectorAll('audio,video')).some(e=>!e.paused&&!e.ended),opener:window.opener!==null};})())");
             if(disposed || tab.Closed || generation!=tab.DocumentGeneration)return new(false,"The page changed while its activity was checked.");
+            if(result==null)return new(false,"Page activity could not be determined. Keep this tab active.");
             using var state=JsonDocument.Parse(result);
             foreach(var key in new[]{"dirty","files","editable","frames","media","opener"}) {
                 if(!state.RootElement.TryGetProperty(key,out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))return new(false,"Page activity could not be determined. Keep this tab active.");
-                if(value.GetBoolean())return new(false,key switch {
+                // Automatic sleep, like other browsers, does not wait for embedded frames.
+                if(value.GetBoolean() && !(allowFrames && key=="frames"))return new(false,key switch {
                     "dirty"=>"This page has changed form values. Save or reset them first.",
                     "files"=>"This page has selected files or possible upload work. Keep it active.",
                     "editable"=>"This page contains editable content whose saved state is unknown.",

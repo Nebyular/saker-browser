@@ -17,7 +17,7 @@ public sealed partial class MainWindow
         host!.OpenPanelRequested=request=>DispatcherQueue.TryEnqueue(()=>ChooseWebsiteFiles(request));
         host.NavigationBlocked=(tab,message)=>DispatcherQueue.TryEnqueue(()=>{if(!closing && SelectedTab==tab)StatusText.Text=message;});
         host.DownloadChanged=item=> {
-            if(!closing)ObserveDownloadApplication(item);
+            if(!closing){ObserveDownloadApplication(item);if(!item.IsActive || item.Transfer!=null)SaveDownloadList();}
             if(closing || downloadRefreshQueued)return;
             downloadRefreshQueued=true;DispatcherQueue.TryEnqueue(()=>{downloadRefreshQueued=false;if(!closing){UpdateToolbarCommandState();RefreshDownloadToolbar();if(downloadsDialogVisible)RefreshDownloads();}});
         };
@@ -68,9 +68,15 @@ public sealed partial class MainWindow
         if(closing || downloadsDialogVisible || FileExchangeOverlayActive)return;
         downloadsDialogVisible=true;
         downloadRows=new StackPanel {Spacing=14,MinWidth=460,MaxWidth=620};RefreshDownloads();
-        try {await ShowAppDialogAsync(new ContentDialog {Title="Downloads",CloseButtonText="Close",DefaultButton=ContentDialogButton.Close,Content=new ScrollViewer {Content=downloadRows,MaxHeight=440}});}
+        try {await ShowAppDialogAsync(new ContentDialog {Title="Downloads",CloseButtonText="Close",DefaultButton=ContentDialogButton.Close,Content=DownloadsDialogContent(downloadRows)});}
         catch(Exception error){Log.Write("Downloads panel: "+error.GetType().Name);}
         finally{downloadsDialogVisible=false;downloadRows=null;}
+    }
+    private StackPanel DownloadsDialogContent(StackPanel rows)
+    {
+        var clear=new Button {Content="Clear list"};ToolTipService.SetToolTip(clear,"Removes finished downloads from this list. The files are kept.");
+        clear.Click+=(_,_)=>{if(!closing && downloadsDialogVisible)host?.RemoveFinishedDownloads();};
+        var content=new StackPanel {Spacing=12};content.Children.Add(new ScrollViewer {Content=rows,MaxHeight=400});content.Children.Add(clear);return content;
     }
     private void RefreshDownloads() {
         if(downloadRows is not {} rows || host is not {} owner)return;
@@ -87,7 +93,13 @@ public sealed partial class MainWindow
             if(item.IsActive && item.Expected>0)row.Children.Add(new ProgressBar {Minimum=0,Maximum=100,Value=Math.Clamp(item.Bytes*100d/item.Expected,0,100)});
             var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
             if(item.IsActive) {
-                var cancel=new Button {Content="Cancel",IsEnabled=item.Status!="Cancelling"};cancel.Click+=(_,_)=>host?.CancelDownload(item);actions.Children.Add(cancel);
+                var cancel=new Button {Content="Cancel",IsEnabled=item.Status!="Cancelling"};cancel.Click+=(_,_)=>host?.CancelDownload(item);
+                var pause=new Button {Content=item.PausePending?"Pausing…":"Pause",IsEnabled=owner.CanPauseDownload(item)};pause.Click+=(_,_)=>{if(Current())PauseDownload(owner,item);};
+                actions.Children.Add(pause);actions.Children.Add(cancel);
+            } else if(item.IsPaused) {
+                var resume=new Button {Content="Resume",IsEnabled=owner.CanResumeDownload(item)};resume.Click+=(_,_)=>{if(Current())ResumeDownload(owner,item);};
+                var cancel=new Button {Content="Cancel"};cancel.Click+=(_,_)=>{if(Current())owner.CancelDownload(item);};
+                actions.Children.Add(resume);actions.Children.Add(cancel);
             } else if(item.Status is "Cancelled" or "Failed") {
                 var canRetry=owner.CanRetryDownload(item);var retryHint=canRetry?"":"Download this file again from its webpage.";
                 if(!canRetry)row.Children.Add(new TextBlock {Text=retryHint,TextWrapping=TextWrapping.Wrap});
@@ -113,6 +125,18 @@ public sealed partial class MainWindow
                     }catch(Exception error){Log.Write("Reveal download: "+error.GetType().Name);if(Current())StatusText.Text="Could not show the file's folder.";}
                     finally{if(Current())reveal.IsEnabled=true;}
                 };actions.Children.Add(reveal);
+            }
+            if(owner.CanDeleteDownloadedFile(item)) {
+                var delete=new Button {Content="Delete file"};ToolTipService.SetToolTip(delete,"Moves the file to the Recycle Bin.");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delete,"Delete file "+item.Name);
+                delete.Click+=async(_,_)=>{if(!Current())return;delete.IsEnabled=false;await DeleteDownloadedFileAsync(owner,item);if(Current())delete.IsEnabled=true;};
+                actions.Children.Add(delete);
+            }
+            if(!item.IsActive && !item.IsPaused) {
+                var remove=new Button {Content="Remove",IsEnabled=!item.RetryPending};ToolTipService.SetToolTip(remove,"Removes this download from the list. The file is kept.");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove,"Remove from list "+item.Name);
+                remove.Click+=(_,_)=>{if(Current())owner.RemoveDownload(item);};
+                actions.Children.Add(remove);
             }
             row.Children.Add(actions);rows.Children.Add(row);
         }
