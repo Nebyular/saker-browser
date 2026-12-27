@@ -65,9 +65,9 @@ internal static class ImportAddressVCard
                     if(name.Equals("VERSION",StringComparison.OrdinalIgnoreCase)){if(++versions!=1 || group!="" || parameters.Count!=0 || !rawValue.SequenceEqual("3.0"u8))throw new InvalidDataException("Only genuine vCard3.0 is supported");}
                     if(name.Equals("FN",StringComparison.OrdinalIgnoreCase))hasName=true;if(name.Equals("N",StringComparison.OrdinalIgnoreCase))hasStructuredName=true;
                     if(name.Equals("REV",StringComparison.OrdinalIgnoreCase)){
-                        revisions++;modified=Revision(rawValue);if(modified==null || revisions>1)warnings.Add("A source revision has no unambiguous UTC timestamp; its raw value is retained.");
+                        revisions++;modified=Revision(rawValue);if(modified==null || revisions>1)warnings.Add("One contact's last-changed date isn't clear, so it's kept exactly as written.");
                     }
-                    if(kind==AddressValueKind.Opaque)warnings.Add("Additional source fields are retained as opaque data; they are not autofill permissions.");
+                    if(kind==AddressValueKind.Opaque)warnings.Add("Extra fields are kept, but Saker doesn't use them to fill in forms.");
                     properties.Add(new(group,name,parameters,rawValue,kind));
                 }finally{foreach(var parameter in parameters)parameter.Dispose();}
             }

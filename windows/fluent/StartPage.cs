@@ -35,7 +35,7 @@ public sealed partial class MainWindow
         var query=AddressBox.Text;var list=new ListView{MaxHeight=360};
         foreach(var item in profile.QueryBookmarks(query).Take(12))list.Items.Add(new ListViewItem{Content="Bookmark · "+item.Title+"\n"+item.Url,Tag=item.Url});
         foreach(var item in profile.QueryHistory(query).DistinctBy(item=>item.Url).Take(12))list.Items.Add(new ListViewItem{Content="History · "+item.Title+"\n"+item.Url,Tag=item.Url});
-        var body=Form();body.Children.Add(Label("Matches are local bookmarks and history. Typed text has not been sent to a search service."));body.Children.Add(list);
+        var body=Form();body.Children.Add(Label("These matches come from your bookmarks and history on this PC. What you type hasn't been sent to a search service."));body.Children.Add(list);
         if(list.Items.Count==0)body.Children.Add(Label("No saved matches."));
         if(await ShowAppDialogAsync(new ContentDialog{Title="Address suggestions",Content=body,PrimaryButtonText="Open selected",CloseButtonText="Cancel"})==ContentDialogResult.Primary && list.SelectedItem is ListViewItem selected && selected.Tag is string url && SelectedTab is {} tab)host?.Navigate(tab,url,browserFileIntent:true);
     }

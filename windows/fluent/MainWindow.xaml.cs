@@ -76,7 +76,7 @@ public sealed partial class MainWindow : Window
     private void AddTab(string url="about:blank",bool browserFileIntent=false,Guid? group=null)
     {
         if(host==null || closing || windowCloseRequested)return;
-        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before opening another.";return;}
+        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="You already have 500 tabs open. Close one before opening another.";return;}
         // Native selection can temporarily restore XAML's remembered focus before
         // the shared address is repainted. Those focus events must not capture
         // another tab's displayed URL as this tab's draft.
@@ -180,7 +180,7 @@ public sealed partial class MainWindow : Window
         RetryButton.IsEnabled=!tab.IsExtensionHost && (tab.RendererTerminated || tab.InsecureFallback!=null || !IsFileAddress(tab.FailedUrl) || HasFileIntent(tab));
         ErrorBar.Message=tab.Error=="" ? "" : tab.IsExtensionHost?OwnedExtensionTabLabel(tab)+Environment.NewLine+"This extension page could not be loaded. Close it and open the extension again.":DisplayUrl(tab)+Environment.NewLine+tab.Error;ErrorBar.IsOpen=tab.Error!="";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ErrorBar,ErrorBar.Title+". "+ErrorBar.Message);
-        StatusText.Text=tab.IsExtensionHost && tab.Error!=""?"Extension page unavailable — close it and open the extension again":refusedPageTabs.Contains(tab)?RefusedPageText:tab.RendererTerminated ? "Page renderer stopped — reload this page" : host.IsUnretiredTab(tab) && !host.IsWaitingForExtensionProtection(tab) ? (host.ExtensionRestartNeeded ? "Restart Saker to load pages in this tab" : ExtensionChangesHoldText) : tab.Error!="" ? "Page failed to load — retry or edit the address" : host.IsWaitingForExtensionProtection(tab) ? WaitingText(host) : tab.Loading ? "Loading…" : tab.Stopped ? "Stopped" : extensionNotice.Length!=0 ? extensionNotice : "Ready";
+        StatusText.Text=tab.IsExtensionHost && tab.Error!=""?"This extension page isn't available. Close it and open the extension again":refusedPageTabs.Contains(tab)?RefusedPageText:tab.RendererTerminated ? "This page stopped working. Reload it" : host.IsUnretiredTab(tab) && !host.IsWaitingForExtensionProtection(tab) ? (host.ExtensionRestartNeeded ? "Restart Saker to load pages in this tab" : ExtensionChangesHoldText) : tab.Error!="" ? "This page didn't load. Try again or check the address" : host.IsWaitingForExtensionProtection(tab) ? WaitingText(host) : tab.Loading ? "Loading…" : tab.Stopped ? "Stopped" : extensionNotice.Length!=0 ? extensionNotice : "Ready";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StatusText,StatusText.Text==extensionNotice?"Ready":StatusText.Text);Title=(IsOwnedBrowserTab(tab)?OwnedExtensionTabLabel(tab):tab.Title)+" — "+SakerBrand.Name;RefreshFind(tab);UpdateCommandState();RefreshStartPage();RefreshDiscardedResourcePlaceholder();host.UpdateVisibility();RefreshExtensionStoreState();RefreshPictureInPictureButton();
     }
     private void BackClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Back(tab);}

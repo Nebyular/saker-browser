@@ -59,7 +59,7 @@ public sealed partial class MainWindow
             for(int attempt=0;attempt<120;attempt++){
                 await Task.Delay(500,cancellation);if(closing||windowCloseRequested||!ReferenceEquals(profile,owner))return;
                 if(appDialogActive||activeScriptRequest!=null||FileExchangeOverlayActive||menuIsOpen)continue;
-                await ShowAppDialogAsync(new ContentDialog{Title="Your previous profile is preserved",Content=Label(sakerProfileTransitionNotice+" Backups are stored privately under LocalAppData/Saker/UpdateProfiles."),CloseButtonText="Continue",DefaultButton=ContentDialogButton.Close});
+                await ShowAppDialogAsync(new ContentDialog{Title="Your previous profile is safe",Content=Label(sakerProfileTransitionNotice+" Backups are kept on this PC in LocalAppData/Saker/UpdateProfiles."),CloseButtonText="Continue",DefaultButton=ContentDialogButton.Close});
                 if(!closing&&ReferenceEquals(profile,owner))await Task.Run(()=>ProfileMetadataLease.Replace(acknowledged,JsonSerializer.SerializeToUtf8Bytes(new{schemaVersion=1,choice})));return;
             }
         }catch(OperationCanceledException) when(cancellation.IsCancellationRequested){}catch(Exception error){Log.Write("Profile transition notice: "+error.GetType().Name);}
@@ -173,7 +173,7 @@ public sealed partial class MainWindow
             string artifact=Path.Combine(directory,mode=="msi"?"update.msi":"update.zip");var file=mode=="msi"?release.Msi:release.Legacy;
             if(new DriveInfo(Path.GetPathRoot(directory)!).AvailableFreeSpace<file.Bytes*3+512L*1024*1024)throw new IOException("There is not enough free space to prepare this update.");await File.WriteAllBytesAsync(Path.Combine(directory,"envelope.json"),release.Envelope,cancellation);
             var progress=new Progress<double>(fraction=>{if(!closing)UpdateStatus("Downloading update… "+(int)(fraction*100)+"%");});await Updates.DownloadAsync(release,file,artifact,progress,cancellation);if(closing||windowCloseRequested)return;
-            sakerUpdateDirectory=directory;sakerUpdateArtifact=artifact;sakerDownloadFailures=0;UpdateStatus(sakerAutomaticDownloads&&!sakerExplicitReleaseReturn?"Update verified. It will install after the next normal close or restart.":"Update verified and ready. Restart Saker to install it.");
+            sakerUpdateDirectory=directory;sakerUpdateArtifact=artifact;sakerDownloadFailures=0;UpdateStatus(sakerAutomaticDownloads&&!sakerExplicitReleaseReturn?"The update is ready. It installs when you next close or restart Saker.":"The update is ready. Restart Saker to install it.");
         }catch(OperationCanceledException) when(cancellation.IsCancellationRequested){}
         catch(Exception error){UpdateStatus("The update could not be downloaded. "+(error is IOException or InvalidOperationException?error.Message:"Try again later."));Log.Write("GitHub update download: "+error.GetType().Name);
             // Automatic downloads wait 1, 2, 4… hours, at most a day, after repeated failures.
@@ -186,13 +186,13 @@ public sealed partial class MainWindow
         try{
             await Task.Run(()=>ProfileMetadataLease.Replace(Path.Combine(owner.DirectoryPath,"saker-update-preferences.json"),JsonSerializer.SerializeToUtf8Bytes(new{schemaVersion=2,automaticDownloads=automatic,channel})));if(closing||!ReferenceEquals(profile,owner))return;
             if(sakerUpdateChannel!=channel){ClearSakerUpdate();sakerUpdateChannel=channel;UpdateStatus("Update channel changed to "+ChannelLabel(channel)+". Check for updates to find its latest signed build.");}sakerAutomaticDownloads=automatic;sakerUpdateUiChanged?.Invoke();
-        }catch{UpdateStatus("The update preference could not be saved.");}
+        }catch{UpdateStatus("Your update setting couldn't be saved.");}
     }
     // Used by Settings and About; native controls retain keyboard/UIA semantics.
     private Action AddSakerUpdateSettings(StackPanel body)
     {
-        var mode=new ComboBox{Header="Updates",HorizontalAlignment=HorizontalAlignment.Stretch,ItemsSource=new[]{"Notify me; download when I request it","Download automatically; install on normal close or restart"},SelectedIndex=sakerAutomaticDownloads?1:0};var channel=new ComboBox{Header="Update channel",ItemsSource=new[]{"Release (main)","Development"},SelectedIndex=sakerUpdateChannel=="development"?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
-        body.Children.Add(mode);body.Children.Add(channel);body.Children.Add(Label("Both modes check GitHub at launch and every hour. Development builds may change profile data. Returning to an older Release backs up this profile and uses a compatible retained profile or a fresh profile."));bool saving=false;
+        var mode=new ComboBox{Header="Updates",HorizontalAlignment=HorizontalAlignment.Stretch,ItemsSource=new[]{"Tell me, and download when I ask","Download automatically, and install when I close or restart Saker"},SelectedIndex=sakerAutomaticDownloads?1:0};var channel=new ComboBox{Header="Update channel",ItemsSource=new[]{"Release (main)","Development"},SelectedIndex=sakerUpdateChannel=="development"?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
+        body.Children.Add(mode);body.Children.Add(channel);body.Children.Add(Label("Either way, Saker checks GitHub when it opens and every hour. Development builds may change your profile's data. If you go back to an older Release, Saker backs up this profile, then opens a saved one that works with that version, or a new one."));bool saving=false;
         async Task Save(){if(saving||closing)return;saving=true;try{await SaveSakerUpdatePreferenceAsync(mode.SelectedIndex==1,channel.SelectedIndex==1?"development":"release");}finally{mode.SelectedIndex=sakerAutomaticDownloads?1:0;channel.SelectedIndex=sakerUpdateChannel=="development"?1:0;saving=false;}}
         mode.SelectionChanged+=async(_,_)=>await Save();channel.SelectionChanged+=async(_,_)=>await Save();return ()=>{mode.IsEnabled=channel.IsEnabled=!sakerUpdateBusy;};
     }
@@ -219,7 +219,7 @@ public sealed partial class MainWindow
     private async Task PrepareSakerUpdateRestartAsync()
     {
         if(closing||windowCloseRequested||appDialogActive||sakerUpdateBusy||browserRestartPreparing||pendingBrowserRestart!=null||profile==null||sakerUpdateDirectory==null||sakerUpdateArtifact==null)return;browserRestartPreparing=true;
-        try{sakerUpdateFailure="";pendingSakerUpdateRequest=await CreateSakerUpdateRequestAsync(true);SaveSessionSnapshot();await profile.FlushAsync();if(closing||windowCloseRequested)return;StatusText.Text="Restarting to update after pages finish their close checks…";RequestWindowClose();}
+        try{sakerUpdateFailure="";pendingSakerUpdateRequest=await CreateSakerUpdateRequestAsync(true);SaveSessionSnapshot();await profile.FlushAsync();if(closing||windowCloseRequested)return;StatusText.Text="Restarting to update once your pages are ready to close…";RequestWindowClose();}
         catch(Exception error){pendingSakerUpdateRequest=null;UpdateStatus("The update could not start: "+error.Message);StatusText.Text=sakerUpdateStatus;}finally{browserRestartPreparing=false;}
     }
     // Called after page/extension close negotiation. The common close path
@@ -251,7 +251,7 @@ public sealed partial class MainWindow
         if(closing||windowCloseRequested||appDialogActive||sakerUpdateBusy)return;sakerUpdateBusy=true;UpdateStatus("Finding the latest signed Release…");SakerRelease? target=null;
         try{if(Updates.Trust.InstalledChannel!="development")return;target=await Updates.CheckAsync("release",sakerUpdateLifetime?.Token??CancellationToken.None);}catch(Exception error){UpdateStatus("Could not find a signed Release. Try again later.");Log.Write("Release return lookup: "+error.GetType().Name);}finally{sakerUpdateBusy=false;sakerUpdateUiChanged?.Invoke();}
         if(closing||windowCloseRequested||target==null){if(target==null)UpdateStatus("No signed update has been published for the Release channel on GitHub yet.");return;}if(target.Version>Version.Parse(SakerBrand.Version)){UpdateStatus("A newer Release is available. Select Release and check for updates.");return;}
-        var confirmation=new ContentDialog{Title="Return to Saker "+target.Version+" Release?",Content=Label("Saker will privately back up the current profile after pages close, without caches. The older build will open a retained Release snapshot only when its engine and profile format match exactly; otherwise it will open a fresh profile. Your current Development profile stays unchanged. Backups include browsing data and remain on this device. Windows may ask for installer approval."),PrimaryButtonText="Back up and return",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+        var confirmation=new ContentDialog{Title="Return to Saker "+target.Version+" Release?",Content=Label("After your pages close, Saker backs up this profile, without its caches. The older version opens a saved copy of your Release profile only if the web engine and profile format match exactly. Otherwise it opens a new, empty profile. Your Development profile isn't changed. Backups include your browsing data and stay on this PC. Windows may ask you to approve the installer."),PrimaryButtonText="Back up and return",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
         if(await ShowAppDialogAsync(confirmation)!=ContentDialogResult.Primary||closing||windowCloseRequested)return;ClearSakerUpdate();sakerExplicitReleaseReturn=true;sakerUpdate=target;await DownloadSakerUpdateAsync(sakerUpdateLifetime?.Token??CancellationToken.None);if(sakerUpdateArtifact!=null)await PrepareSakerUpdateRestartAsync();
     }
     private async Task<FeedbackSendResult> SendSakerFeedbackAsync(FeedbackSubmission submission,CancellationToken cancellation)

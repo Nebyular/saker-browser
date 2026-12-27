@@ -51,7 +51,7 @@ public sealed partial class MainWindow : ISyncWindow
             var deleted=await session.DeletedSharedTabs(syncLifetime.Token);
             // Also when that happened in an earlier run that ended before the user had seen this.
             if(session.Status is {SignedIn:true,NeedsFirstSync:true} && (owner.RecoveryNotice!=null || syncAddons.Profile!=null)){
-                ShowSyncBar("Sync is paused, because this profile was restored from a copy or opened empty. Check the summary in Settings › Sync to go on.","Open Sync settings",ShowSyncSettings);
+                ShowSyncBar("Sync is paused because this profile was restored from a copy or opened empty. To continue, check the summary in Settings › Sync.","Open Sync settings",ShowSyncSettings);
             }
             for(int i=0;i<50 && !closing && !SharedTabsReady;i++)await Task.Delay(100);
             if(closing)return;

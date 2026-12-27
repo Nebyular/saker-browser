@@ -163,7 +163,7 @@ internal static class ProtectedBrowserEntry
     {
         var body=new StackPanel{Padding=new Thickness(24),Spacing=16,MaxWidth=640};
         body.Children.Add(new TextBlock{Text="The browser could not be opened",FontSize=24,TextWrapping=TextWrapping.Wrap});
-        body.Children.Add(new TextBlock{Text="Open the browser from its installed shortcut. Your saved profile has been preserved.",TextWrapping=TextWrapping.Wrap});
+        body.Children.Add(new TextBlock{Text="Open Saker from its shortcut. Your profile is safe.",TextWrapping=TextWrapping.Wrap});
         var result=new Window{Title=SakerBrand.Name,Content=body};
         var close=new Button{Content="Close"};close.Click+=(_,_)=>result.Close();body.Children.Add(close);
         return result;

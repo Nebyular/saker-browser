@@ -29,7 +29,7 @@ internal sealed class WebsitePermissionStore
             foreach(var item in doc.Entries){
                 if(item==null || item.Origin==null || item.Capability==null || item.Decision==null || NormalizeOrigin(item.Origin)!=item.Origin || !Enum.TryParse<WebsiteCapability>(item.Capability,out var capability) || !Enum.IsDefined(capability) || !Enum.TryParse<WebsitePermissionDecision>(item.Decision,out var decision) || decision==WebsitePermissionDecision.Ask || !Enum.IsDefined(decision) || !store.decisions.TryAdd(Key(item.Origin,capability),decision))throw new InvalidDataException();
             }
-        }catch(Exception error)when(error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException){store.Available=false;store.Error="Saved website permissions could not be read. The original file was preserved; requests are blocked.";}
+        }catch(Exception error)when(error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException){store.Available=false;store.Error="Your saved website permissions couldn't be read, so requests are blocked. The original file was kept.";}
         return store;
     }
     internal static string? NormalizeOrigin(string value)

@@ -262,7 +262,7 @@ internal sealed partial class WebKitHost
                     FileWK.WKFramePolicyListenerIgnore(listener);
                     if(external!=null && ExternalProtocolRequested!=null)
                         ExternalProtocolRequested(external);
-                    else NavigationBlocked?.Invoke(tab,"This address type is not supported or needs a direct click. External applications were not opened.");
+                    else NavigationBlocked?.Invoke(tab,"Saker doesn't support this kind of address, or it only opens when you click it yourself. No other app was opened.");
                     return;
                 }
                 if(!nativeDownload && mainFrame && target is {Scheme:"http"} && UpgradeInsecureNavigation(tab,listener,target,action))return;
@@ -542,9 +542,9 @@ internal sealed partial class WebKitHost
                     // final file size covers ports that omit progress callbacks.
                     item.Bytes=new FileInfo(item.FilePath).Length;
                     if(item.Bytes==0 && item.Expected<0)item.Expected=0;
-                }catch{item.Error="Saved; final file size could not be read";}
+                }catch{item.Error="Saved, but the file's size couldn't be read";}
                 try{BrowserDownload.MarkFromInternet(item.FilePath);item.TrustMetadataWritten=true;}
-                catch {item.Error="Saved; Windows download trust metadata could not be written";}
+                catch {item.Error="Saved, but the file couldn't be marked as downloaded from the internet";}
             }
             NotifyDownload(item);
             if(insecure!=null && item.UserStarted)InsecureDownloadRequested?.Invoke(item);

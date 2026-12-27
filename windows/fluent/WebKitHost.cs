@@ -513,7 +513,7 @@ internal sealed partial class WebKitHost : IDisposable
         try {
             if(uri.IsFile){
                 if(!LoadBrowserChosenFile(tab,url)){
-                    tab.Stopped=true;tab.Loading=false;tab.Error="The local file could not be opened securely. Choose a local file available to this Windows account.";tab.FailedUrl=uri.AbsoluteUri;
+                    tab.Stopped=true;tab.Loading=false;tab.Error="This file couldn't be opened safely. Choose a file on this PC that your Windows account can open.";tab.FailedUrl=uri.AbsoluteUri;
                 }
             }else WK.WKPageLoadURL(tab.Page,url);
         }finally {WK.WKRelease(url);}
@@ -806,7 +806,7 @@ internal sealed partial class WebKitHost : IDisposable
     {
         if(tab.Closed || !RetireExtensionSurface(tab))return;
         if(tab.Closed)return;
-        CancelStartupNavigation(tab,"The tab was closed before extension protection became ready.");
+        CancelStartupNavigation(tab,"The tab was closed before your extensions were ready to protect it.");
         RetireDOMFullscreen(tab);DetachPictureInPicture(tab);
         RetireTabPresentation(tab);
         // Retire keyboard identity before teardown can invoke native callbacks.

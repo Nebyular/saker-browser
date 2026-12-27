@@ -35,7 +35,7 @@ public sealed partial class MainWindow
         if(request.IsCompleted)return;
         if(closing || request.Tab.Closed || FileExchangeOverlayActive || appDialogActive || activeScriptRequest!=null || request.Tab!=SelectedTab) {request.Complete(null);return;}
         if(request.Directories) {
-            request.Complete(null);StatusText.Text="Folder uploads are not supported yet. Select individual files instead.";return;
+            request.Complete(null);StatusText.Text="Saker can't upload folders yet. Choose the files instead.";return;
         }
         FileExchangeOverlayActive=true;UpdateOverlaySuppression();
         try {

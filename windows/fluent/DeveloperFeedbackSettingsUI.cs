@@ -23,15 +23,15 @@ public sealed partial class MainWindow
     {
         if(profile is not {} owner)return;
         var config=DeveloperFeedbackConfiguration.Disabled;string loadMessage="";
-        try{config=ReadDeveloperFeedbackConfiguration();}catch{loadMessage="The saved server settings could not be read. Feedback is disabled until valid settings are saved.";}
+        try{config=ReadDeveloperFeedbackConfiguration();}catch{loadMessage="The saved server settings couldn't be read. Feedback is off until you save them again.";}
         body.Children.Add(new TextBlock{Text="Development environment use only",FontSize=18,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,16,0,0)});
-        body.Children.Add(Label("Optionally send bug reports and feature requests to a private development server. No destination is configured by default. Reports are sent only when submitted; screenshots remain optional and can be previewed."));
+        body.Children.Add(Label("You can send bug reports and feature requests to a private development server. None is set by default. A report is sent only when you submit it. Screenshots are optional, and you can preview them first."));
         var enabled=new ToggleSwitch{Header="Development feedback server",IsOn=config.Enabled,OnContent="Enabled",OffContent="Disabled"};
         var address=new TextBox{Header="Server IP address",Text=config.Address,MaxLength=80,PlaceholderText="127.0.0.1"};
         var port=new NumberBox{Header="HTTPS port",Minimum=1,Maximum=65535,Value=config.Port,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact};
         var pin=new TextBox{Header="Server public-key SHA-256",Text=config.TlsSpkiSha256,MaxLength=128,PlaceholderText="64 hexadecimal characters"};
         body.Children.Add(enabled);body.Children.Add(address);body.Children.Add(port);body.Children.Add(pin);
-        body.Children.Add(Label("Obtain the public-key value from the development server configuration. This applies only to that server and does not change Windows certificate trust."));
+        body.Children.Add(Label("Copy the public-key value from the development server's configuration. It's used only for that server and doesn't change which certificates Windows trusts."));
         var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var save=new Button{Content="Save feedback server"};var disable=new Button{Content="Disable feedback"};row.Children.Add(save);row.Children.Add(disable);body.Children.Add(row);
         var status=Label(loadMessage);body.Children.Add(status);bool saving=false;
         void Refresh(){enabled.IsEnabled=save.IsEnabled=disable.IsEnabled=!saving&&!FeedbackSending;address.IsEnabled=port.IsEnabled=pin.IsEnabled=!saving&&enabled.IsOn;}
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
                 if(closing||!ReferenceEquals(profile,owner))return;
                 sakerServices?.Dispose();sakerServices=null;config=value;
                 enabled.IsOn=value.Enabled;address.Text=value.Address;port.Value=value.Port;pin.Text=value.TlsSpkiSha256;
-                status.Text=value.Enabled?"Feedback server saved. Reports are sent only when submitted.":"Feedback is disabled; the saved server destination was cleared.";
+                status.Text=value.Enabled?"Feedback server saved. A report is sent only when you submit it.":"Feedback is off, and the saved server was removed.";
             }catch(Exception error){status.Text="The feedback settings could not be saved. "+(error is ArgumentException?error.Message:"Try again.");}
             finally{saving=false;if(!closing)Refresh();}
         }

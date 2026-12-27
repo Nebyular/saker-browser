@@ -252,14 +252,14 @@ public sealed partial class MainWindow
         // One that was running: new tabs wait until its removal is applied.
         var removed=syncAddonRemoved;syncAddonRemoved=null;
         if(removed!=null && ExtensionChangesHoldTabs){
-            ShowSyncBar(removed+" was removed. New tabs open again when you apply the change, which loads your open pages again.","Apply changes",()=>{if(ExtensionChangesHoldTabs)ApplyExtensionChanges();});
+            ShowSyncBar(removed+" was removed. You can open new tabs again once you apply the change, which reloads your open pages.","Apply changes",()=>{if(ExtensionChangesHoldTabs)ApplyExtensionChanges();});
             return;
         }
         while(syncInstalled.TryDequeue(out var added)){
             if(extensions is not {} manager)return;if(manager.Installed.All(entry=>entry.SourceId!=added.SourceId))continue;
             // Also when it was turned on and a page was opened before that could be applied.
             bool waits=syncAddons.IsWaiting(added.SourceId) && manager.Installed.Any(entry=>entry.SourceId==added.SourceId && !entry.Enabled) || host?.ExtensionCreationState is NativeCreationState.Retiring or NativeCreationState.RecreateRequired;
-            ShowSyncBar(added.Name+(waits?" was added from your other device. It starts when you apply the change, which loads your open pages again, or the next time you open Saker.":" was added from your other device."),
+            ShowSyncBar(added.Name+(waits?" was added from your other device. It starts when you apply the change, which reloads your open pages, or the next time you open Saker.":" was added from your other device."),
                 waits?"Apply changes":"Show extensions",waits?ApplySyncAddons:ShowExtensions,()=>{
                 try{if(manager.Installed.FirstOrDefault(entry=>entry.SourceId==added.SourceId) is {} entry){manager.Uninstall(entry.Id,true);syncAddonRemoved=added.Name;if(!SyncBar.IsOpen)DispatcherQueue.TryEnqueue(ShowNextSyncAddon);}}
                 catch(Exception error){Log.Write("Sync add-on removal: "+error.GetType().Name);StatusText.Text="The extension could not be removed. Try again in Extensions.";}

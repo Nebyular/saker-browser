@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         discardAssessmentRunning=true;
         try {
             var generation=tab.DocumentGeneration;
-            var dialog=new ContentDialog {Title="Discard this tab?",Content=new TextBlock {Text="This releases the live page. Selecting the tab again reloads it from its saved navigation history. In-page state and unsaved work are not backed up.",TextWrapping=TextWrapping.Wrap,MaxWidth=480},PrimaryButtonText="Check and discard",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+            var dialog=new ContentDialog {Title="Discard this tab?",Content=new TextBlock {Text="This unloads the page to free memory. It loads again when you select the tab. Unsaved work on the page isn't kept.",TextWrapping=TextWrapping.Wrap,MaxWidth=480},PrimaryButtonText="Check and discard",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
             if(await ShowAppDialogAsync(dialog)!=ContentDialogResult.Primary || closing || tab.Closed || SelectedTab!=tab || host==null || generation!=tab.DocumentGeneration)return;
             var assessment=await host.CheckManualDiscardAsync(tab);
             if(closing || tab.Closed || SelectedTab!=tab || host==null)return;
@@ -43,7 +43,7 @@ public sealed partial class MainWindow
     private bool HandleResourceCloseCancelled(EngineTab tab) {
         if(!tab.ResourceDiscardPending)return false;
         tab.ResourceDiscardPending=false;tab.CloseWhenAsleep=false;var automatic=tab.AutomaticSleepPending;tab.AutomaticSleepPending=false;tab.LastUsedTick=Environment.TickCount64;
-        if(!closing){if(!automatic)StatusText.Text="Discard cancelled; the live page was retained.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
+        if(!closing){if(!automatic)StatusText.Text="Cancelled. The page is still loaded.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
         CancelExtensionRecycle("A page asked to stay. Extension changes apply after a restart.",false);return true;
     }
     private void CommitResourceDiscard(EngineTab tab) {
@@ -109,17 +109,17 @@ public sealed partial class MainWindow
         if(discardedResourcePanel==null && placeholder) {
             discardedResourcePanel=new StackPanel {Spacing=16,MaxWidth=600,Margin=new Thickness(32),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
             discardedResourcePanel.Children.Add(new TextBlock {Text="This tab was discarded",FontSize=28});
-            discardedResourcePanel.Children.Add(new TextBlock {Text="Its live page has been released. Restore to reload its saved navigation history.",TextWrapping=TextWrapping.Wrap});
+            discardedResourcePanel.Children.Add(new TextBlock {Text="This page was unloaded to free memory. Restore the tab to load it again with its history.",TextWrapping=TextWrapping.Wrap});
             discardedResourceRestoreButton=new Button {Content="Restore tab"};discardedResourceRestoreButton.Click+=(_,_)=>ApplySelectedLogicalTab();discardedResourcePanel.Children.Add(discardedResourceRestoreButton);WebViewport.Children.Add(discardedResourcePanel);
         }
-        if(discardedResourcePanel!=null){discardedResourcePanel.Visibility=placeholder?Visibility.Visible:Visibility.Collapsed;var labels=discardedResourcePanel.Children.OfType<TextBlock>().ToArray();labels[0].Text=deferred!=null?"Saved tab is waiting to load":"This tab was discarded";labels[1].Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Its address and tab settings are preserved. Retry loading this tab.":"Its live page has been released. Restore to reload its saved navigation history.";}
+        if(discardedResourcePanel!=null){discardedResourcePanel.Visibility=placeholder?Visibility.Visible:Visibility.Collapsed;var labels=discardedResourcePanel.Children.OfType<TextBlock>().ToArray();labels[0].Text=deferred!=null?"Saved tab is waiting to load":"This tab was discarded";labels[1].Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Its address and settings are safe. Try loading it again.":"This page was unloaded to free memory. Restore the tab to load it again with its history.";}
         AddressBox.IsReadOnly=placeholder;
         if(placeholder) {
             var session=record?.Session??deferred!.Session;
             updatingAddress=true;try{AddressBox.Text=session.Url=="about:blank"?"":session.Url;}finally{updatingAddress=false;}
             FindPanel.Visibility=Visibility.Collapsed;LoadingBar.Visibility=Visibility.Collapsed;ErrorBar.IsOpen=false;
             BackButton.IsEnabled=ForwardButton.IsEnabled=ReloadButton.IsEnabled=false;PictureInPictureButton.Visibility=Visibility.Collapsed;
-            StatusText.Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Saved tab — select Restore tab to retry":"Tab discarded — restore to reload";
+            StatusText.Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Saved tab. Select Restore tab to try again":"Tab unloaded. Restore it to load the page";
             if(startPage!=null)startPage.Visibility=Visibility.Collapsed;startPageVisible=false;
         }
         UpdateOverlaySuppression();

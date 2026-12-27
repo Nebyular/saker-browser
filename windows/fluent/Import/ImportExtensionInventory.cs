@@ -36,14 +36,14 @@ internal static class ImportExtensionInventory
         var sourceProfile=Path.GetFileName(Path.TrimEndingDirectorySeparator(profile));
         if(!ValidText(sourceProfile,1024,true))throw new InvalidDataException("The source profile name is invalid.");
         var root=Path.Combine(profile,"Extensions");var entries=new List<ProfileImportExtension>();var warnings=new HashSet<string>(StringComparer.Ordinal);var skipped=0;
-        warnings.Add("Inventory lists the latest readable installed package version; enabled state, sync-only extensions and Firefox compatibility are not inferred. Nothing is installed or enabled.");
+        warnings.Add("The list shows the newest version of each extension that Saker could read. It doesn't say whether an extension was turned on or has a Firefox version, and extensions that exist only in browser sync aren't in it. Nothing is installed or turned on.");
         if(!Directory.Exists(root))return Result(entries,skipped,warnings);
         root=ImportFiles.Validate(root,true);var budget=new Budget();var identifiers=0;var versions=0;
         foreach(var directory in Directory.EnumerateDirectories(root)) {
             cancellation.ThrowIfCancellationRequested();
             if(++identifiers>MaximumEntries)throw new InventoryLimitException("Extension inventory exceeds 2,000 package directories; no inventory was returned.");
             var id=Path.GetFileName(directory);
-            if(id.Length!=32 || id.Any(value=>value is <'a' or >'p')){skipped++;warnings.Add("Invalid extension directories or manifests were skipped.");continue;}
+            if(id.Length!=32 || id.Any(value=>value is <'a' or >'p')){skipped++;warnings.Add("Some extensions were skipped because their files are damaged.");continue;}
             var candidates=new List<Candidate>();
             try {
                 ImportFiles.Validate(directory,true);
@@ -51,10 +51,10 @@ internal static class ImportExtensionInventory
                     cancellation.ThrowIfCancellationRequested();
                     if(++versions>MaximumEntries)throw new InventoryLimitException("Extension inventory exceeds 2,000 version entries; no inventory was returned.");
                     if(TryDirectoryVersion(Path.GetFileName(versionDirectory),out var version,out var ordinal))candidates.Add(new(versionDirectory,version!,ordinal));
-                    else {skipped++;warnings.Add("Unsupported extension version directories were skipped.");}
+                    else {skipped++;warnings.Add("Some extension versions were skipped because Saker can't read them.");}
                 }
-            } catch(Exception error) when(InvalidSource(error)) {skipped++;warnings.Add("Invalid extension directories or manifests were skipped.");continue;}
-            if(candidates.Count>1)warnings.Add("Multiple package versions were present. Numeric version and then installation suffix select one deterministically, not its active state.");
+            } catch(Exception error) when(InvalidSource(error)) {skipped++;warnings.Add("Some extensions were skipped because their files are damaged.");continue;}
+            if(candidates.Count>1)warnings.Add("Some extensions had several versions installed. The list shows the newest, which may not be the one in use.");
             foreach(var candidate in candidates.OrderByDescending(value=>value.Version).ThenByDescending(value=>value.Ordinal)) {
                 try {
                     ImportFiles.Validate(candidate.Directory,true);
@@ -66,7 +66,7 @@ internal static class ImportExtensionInventory
                     name=LocalizedName(manifest,name,candidate.Directory,budget,warnings,cancellation);
                     entries.Add(new(kind==BrowserImportKind.Chrome?"Chrome":"Edge",sourceProfile,id,name,rawVersion,author,new()));
                     break;
-                } catch(Exception error) when(InvalidSource(error)) {skipped++;warnings.Add("Invalid extension directories or manifests were skipped.");}
+                } catch(Exception error) when(InvalidSource(error)) {skipped++;warnings.Add("Some extensions were skipped because their files are damaged.");}
             }
         }
         cancellation.ThrowIfCancellationRequested();return Result(entries,skipped,warnings);
@@ -79,7 +79,7 @@ internal static class ImportExtensionInventory
         cancellation.ThrowIfCancellationRequested();
         if(!ValidText(sourceProfile,1024,true) || root.ValueKind!=JsonValueKind.Object || !root.TryGetProperty("extensions",out var array) || array.ValueKind!=JsonValueKind.Array)throw new InvalidDataException("Safari extension inventory is invalid.");
         if(array.GetArrayLength()>MaximumEntries)throw new InventoryLimitException("Safari extension inventory exceeds 2,000 records; no inventory was returned.");
-        var entries=new List<ProfileImportExtension>();var warnings=new HashSet<string>(StringComparer.Ordinal){"Safari extension inventory is descriptive only. App Store entries are not runnable Firefox packages and are not installed, converted or enabled."};
+        var entries=new List<ProfileImportExtension>();var warnings=new HashSet<string>(StringComparer.Ordinal){"Safari extensions are listed for reference only. They come from the App Store and can't be installed here."};
         var seen=new HashSet<string>(StringComparer.Ordinal);var skipped=0;
         foreach(var item in array.EnumerateArray()) {
             cancellation.ThrowIfCancellationRequested();
@@ -91,10 +91,10 @@ internal static class ImportExtensionInventory
                 || !String(lookup,"macos_extension_bundle_identifier",512,false,out var macExtension)
                 || !String(lookup,"macos_app_bundle_identifier",512,false,out var macApp)
                 || !seen.Add(id)) {skipped++;continue;}
-            if(developer.Length==0 || store.Length==0)warnings.Add("Some Safari entries lack developer or store metadata; their extension identifiers were retained.");
+            if(developer.Length==0 || store.Length==0)warnings.Add("Some Safari extensions have no developer or store details, so only their IDs were kept.");
             entries.Add(new("Safari",sourceProfile,id,name,"",developer,new(store,iosExtension,iosApp,macExtension,macApp)));
         }
-        if(skipped!=0)warnings.Add("Invalid or duplicate Safari extension inventory records were skipped.");
+        if(skipped!=0)warnings.Add("Safari extensions that were listed twice or couldn't be read were skipped.");
         cancellation.ThrowIfCancellationRequested();return Result(entries,skipped,warnings);
     }
 
@@ -113,10 +113,10 @@ internal static class ImportExtensionInventory
             var missing=false;
             var resolved=MessageName.Replace(name,match=>{if(messages.TryGetValue(match.Groups[1].Value,out var value))return value;missing=true;return match.Value;});
             if(missing || !ValidText(resolved,512,true))throw new InvalidDataException();
-            warnings.Add("Localized extension names use their declared default language, not the source browser's current display language.");
+            warnings.Add("Extension names are shown in each extension's default language, which may not be the language the other browser uses.");
             return resolved;
         } catch(Exception error) when(InvalidSource(error)) {
-            warnings.Add("An extension name could not be resolved in its default language; its literal manifest name was retained.");return name;
+            warnings.Add("One extension's name couldn't be found in its default language, so its internal name is shown.");return name;
         }
     }
     private static InventoryImportResult Result(List<ProfileImportExtension> entries,int skipped,HashSet<string> warnings)=>new(Array.AsReadOnly(entries.ToArray()),skipped,Array.AsReadOnly(warnings.Order(StringComparer.Ordinal).ToArray()));

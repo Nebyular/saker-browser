@@ -146,7 +146,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         finally{if(bytes!=null)CryptographicOperations.ZeroMemory(bytes);}
         if(!dispatcher.TryEnqueue(()=>{
             transfer.Busy=false;downloadInFlightBytes-=length;
-            if(transfer.File?.Completed==true){FinishBlobDownload(transfer,true,trusted?"":"Saved; Windows download trust metadata could not be written.");return;}
+            if(transfer.File?.Completed==true){FinishBlobDownload(transfer,true,trusted?"":"Saved, but the file couldn't be marked as downloaded from the internet.");return;}
             if(error!=null || !DownloadCurrent(transfer)){AbortBlobDownload(transfer,error);return;}
             transfer.Bytes=transfer.File!.Written;host.UpdateExtensionDownload(transfer.Item,transfer.File.Path,transfer.Bytes,"Downloading");FinishDownloadReply(transfer,new{offset=transfer.Bytes});
         })){if(transfer.File!=null)await transfer.File.AbortAsync().ConfigureAwait(false);transfer.Cancellation.Dispose();}

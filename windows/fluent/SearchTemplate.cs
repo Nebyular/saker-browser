@@ -50,12 +50,12 @@ internal static class SearchTemplate
     internal static string Authority(string template)=>new Uri(Canonicalize(template).Replace(Slot,"query",StringComparison.Ordinal)).Authority;
     internal static bool TryResolveQuery(BrowserSettings settings,SearchEngineSnapshot engines,string query,out string url,out string error)
     {
-        url="";error="Choose a search provider in Settings before submitting a search.";
+        url="";error="To search, choose a search provider in Settings first.";
         string? template=settings.SearchProvider switch{
             "Bing"=>"https://www.bing.com/search?q={searchTerms}","Google"=>"https://www.google.com/search?q={searchTerms}",
             "DuckDuckGo"=>"https://duckduckgo.com/?q={searchTerms}","Brave"=>"https://search.brave.com/search?q={searchTerms}",
             "Custom"=>engines.Records.FirstOrDefault(r=>r.Id==settings.CustomSearchEngineId)?.Definition.Template,_=>null};
-        if(template==null){if(settings.SearchProvider=="Custom")error="The selected custom search engine is unavailable. Review Settings.";return false;}
+        if(template==null){if(settings.SearchProvider=="Custom")error="The search engine you chose isn't available. Choose another in Settings.";return false;}
         return TryResolve(template,query,out url,out error);
     }
     internal static bool TryResolve(string template,string query,out string url,out string error)

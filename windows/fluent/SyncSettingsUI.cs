@@ -65,7 +65,7 @@ public sealed partial class MainWindow
                 });
             }
             Show(Label("Keeps this profile's favourites, Reading List, history, saved addresses, name and settings the same on your PCs and Macs, through a Saker Sync Server you run yourself."),
-                Label("Pinned tabs and tab groups are the same on every device, and your other open tabs are listed there. Extensions from addons.mozilla.org are installed on each device."),
+                Label("Pinned tabs and tab groups are the same on every device, and each device can list the tabs open on the others. Extensions from addons.mozilla.org are installed on each device."),
                 address,Do("Check",Check),Note("You can also paste an invite link here."));
             if(notice!=null){problem.Message=notice;problem.IsOpen=true;}
         }
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
                     if(!good())return;string text=first.Password;
                     if(await Run("Creating the account…",token=>session.CreateAccount(server,username.Text.Trim(),code.Text.Trim(),text,names.Device,names.Server,token))){first.Password=confirm.Password="";await Summarise();}
                 }),again),
-                Note($"Choose a passphrase of at least {SyncCrypto.MinimumPassphraseLength} characters that's hard to guess, and keep it in your password manager. If it's lost, nobody can recover it, not even the server's owner: the synced data can't be read, and you start again from a device that still has it."),
+                Note($"Choose a passphrase of at least {SyncCrypto.MinimumPassphraseLength} characters that's hard to guess, and keep it in your password manager. If you lose it, nobody can recover it, not even the server's owner. The synced data can't be read without it, so you'd have to start again from a device that still has your data."),
                 Note("Anyone who gets a copy of the server's data can try passphrases on their own computers, so choose one that's hard to guess."));
         }
 
@@ -171,13 +171,13 @@ public sealed partial class MainWindow
             Show([Head("First sync"),..lines.Select(Label)]);
             void Append(UIElement item)=>body.Children.Insert(body.Children.Count-1,item);
             var addons=plan.Extensions.Where(e=>e.Permissions!=null).Select(e=>StoreReviewText(e.Name)).ToArray();
-            if(addons.Length!=0)Append(Label("Installs from addons.mozilla.org, with the permissions you allowed on your other device: "+string.Join(", ",addons)+". Later ones install by themselves too."));
+            if(addons.Length!=0)Append(Label("Installs from addons.mozilla.org, with the permissions you allowed on your other device: "+string.Join(", ",addons)+". Ones you add there later are installed automatically too."));
             Append(Row(Do("Sync",async()=>{
                 if(await Run("Syncing…",token=>session.CommitFirstSync(plan,token))){StartSync();ShowStatus();}
                 else if(Current() && session.Status.NeedsFirstSync && problem.IsOpen)Append(Do("Check the summary again",Summarise));
                 else if(Current() && !session.Status.NeedsFirstSync){StartSync();ShowStatus();}
             }),Do("Cancel",CancelSetup)));
-            Append(Note("The same favourite or page saved on both is kept once. Where both have a setting or page, the server's wins. History from both is kept. Nothing is sent until you click Sync."));
+            Append(Note("A favourite or page saved on both is kept once. If they differ, or a setting does, the server's version is used. History from both is kept. Nothing is sent until you click Sync."));
         }
 
         // A button that asks in place before it does something.
@@ -200,10 +200,10 @@ public sealed partial class MainWindow
             var state=Label("");var trouble=new InfoBar{IsOpen=false,IsClosable=false,Severity=InfoBarSeverity.Warning};var addons=new StackPanel{Spacing=4};
             Show();void Append(UIElement item)=>body.Children.Insert(body.Children.Count-1,item);
             if(status.KeysUnreadable){
-                Append(Label("This PC can't read its sync keys, so sync has stopped. Windows protects them for your Windows account: a profile copied from another PC or account can't be read, nor can a damaged file."));
-                Append(Label("Set up sync again to go on. Your data stays on this PC and is merged with the server's, after the same summary as the first time. Afterwards, remove this PC's old entry from the devices listed here."));
+                Append(Label("This PC can't read its sync keys, so sync has stopped. This happens when the profile was copied from another PC or Windows account, or when the file is damaged."));
+                Append(Label("To continue, set up sync again. Your data stays on this PC. You'll see the same summary as the first time before it's merged with the server's. Afterwards, remove this PC's old entry from the devices listed here."));
                 Append(Row(Do("Try again",async()=>{await Run("Reading the keys…",token=>session.DeletedSharedTabs(token));if(!session.Status.KeysUnreadable){StartSync();ShowStatus();}}),
-                    Do("Set up sync again…",async()=>{StopSyncAddons();if(await Run("Forgetting the old set-up…",async _=>{await live.Stop();await session.TurnOff();}))AskServer();})));
+                    Do("Set up sync again…",async()=>{StopSyncAddons();if(await Run("Clearing the old setup…",async _=>{await live.Stop();await session.TurnOff();}))AskServer();})));
                 return;
             }
             if(!status.SignedIn){
@@ -219,7 +219,7 @@ public sealed partial class MainWindow
                 Append(Do("Sign in",()=>SignIn(false)));
             }
             if(late!=null){
-                Append(Label($"History on another device was cleared, or limited to fewer days, before this PC started syncing. Saker has only now been told. Following it would remove {Counted(late.Visits,"history visit")} from this PC. Syncing waits until you choose."));
+                Append(Label($"History was cleared on another device, or limited to fewer days, before this PC started syncing. Saker has only just found out. Doing the same here would remove {Counted(late.Visits,"history visit")} from this PC. Sync is paused until you choose."));
                 async Task Answer(bool keep){if(await Run("Saving…",token=>session.Answer(late,keep,token))){live.SyncNow();ShowStatus();}}
                 Append(Row(Do("Keep my history",()=>Answer(true)),Do("Remove",()=>Answer(false))));
             }
@@ -235,7 +235,7 @@ public sealed partial class MainWindow
             else if(status.SignedIn)Append(Do("Sync now",()=>{live.SyncNow();return Task.CompletedTask;}));
             var install=new ToggleSwitch{Header="Install extensions from my other devices",IsOn=link.InstallExtensions};bool setting=false;
             install.Toggled+=async(_,_)=>{if(setting)return;bool on=install.IsOn;if(!on)StopSyncAddons();if(!await Run("Saving…",token=>session.SetInstallExtensions(on,token)) && Current()){setting=true;install.IsOn=!on;setting=false;}else InstallSyncAddons();};
-            Append(install);Append(Note("Extensions you add on another device are installed here from addons.mozilla.org with the permissions you allowed there. One that asks for more waits here for you. Extensions' own settings don't sync."));Append(addons);
+            Append(install);Append(Note("Extensions you add on another device are installed here from addons.mozilla.org with the permissions you allowed there. If one asks for more, it waits here for you to review. Extensions' own settings don't sync."));Append(addons);
             if(status.SignedIn){
                 var devices=new StackPanel{Spacing=8};Append(Head("Devices"));Append(devices);var change=new StackPanel{Spacing=8};
                 async Task ListDevices(string? remove=null,bool change=false)
@@ -246,7 +246,7 @@ public sealed partial class MainWindow
                     foreach(var device in all.OrderByDescending(d=>d.Current).ThenByDescending(d=>d.LastSeen)){
                         string name=StoreReviewText(device.Name);string platform=device.Platform switch{"windows"=>"Windows","macos"=>"Mac",_=>StoreReviewText(device.Platform)};
                         devices.Children.Add(Label(name+(device.Current?" (this PC)":"")+"\n"+platform+(device.LastSeen is {} seen?", last seen "+seen.ToLocalTime().ToString("g"):"")));
-                        if(!device.Current)devices.Children.Add(Confirmed("Remove…",$"Remove “{name}”?","It is signed out and must sign in again with the passphrase to sync. Change the passphrase too, unless you still have the device: only then can't it read what is synced from now on, even with the server's help.","Remove and change passphrase…",()=>{AskPassphrase(device);return Task.CompletedTask;},("Only remove",()=>ListDevices(device.Id))));
+                        if(!device.Current)devices.Children.Add(Confirmed("Remove…",$"Remove “{name}”?","It is signed out and must sign in again with the passphrase to sync. If you no longer have the device, change the passphrase too. Otherwise, with the server's help, it could still read what you sync from now on.","Remove and change passphrase…",()=>{AskPassphrase(device);return Task.CompletedTask;},("Only remove",()=>ListDevices(device.Id))));
                     }
                     devices.Children.Add(Do("Refresh",()=>ListDevices()));if(remove!=null)live.SyncNow();
                 }
@@ -277,16 +277,16 @@ public sealed partial class MainWindow
                     +(now.SignedIn && !now.NeedsFirstSync?"\nChanges from other devices: "+(live.Connected?"Arrive at once":"Checked every 5 minutes"):"")
                     +(now.Skipped>0?$"\n{Counted(now.Skipped,"item")} couldn't be read and {(now.Skipped==1?"was":"were")} skipped.":"")
                     +(now.TooLarge>0?$"\n{Counted(now.TooLarge,"item")} {(now.TooLarge==1?"is":"are")} larger than the server accepts and {(now.TooLarge==1?"isn't":"aren't")} synced. Shorten {(now.TooLarge==1?"it":"them")} to sync.":"")
-                    +(now.OverLimit>0?$"\n{Counted(now.OverLimit,"item")} from other devices {(now.OverLimit==1?"isn't":"aren't")} shown here: this profile already has as many favourites, Reading List pages or addresses as sync adds. Nothing was deleted.":"");
+                    +(now.OverLimit>0?$"\n{Counted(now.OverLimit,"item")} from other devices {(now.OverLimit==1?"isn't":"aren't")} shown here: this profile already has as many favourites, Reading List pages or addresses as sync can add. Nothing was deleted.":"");
                 bool answered=live.Problem is null or SyncLateRemoval or SyncException{Error:SyncError.SignedOut or SyncError.CertificateChanged};
-                trouble.Message=answered?"":live.Problem is SyncException known?known.Message:"Sync stopped on a problem on this PC. It will try again.";trouble.IsOpen=!answered;
+                trouble.Message=answered?"":live.Problem is SyncException known?known.Message:"Sync stopped because of a problem on this PC. It will try again.";trouble.IsOpen=!answered;
                 _=UpdateAddons();
             }
             async Task UpdateAddons()
             {
                 try{
                     var offers=await session.Offers(lifetime.Token);if(!Current())return;
-                    var lines=offers.Where(o=>SyncText.ValidFirefoxId(o.Id)).Select(o=>(Offer:o,Why:syncAddons.IsWaiting(o.Id)?"Installed. It starts when you apply the change, which loads your open pages again, or the next time you open Saker.":!link.InstallExtensions?"On another device.":o.Permissions==null?"Update Saker on the device that has it.":syncAddons.Tried(o.Id)?.Reason??"Waiting to be installed.")).ToArray();
+                    var lines=offers.Where(o=>SyncText.ValidFirefoxId(o.Id)).Select(o=>(Offer:o,Why:syncAddons.IsWaiting(o.Id)?"Installed. It starts when you apply the change, which reloads your open pages, or the next time you open Saker.":!link.InstallExtensions?"On another device.":o.Permissions==null?"Update Saker on the device that has it.":syncAddons.Tried(o.Id)?.Reason??"Waiting to be installed.")).ToArray();
                     string all=string.Join('\n',lines.Select(l=>l.Offer.Id+l.Why));if(all==shownAddons)return;shownAddons=all;addons.Children.Clear();
                     foreach(var (offer,why) in lines){
                         addons.Children.Add(Label(StoreReviewText(offer.Name)+": "+why));

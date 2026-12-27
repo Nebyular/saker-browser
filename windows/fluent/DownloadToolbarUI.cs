@@ -84,7 +84,7 @@ public sealed partial class MainWindow
             }
         }catch(Exception error){
             Log.Write("Download toolbar command: "+error.GetType().Name);
-            if(CurrentDownloadToolbarItem(command.Owner,item))StatusText.Text="This download action could not be completed.";
+            if(CurrentDownloadToolbarItem(command.Owner,item))StatusText.Text="That didn't work for this download.";
         }
     }
     private DownloadToolbarRow CreateDownloadToolbarRow(WebKitHost owner,BrowserDownload item)

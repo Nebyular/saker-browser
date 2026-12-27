@@ -56,7 +56,7 @@ public sealed partial class MainWindow
             if(!CanShowPasswordManagerChooser)return;
             var body=new StackPanel{Spacing=12,MinWidth=340,MaxWidth=520};
             body.Children.Add(Label("Choose yours to add its browser extension. Your passwords stay with your password manager."));
-            body.Children.Add(Label("Install the extension to get started. Some managers may need additional browser support."));
+            body.Children.Add(Label("Install the extension to get started. Some password managers don't fully work in Saker yet."));
             var providers=new ListView{SelectionMode=ListViewSelectionMode.Single,MaxHeight=300};AutomationProperties.SetName(providers,"Password managers");
             foreach(var provider in PasswordManagerCatalog.Providers){
                 var content=new StackPanel{Spacing=2};content.Children.Add(new TextBlock{Text=provider.Name,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});content.Children.Add(Label(provider.Description));

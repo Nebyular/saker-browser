@@ -17,10 +17,10 @@ public sealed partial class MainWindow
     // Discarded and saved tabs cannot load until the changed plan is applied.
     private bool ExtensionChangesHoldTabs=>host?.ExtensionCreationState is NativeCreationState.Retiring or NativeCreationState.RecreateRequired;
     private string NewTabFailureText=>!ExtensionChangesHoldTabs?"A new tab could not be opened."
-        :extensionRecyclePending?"Extension changes are being applied. Open the tab again when they are applied."
-        :"Open Extensions, then select Apply changes to open new tabs.";
-    private string ExtensionChangesHoldText=>extensionRecyclePending?"Extension changes are being applied. Then this tab can load."
-        :"Open Extensions, then select Apply changes to load this tab.";
+        :extensionRecyclePending?"Extension changes are being applied. Open the tab again when that's done."
+        :"To open new tabs, open Extensions and select Apply changes.";
+    private string ExtensionChangesHoldText=>extensionRecyclePending?"Extension changes are being applied. This tab can load when that's done."
+        :"To load this tab, open Extensions and select Apply changes.";
     private DispatcherQueueTimer? extensionRecycleFallback;
     private int extensionRecycleRetirementWaits;
     private static readonly TimeSpan ExtensionRecycleFallbackDelay=TimeSpan.FromSeconds(10);

@@ -59,8 +59,8 @@ internal static class ImportAddressChromium
                     records.Add(record);record=null;
                 }finally{if(encoded!=null)CryptographicOperations.ZeroMemory(encoded);record?.Dispose();}
             }
-            memory.VerifySourceUnchanged();if(memory.ClosedWalHeaderNormalized)warnings.Add("A stable closed WAL-header source was captured without sidecars; only its private memory image journal flags were normalized. Live or sidecar-bearing WAL is not supported.");
-            warnings.Add("Imported contact details can be viewed and edited in Saved addresses and contacts. Additional source fields and source history are retained. Import does not restore browser-account sync or enable address autofill.");
+            memory.VerifySourceUnchanged();if(memory.ClosedWalHeaderNormalized)warnings.Add("Saker read a private copy of the database, and the original isn't changed. It can't read a database that the other browser is still using or left temporary files beside.");
+            warnings.Add("You can see and edit the imported contacts in Saved addresses and contacts. Extra fields and a record of where they came from are kept. Importing doesn't turn on syncing with your browser account or filling in addresses.");
             return new(records,warnings);
         }catch{foreach(var record in records)record.Dispose();throw;}
         finally{foreach(var contact in contacts.Values)foreach(var property in contact.Properties)property.Dispose();}

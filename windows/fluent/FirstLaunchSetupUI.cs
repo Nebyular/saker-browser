@@ -137,17 +137,17 @@ public sealed partial class MainWindow
                     apply=()=>profiles.RenameCurrentAsync(name.Text);
                 }else if(page==1){
                     dialog.PrimaryButtonText="Skip for now";
-                    body.Children.Add(Label("Bring supported data from another browser, or start fresh. You’ll choose the source and review what to import."));
-                    body.Children.Add(Label("Import supported Chrome and Edge data, Safari exports, or another browser’s export file. Password-manager vaults stay with their provider."));
+                    body.Children.Add(Label("Bring your data from another browser, or start fresh. You choose what to import and see a preview first."));
+                    body.Children.Add(Label("You can import from Chrome and Edge, from a Safari export, or from another browser’s exported file. Password manager vaults aren't imported."));
                     body.Children.Add(ActionButton("Choose data to import…",()=>Leave("import")));
-                    body.Children.Add(Label("This step is optional. Continue to skip it; Import browser data remains available from the menu."));
+                    body.Children.Add(Label("You can skip this step and import later with Import browser data in the menu."));
                 }else if(page==2){
                     body.Children.Add(Label("Choose where an address-bar search goes when you press Enter."));
                     var settings=owner.Settings;var engines=owner.SearchEngines;
                     var choices=new[]{new SearchProviderChoice("None",null,"No search provider — addresses only"),new("DuckDuckGo",null,"DuckDuckGo"),new("Google",null,"Google"),new("Bing",null,"Bing"),new("Brave",null,"Brave Search")}
                         .Concat(engines.Records.Select(value=>new SearchProviderChoice("Custom",value.Id,CustomEngineLabel(value.Definition)))).ToArray();
                     var search=new ComboBox{Header="Search provider",ItemsSource=choices,SelectedItem=choices.FirstOrDefault(value=>value.Provider==settings.SearchProvider && value.Id==settings.CustomSearchEngineId),HorizontalAlignment=HorizontalAlignment.Stretch};interactive.Add(search);body.Children.Add(search);initialFocus=search;
-                    body.Children.Add(Label("Continue saves your selection. You can change this or add a custom search engine in Settings. Nothing is searched while you type."));
+                    body.Children.Add(Label("Continue saves your choice. You can change it or add your own search engine in Settings. Nothing is searched while you type."));
                     var expectedSettings=settings;
                     apply=async()=>{var choice=search.SelectedItem as SearchProviderChoice??throw new InvalidOperationException("Choose a search provider.");owner.UpdateSettings(expectedSettings with{SearchProvider=choice.Provider,CustomSearchEngineId=choice.Id},expectedSettings,engines);expectedSettings=owner.Settings;await owner.FlushAsync();RefreshStartPage();};
                 }else if(page is 3 or 4){
@@ -168,11 +168,11 @@ public sealed partial class MainWindow
                     }
                     forward=()=>NeedsReview() && FirstLaunchSetupCatalog.Find(Selected()) is {} addon?Leave("review",[addon]):Leave("next");
                     availability[skip]=NeedsReview;foreach(var choice in choices){choice.Checked+=(_,_)=>RefreshAddonSelection();choice.Unchecked+=(_,_)=>RefreshAddonSelection();}RefreshAddonSelection();body.Children.Add(skip);
-                    body.Children.Add(Label("You’ll review the extension’s actual permissions before installing. Some add-ons may need more browser support in this alpha."));
+                    body.Children.Add(Label("You’ll see the extension’s permissions before you install it. Some add-ons don't fully work in this alpha yet."));
                     if(passwords){StoreLink("Can’t see yours here? Check out the Firefox store",PasswordManagerCatalog.Store);StoreLink("How to connect the 1Password desktop app",PasswordManagerCatalog.OnePasswordGuide);}
                     else StoreLink("Browse more ad blockers in the Firefox store",new("https://addons.mozilla.org/firefox/search/?q=ad%20blocker&type=extension"));
                 }else if(page==5){
-                    body.Children.Add(Label("A few useful extras. Choose only what you need; none are selected by default."));
+                    body.Children.Add(Label("A few useful extras. None are selected, so choose only what you need."));
                     var boxes=new Dictionary<string,CheckBox>(StringComparer.Ordinal);
                     foreach(var addon in FirstLaunchSetupCatalog.Utilities){
                         state.ReviewedOutcomes.TryGetValue(addon.Id,out var outcome);
@@ -185,15 +185,15 @@ public sealed partial class MainWindow
                     availability[reviewSelected]=()=>Selected().Length!=0;reviewSelected.IsEnabled=Selected().Length!=0;
                     void RefreshUtilitySelection(){var selected=Selected();reviewSelected.IsEnabled=!saving && selected.Length!=0;dialog.PrimaryButtonText=selected.Length==0?"Skip for now":selected.Any(id=>!state.ReviewedOutcomes.TryGetValue(id,out var outcome) || !FirstLaunchSetupCatalog.IsInstalledStatus(outcome))?"Continue without installing":"Continue";}
                     foreach(var box in boxes.Values){box.Checked+=(_,_)=>RefreshUtilitySelection();box.Unchecked+=(_,_)=>RefreshUtilitySelection();}RefreshUtilitySelection();body.Children.Add(reviewSelected);
-                    body.Children.Add(Label("Each selected add-on gets its own review. Compatibility varies in this alpha, and you can continue if an add-on cannot be installed."));
+                    body.Children.Add(Label("You'll see the details of each add-on you choose. Some don't work in this alpha yet. If one can't be installed, you can carry on without it."));
                     StoreLink("Discover more in the Firefox store",new("https://addons.mozilla.org/firefox/extensions/"));
                 }else if(page==6){
-                    body.Children.Add(Label("Choose how downloaded PDFs and your next browser session should behave. Continue saves these choices."));
+                    body.Children.Add(Label("Choose how PDFs open and what Saker shows next time you open it. Continue saves these choices."));
                     var settings=owner.Settings;var engines=owner.SearchEngines;
                     var pdfChoice=new ComboBox{Header="When a PDF finishes downloading",HorizontalAlignment=HorizontalAlignment.Stretch};
                     pdfChoice.Items.Add(new ComboBoxItem{Content="Ask before opening in my Windows PDF app",Tag=PdfOpenPreference.Ask});
                     pdfChoice.Items.Add(new ComboBoxItem{Content="Keep the downloaded file",Tag=PdfOpenPreference.KeepDownloadedFile});pdfChoice.SelectedIndex=pdf==PdfOpenPreference.Ask?0:1;interactive.Add(pdfChoice);body.Children.Add(pdfChoice);initialFocus=pdfChoice;
-                    body.Children.Add(Label("PDFs download first. This alpha uses your registered Windows PDF app; you can always open a saved PDF from Downloads."));
+                    body.Children.Add(Label("Saker downloads PDFs, then opens them in your Windows PDF app. You can also open them later from Downloads."));
                     var folder=new TextBox{Header="Download folder",Text=settings.DownloadDirectory,IsReadOnly=true};interactive.Add(folder);body.Children.Add(folder);
                     body.Children.Add(ActionButton("Choose download folder…",async()=>{
                         var picker=new FolderPicker();picker.FileTypeFilter.Add("*");WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
@@ -209,7 +209,7 @@ public sealed partial class MainWindow
                         if(Current()){pdf=chosen;pdfOpenPreference=chosen;pdfOpenPreferenceOwner=owner;if(host!=null)host.DownloadDirectory=owner.Settings.DownloadDirectory;}
                     };
                 }else{
-                    body.Children.Add(Label("Your browser is ready. You can revisit Setup or change these choices from the menu at any time."));
+                    body.Children.Add(Label("Saker is ready. You can open Setup again or change these choices from the menu."));
                     body.Children.Add(SetupChoiceContent("Profile",profiles.CurrentEntry.Name));
                     var searchLabel=owner.Settings.SearchProvider switch{
                         "None"=>"Addresses only",
@@ -221,7 +221,7 @@ public sealed partial class MainWindow
                     body.Children.Add(SetupChoiceContent("PDFs",pdf==PdfOpenPreference.Ask?"Ask before opening in your Windows PDF app":"Keep downloaded files"));
                     var selectedIds=new[]{state.PasswordManagerId,state.AdBlockerId}.Where(value=>value!=null).Select(value=>value!).Concat(state.SelectedUtilities).Distinct(StringComparer.Ordinal).ToArray();
                     foreach(var id in selectedIds){var addon=FirstLaunchSetupCatalog.Find(id)!;state.ReviewedOutcomes.TryGetValue(id,out var outcome);body.Children.Add(SetupChoiceContent(addon.Name,FirstLaunchSetupCatalog.OutcomeLabel(outcome)));}
-                    if(SetupRestartRequired)body.Children.Add(Label("Some installed extensions need a browser restart. Finish and restart now, or finish without restarting and do it later."));
+                    if(SetupRestartRequired)body.Children.Add(Label("Some of your extensions start after a restart. Restart now, or finish and restart later."));
                     else dialog.CloseButtonText="";
                 }
                 body.Children.Add(status);
@@ -235,7 +235,7 @@ public sealed partial class MainWindow
                 if(action=="next" || action=="back"){notice="";continue;}
                 if(action=="import"){
                     await RunSetupImportAsync();if(!Current())return;
-                    notice="Import review closed. Continue when you’re ready.";continue;
+                    notice="Import closed. Continue when you’re ready.";continue;
                 }
                 if(action=="review"){
                     var messages=new List<string>();
@@ -258,7 +258,7 @@ public sealed partial class MainWindow
         catch(Exception error){
             if(automatic)firstLaunchSetupAttempted=true;
             Log.Write("First-launch setup: "+error.GetType().Name);
-            if(Current()){firstLaunchSetupManualPending=false;StatusText.Text="Setup couldn’t open or save. Your existing data is preserved. Try Setup again from the menu.";}
+            if(Current()){firstLaunchSetupManualPending=false;StatusText.Text="Setup couldn’t open or save. The data you already had is safe. Try Setup again from the menu.";}
         }finally{
             firstLaunchSetupDialog=null;firstLaunchSetupCommitting=false;firstLaunchSetupBusy=false;
             if(ReferenceEquals(firstLaunchSetupCancellation,lifetime))firstLaunchSetupCancellation=null;

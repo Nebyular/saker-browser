@@ -200,7 +200,7 @@ internal sealed partial class WebKitHost
     private void RendererEnded(EngineTab tab,IntPtr page,uint reason)
     {
         if(page!=tab.Page)return;
-        CancelStartupNavigation(tab,"The webpage process ended before extension protection became ready.");
+        CancelStartupNavigation(tab,"The page stopped before your extensions were ready to protect it.");
         RetireDOMFullscreen(tab);
         tab.DocumentGeneration++;tab.RendererTerminated=true;tab.RendererTerminationReason=reason;
         tab.Loading=false;tab.Stopped=false;tab.Navigation=IntPtr.Zero;

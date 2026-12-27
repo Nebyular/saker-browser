@@ -47,7 +47,7 @@ public sealed partial class MainWindow
     private async Task<SetupAddonInstallOutcome> ShowExtensionStoreInstallAsync(EngineTab? sourceTab,Uri? expectedPackage,bool deferRestart=false,string? expectedSourceId=null,FirstLaunchAddon? setupAddon=null)
     {
         if(extensionStoreBusy || closing || windowCloseRequested || appDialogActive || activeScriptRequest!=null
-            || profile is not {} owner || extensions is not {} manager)return new("unavailable","The extension review is unavailable. You can retry or continue setup.");
+            || profile is not {} owner || extensions is not {} manager)return new("unavailable","This extension's details couldn't be loaded. Try again, or continue setup.");
         Uri listing;
         if(setupAddon!=null){
             if(sourceTab!=null || expectedPackage!=null || !deferRestart || expectedSourceId!=setupAddon.ExtensionId
@@ -55,7 +55,7 @@ public sealed partial class MainWindow
                 || !ExtensionStoreService.TryGetListing(setupAddon.Listing.AbsoluteUri,out listing)
                 || !SetupAddonReviewCurrent(setupAddon,listing,owner,manager))return new("unavailable","The selected setup extension review is no longer current.");
         }else if(sourceTab==null || !ReferenceEquals(SelectedTab,sourceTab) || sourceTab.Closed || sourceTab.IsExtensionHost
-            || !ExtensionStoreService.TryGetListing(sourceTab.Committed,out listing))return new("unavailable","The extension review is unavailable. You can retry or continue setup.");
+            || !ExtensionStoreService.TryGetListing(sourceTab.Committed,out listing))return new("unavailable","This extension's details couldn't be loaded. Try again, or continue setup.");
         var outcome=new SetupAddonInstallOutcome("cancelled","No extension was installed.");
         var generation=sourceTab?.DocumentGeneration??0;
         using var lifetime=new CancellationTokenSource();
@@ -103,14 +103,14 @@ public sealed partial class MainWindow
                     outcome=new("unavailable",UnverifiedCopyMessage);Result(UnverifiedCopyMessage,false);return;
                 }
                 if(existing!=null){
-                    outcome=new(existing.Enabled?"already-installed":"installed-disabled",existing.Enabled?"Already installed in this profile.":"Already installed, but currently disabled. Manage it in Extensions.");
+                    outcome=new(existing.Enabled?"already-installed":"installed-disabled",existing.Enabled?"Already installed in this profile.":"Already installed, but turned off. You can turn it on in Extensions.");
                     Result(existing.Version==inspected.Version
                         ?"This version is already installed in this profile. Open Extensions to manage it."
-                        :"Version "+StoreReviewText(existing.Version)+" is already installed. Updating existing extensions is not supported yet; open Extensions to manage this package.",false);
+                        :"Version "+StoreReviewText(existing.Version)+" is already installed. Saker can't update extensions from here yet. Open Extensions to manage it.",false);
                     return;
                 }
                 if(inspected.VersionWarning is {Length:>0} versionWarning)details.Children.Add(new InfoBar{IsOpen=true,IsClosable=false,Severity=InfoBarSeverity.Informational,Title="Firefox version",Message=versionWarning}); // Warning only (FF2b).
-                if(inspected.Unsupported.Length!=0)details.Children.Add(new InfoBar{IsOpen=true,IsClosable=false,Severity=InfoBarSeverity.Warning,Title="Needs browser support",Message="This package can be saved in this profile, but cannot be enabled yet."});
+                if(inspected.Unsupported.Length!=0)details.Children.Add(new InfoBar{IsOpen=true,IsClosable=false,Severity=InfoBarSeverity.Warning,Title="Needs browser support",Message="You can add this extension to your profile, but Saker can't run it yet."});
                 var hosts=RequestedExtensionWebsiteAccess(inspected);
                 var api=inspected.Permissions.Where(permission=>!ExtensionManager.IsHostPermissionPattern(permission)).ToArray();
                 details.Children.Add(Label("Requested browser permissions"));
@@ -119,16 +119,16 @@ public sealed partial class MainWindow
                 details.Children.Add(Label(hosts.Length==0?"No website access.":string.Join("\n",hosts.Select(StoreHostText).Distinct())));
                 var scriptSites=inspected.ContentScripts.SelectMany(script=>script.Matches).Distinct(StringComparer.Ordinal).ToArray();
                 if(scriptSites.Length!=0)details.Children.Add(new Expander{Header="Where packaged scripts run",Content=Label(string.Join("\n",scriptSites.Select(StoreHostText))),HorizontalAlignment=HorizontalAlignment.Stretch});
-                if(scriptSites.Any(pattern=>pattern.StartsWith("file:",StringComparison.Ordinal)))details.Children.Add(Label("Local file page access stays off. Installing this extension does not grant access to files on your computer."));
+                if(scriptSites.Any(pattern=>pattern.StartsWith("file:",StringComparison.Ordinal)))details.Children.Add(Label("Access to local file pages stays off. Installing this extension doesn't let it read files on your computer."));
                 var integrity=new Expander{Header="Download details",Content=Label(package.IntegrityDescription),HorizontalAlignment=HorizontalAlignment.Stretch};details.Children.Add(integrity);
                 if(inspected.Unsupported.Length!=0){
                     details.Children.Add(new Expander{Header="Missing browser support",Content=Label(string.Join("\n",inspected.Unsupported.Select(StoreReviewText))),HorizontalAlignment=HorizontalAlignment.Stretch});
-                    dialog.PrimaryButtonText="Install disabled";notice.Text="Installing keeps this extension disabled. No unsupported permission or API will be granted.";
+                    dialog.PrimaryButtonText="Install disabled";notice.Text="The extension will be installed but turned off. It gets no access that Saker doesn't support.";
                 }else{
-                    dialog.PrimaryButtonText="Add extension";notice.Text="Add this extension and allow the requested permissions in this profile. Apply changes afterward to activate it.";
+                    dialog.PrimaryButtonText="Add extension";notice.Text="This adds the extension to this profile and gives it the access listed here. Select Apply changes afterwards to start it.";
                 }
                 reviewReady=true;dialog.IsPrimaryButtonEnabled=true;progress.IsActive=false;progress.Visibility=Visibility.Collapsed;
-            }catch(OperationCanceledException){outcome=new("cancelled","The store request was cancelled. No extension was installed.");if(Visible()){progress.IsActive=false;progress.Visibility=Visibility.Collapsed;notice.Text=outcome.Message;dialog.CloseButtonText="Close";}}
+            }catch(OperationCanceledException){outcome=new("cancelled","Cancelled. No extension was installed.");if(Visible()){progress.IsActive=false;progress.Visibility=Visibility.Collapsed;notice.Text=outcome.Message;dialog.CloseButtonText="Close";}}
             catch(Exception error){outcome=new("failed","The extension could not be prepared: "+error.Message);if(Visible()){progress.IsActive=false;progress.Visibility=Visibility.Collapsed;notice.Text=outcome.Message;dialog.CloseButtonText="Close";}}
         }
         dialog.Opened+=(_,_)=>preparation=Prepare();
@@ -158,9 +158,9 @@ public sealed partial class MainWindow
                     try{manager.SetEnabled(installed.Id,true);enabled=true;}
                     catch(Exception error){enableNotice=" Enabling was not confirmed: "+error.Message;}
                 }
-                outcome=new(enabled?"installed":"installed-disabled",StoreReviewText(installed.Name)+(enabled?(deferRestart?" was added. Restart after setup to activate it.":" was added. Select Apply changes to activate it."):" was installed disabled. Open Extensions to review its status.")+enableNotice,enabled);
+                outcome=new(enabled?"installed":"installed-disabled",StoreReviewText(installed.Name)+(enabled?(deferRestart?" was added. Restart Saker after setup to start it.":" was added. Select Apply changes to start it."):" was installed but is turned off. Open Extensions to see why.")+enableNotice,enabled);
                 if(Visible())Result(outcome.Message,enabled);
-            }catch(Exception error){outcome=new("failed","Installation did not finish normally: "+error.Message+" Check Extensions before retrying; a package may already have been saved.");if(Visible())Result(outcome.Message,false);}
+            }catch(Exception error){outcome=new("failed","The installation didn't finish: "+error.Message+" Look in Extensions before you try again, because it may already be there.");if(Visible())Result(outcome.Message,false);}
             finally{extensionStoreCommitting=false;RefreshExtensionStoreState();}
         };
         dialog.SecondaryButtonClick+=(_,_)=>restartRequested=true;
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
     private static string StoreReviewText(string value)=>DisplayText.Clean(value,512);
     private static string StoreHostText(string pattern)=>pattern is "<all_urls>" or "*://*/*"?"All supported websites (HTTP and HTTPS)":pattern is "file:///*" or "file://*/*"?"Local file pages (access is off)":StoreReviewText(pattern);
     private static string StorePermissionText(string permission)=>permission switch{
-        "activeTab"=>"Access the current tab when you explicitly invoke the extension",
+        "activeTab"=>"Access the current tab when you use the extension",
         "tabs"=>"Read tab titles and addresses",
         "storage"=>"Save extension settings and data",
         "alarms"=>"Schedule extension tasks",
@@ -190,10 +190,10 @@ public sealed partial class MainWindow
         "webRequest"=>"Observe website network requests",
         "webRequestBlocking"=>"Block or change website network requests",
         "webRequestFilterResponse"=>"Filter response data on permitted websites",
-        "webNavigation"=>"Observe navigation on permitted websites",
-        "dns"=>"Resolve website domain names using Windows",
-        "publicSuffix"=>"Classify domain names using the browser’s public suffix list",
-        "privacy"=>"Control supported browser privacy preferences",
+        "webNavigation"=>"See which pages you open on permitted websites",
+        "dns"=>"Look up the network addresses of websites through Windows",
+        "publicSuffix"=>"Tell which part of an address is the website, using the browser’s public suffix list",
+        "privacy"=>"Change the browser privacy settings Saker supports",
         "nativeMessaging"=>"Connect to a native application",
         "clipboardWrite"=>"Copy information to the clipboard",
         "downloads"=>"Download files and manage download records",
@@ -201,7 +201,7 @@ public sealed partial class MainWindow
         "notifications"=>"Display extension notifications",
         "management"=>"List installed extensions and manage supported themes",
         "declarativeNetRequestWithHostAccess"=>"Apply network rules on permitted websites",
-        "unlimitedStorage"=>"Store extension data without the normal quota",
+        "unlimitedStorage"=>"Store more data than extensions normally can",
         "scripting"=>"Run scripts on permitted websites",
         _=>StoreReviewText(permission)};
 }

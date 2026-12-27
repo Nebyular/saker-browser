@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         bool Alive()=>!closing && !windowCloseRequested && ReferenceEquals(profile,owner) && ReferenceEquals(extensions,manager) && manager.Installed.Any(value=>ReferenceEquals(value,package));
         try{
             var declared=manager.DeclaredOptionalPermissions(package);var granted=manager.GrantedOptionalPermissions(package);
-            var body=Form();body.Children.Add(Label(ExtensionDisplayName(package.Name)));body.Children.Add(Label("Choose the optional browser and website access this extension can use. Required manifest permissions remain part of enabling the extension."));
+            var body=Form();body.Children.Add(Label(ExtensionDisplayName(package.Name)));body.Children.Add(Label("Choose which optional access this extension can use. The access it needs to run is granted when you turn it on."));
             var permissions=new List<(string Value,CheckBox Box)>();var origins=new List<(string Value,CheckBox Box)>();
             if(declared.Permissions.Length!=0){
                 body.Children.Add(Label("Optional browser permissions"));
@@ -62,8 +62,8 @@ public sealed partial class MainWindow
                 body.Children.Add(Label("Optional website access"));
                 foreach(var origin in declared.Origins.Concat(granted.Origins).Distinct(StringComparer.Ordinal)){var box=new CheckBox{Content=StoreHostText(origin),IsChecked=granted.Origins.Contains(origin,StringComparer.Ordinal)};origins.Add((origin,box));body.Children.Add(box);}
             }
-            if(declared.Empty)body.Children.Add(Label("This extension declares no optional access."));
-            body.Children.Add(Label("Removing access stops new API operations. Reload affected pages to remove scripts or page changes the extension already made."));
+            if(declared.Empty)body.Children.Add(Label("This extension has no optional access."));
+            body.Children.Add(Label("The extension can't use access you remove. Reload open pages to clear anything it already changed on them."));
             var notice=Label("");body.Children.Add(notice);
             var dialog=new ContentDialog{Title="Optional extension access",Content=new ScrollViewer{Content=body,MaxHeight=Math.Max(240,Math.Min(580,RootGrid.ActualHeight-210)),HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},PrimaryButtonText="Save access",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
             dialog.PrimaryButtonClick+=(_,args)=>{

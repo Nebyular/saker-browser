@@ -25,7 +25,7 @@ public sealed partial class MainWindow
             var newName=new TextBox{Header="Create a profile",PlaceholderText="New profile name",MaxLength=64};body.Children.Add(newName);
             var create=new Button{Content="Create profile",HorizontalAlignment=HorizontalAlignment.Left};body.Children.Add(create);
             var status=Label("");AutomationProperties.SetLiveSetting(status,AutomationLiveSetting.Polite);body.Children.Add(status);
-            body.Children.Add(Label("Switching saves this profile and restarts the browser. Open pages still get their normal unsaved-changes checks. Your current profile is kept."));
+            body.Children.Add(Label("Switching saves this profile and restarts Saker. If a page has unsaved changes, you're asked first. Your current profile is kept."));
             var dialog=new ContentDialog{Title="Profiles",Content=new ScrollViewer{Content=body,MaxHeight=Math.Max(240,RootGrid.ActualHeight-230),HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},PrimaryButtonText="Switch to selected",CloseButtonText="Close",DefaultButton=ContentDialogButton.Close};
             void Refresh(string? selected=null){
                 entries.Items.Clear();foreach(var entry in catalog.Entries){

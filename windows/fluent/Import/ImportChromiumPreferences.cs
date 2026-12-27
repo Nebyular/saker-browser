@@ -39,17 +39,17 @@ internal static class ImportChromiumPreferences
         JsonElement? One(JsonElement owner,string name){JsonElement? found=null;foreach(var property in owner.EnumerateObject()){cancellation.ThrowIfCancellationRequested();if(property.NameEquals(name)){if(found!=null)throw new InvalidDataException("Preferences contains a duplicate reviewed field");found=property.Value;}}return found;}
         var omissions=new List<ImportPreferencesOmission>();ProfileImportSettingsPatch? patch=null;
         var download=One(root,"download");
-        if(download==null)omissions.Add(new("download.default_directory","No explicit stored download folder"));
+        if(download==null)omissions.Add(new("download.default_directory","No download folder is saved there"));
         else if(download.Value.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("Preferences download section must be an object");
         else {
             var directory=One(download.Value,"default_directory");
-            if(directory==null)omissions.Add(new("download.default_directory","No explicit stored download folder"));
-            else if(directory.Value.ValueKind!=JsonValueKind.String)omissions.Add(new("download.default_directory","Stored folder is not text"));
-            else {try{patch=new(ProfileImportSettingsPatch.NormalizeDownloadDirectory(directory.Value.GetString()!));}catch(ArgumentException){omissions.Add(new("download.default_directory","Stored folder is not a supported local Windows drive path"));}catch(InvalidDataException){omissions.Add(new("download.default_directory","Stored folder is not a supported local Windows drive path"));}}
-            if(One(download.Value,"prompt_for_download")!=null)omissions.Add(new("download.prompt_for_download","Download prompting has no supported destination setting"));
+            if(directory==null)omissions.Add(new("download.default_directory","No download folder is saved there"));
+            else if(directory.Value.ValueKind!=JsonValueKind.String)omissions.Add(new("download.default_directory","The saved download folder can't be read"));
+            else {try{patch=new(ProfileImportSettingsPatch.NormalizeDownloadDirectory(directory.Value.GetString()!));}catch(ArgumentException){omissions.Add(new("download.default_directory","The saved download folder isn't on a local drive"));}catch(InvalidDataException){omissions.Add(new("download.default_directory","The saved download folder isn't on a local drive"));}}
+            if(One(download.Value,"prompt_for_download")!=null)omissions.Add(new("download.prompt_for_download","Whether to ask where to save each file can't be imported"));
         }
-        if(One(root,"session")!=null)omissions.Add(new("session","Startup choices are unsupported and may use a different protected store"));
-        if(One(root,"default_search_provider_data")!=null || One(root,"default_search_provider")!=null)omissions.Add(new("default_search_provider","Effective search-provider selection is unsupported"));
+        if(One(root,"session")!=null)omissions.Add(new("session","Startup settings can't be imported"));
+        if(One(root,"default_search_provider_data")!=null || One(root,"default_search_provider")!=null)omissions.Add(new("default_search_provider","The search engine the other browser really uses can't be determined"));
         cancellation.ThrowIfCancellationRequested();
         return new(patch,Array.AsReadOnly(omissions.ToArray()));
     }

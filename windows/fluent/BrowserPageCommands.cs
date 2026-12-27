@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     private void OpenContextTab(EngineTab source,string url,bool background)
     {
         if(closing || host==null || source.Closed || !items.ContainsKey(source) || windowCloseRequested || !WebKitHost.CanOpenContextUrl(source,url))return;
-        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before opening another.";return;}
+        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="You already have 500 tabs open. Close one before opening another.";return;}
         var opener=items[source];
         if(!background){AddTab(url,group:GroupOf(opener));return;}
         var selected=SelectedTab;

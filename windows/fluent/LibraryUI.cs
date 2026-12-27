@@ -142,7 +142,7 @@ public sealed partial class MainWindow
             BrowserTabs.SelectedIndex=plan.SelectedIndex;
         }finally{restoringProfile=false;}
         ApplySelectedLogicalTab();SaveSessionSnapshot();PublishExtensionTabState();
-        if(plan.RequestedTabRejected)StatusText.Text="Your saved 500 tabs were preserved. Close a tab before opening the requested address.";
+        if(plan.RequestedTabRejected)StatusText.Text="You already have 500 tabs, and they've all been kept. Close one to open this address.";
         if(profile?.RecoveryNotice is {} notice)ShowProfileNotice(notice);
     }
     private async void ShowProfileNotice(string notice)
@@ -217,7 +217,7 @@ public sealed partial class MainWindow
                 owner.DeleteVisit(visit.Id);await owner.FlushAsync();
                 if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="History entry removed.";PruneSiteIcons(owner);Refresh();}
             }catch(Exception error){
-                if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="History removal is not complete: "+error.Message;Refresh();}
+                if(!closing && ReferenceEquals(profile,owner)){deletionStatus.Text="Some history couldn't be removed: "+error.Message;Refresh();}
             }finally{if(!closing && ReferenceEquals(profile,owner))remove.IsEnabled=true;}
         };
         Refresh();
@@ -248,13 +248,13 @@ public sealed partial class MainWindow
         var sleep=new ComboBox{Header="Put unused tabs to sleep",ItemsSource=sleepChoices.Select(value=>value==0?"Never":value<60?"After "+value+" minutes":value==60?"After 1 hour":value%60==0?"After "+value/60+" hours":"After "+value+" minutes").ToArray(),SelectedIndex=Array.IndexOf(sleepChoices,interfacePreferences.SleepTabsAfterMinutes),HorizontalAlignment=HorizontalAlignment.Stretch};
         body.Children.Add(httpsOnly);body.Children.Add(privacyControl);body.Children.Add(autoplay);body.Children.Add(sleep);
         body.Children.Add(Label("Sleeping tabs free memory and load again when selected. Tabs playing media, or with unsaved form entries, stay awake. With battery saver on, unused tabs sleep after 5 minutes."));
-        body.Children.Add(Label("Searches are sent only when submitted. Restore recovers addresses and zoom; unsaved form contents are not restored."));
+        body.Children.Add(Label("A search is sent only when you press Enter. Restoring tabs brings back their addresses and zoom, but nothing you'd typed into forms."));
         var syncSettings=new Button{Content="Sync…"};var setup=new Button{Content="Set up browser…"};var profiles=new Button{Content="Profiles…"};
         body.Children.Add(syncSettings);body.Children.Add(Label("Keep this profile the same on your other devices, through a Saker Sync Server you run yourself."));
         body.Children.Add(setup);body.Children.Add(profiles);
-        body.Children.Add(Label("Revisit setup to choose add-ons and PDF opening behavior, or name and manage your browser profiles."));
+        body.Children.Add(Label("Open setup again to choose add-ons and how PDFs open, or manage your profiles."));
         var updateSettingsRefresh=AddSakerUpdateSettings(body);
-        body.Children.Add(Label("Update preferences are saved when changed. Development feedback settings have their own save button."));
+        body.Children.Add(Label("Update settings are saved as soon as you change them. The development feedback settings have their own Save button."));
         AddDeveloperFeedbackSettings(body);
         var status=Label("");body.Children.Add(status);
         var dialog=new ContentDialog{Title="Settings",Content=new ScrollViewer{Content=body,MaxHeight=Math.Max(240,Math.Min(600,RootGrid.ActualHeight-240)),HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},PrimaryButtonText="Save",CloseButtonText="Cancel"};
@@ -282,7 +282,7 @@ public sealed partial class MainWindow
                 // applied values; Retry saving only flushes that committed state.
                 await owner.FlushAsync();await SaveInterfacePreferencesAsync(owner,interfacePreferences.Edited(shown,shown with{ShowBookmarksButton=starButton.IsOn,HttpsOnly=httpsOnly.IsOn,GlobalPrivacyControl=privacyControl.IsOn,AutoplaySound=autoplay.IsOn,SleepTabsAfterMinutes=sleepChoices[Math.Max(0,sleep.SelectedIndex)]}));
             }
-            catch(Exception error){args.Cancel=true;dialog.PrimaryButtonText=committed?"Retry saving":"Save";status.Text=(committed?"Settings were applied, but could not be saved. Retry saving or close and try again later. ":"")+error.Message;}
+            catch(Exception error){args.Cancel=true;dialog.PrimaryButtonText=committed?"Retry saving":"Save";status.Text=(committed?"Your settings are in use, but couldn't be saved. Try saving again now, or close this and try later. ":"")+error.Message;}
             finally{deferral.Complete();}
         };
         sakerUpdateUiChanged=updateSettingsRefresh;updateSettingsRefresh();
@@ -303,13 +303,13 @@ public sealed partial class MainWindow
     private async void ShowClearHistory()
     {
         if(profile==null || closing)return;var owner=profile;
-        var dialog=new ContentDialog{Title="Clear browsing history?",Content="Remove saved page visits and recently closed tabs from this profile. Imported sessions, bookmarks, website cookies and downloaded files are retained.",PrimaryButtonText="Clear history",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+        var dialog=new ContentDialog{Title="Clear browsing history?",Content="Remove saved page visits and recently closed tabs from this profile. Imported sessions, bookmarks, website cookies and downloaded files are kept.",PrimaryButtonText="Clear history",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
         if(await ShowAppDialogAsync(dialog)!=ContentDialogResult.Primary || closing || !ReferenceEquals(profile,owner))return;
         try{
             ClearHistoryRecords(owner);StatusText.Text="Clearing browsing history…";
             await owner.FlushAsync();
             if(!closing && ReferenceEquals(profile,owner))StatusText.Text="Browsing history cleared.";
-        }catch(Exception error){if(!closing && ReferenceEquals(profile,owner))StatusText.Text="History clearing is not complete: "+error.Message;}
+        }catch(Exception error){if(!closing && ReferenceEquals(profile,owner))StatusText.Text="Some history couldn't be cleared: "+error.Message;}
     }
     private async void OpenLocalFile()
     {
@@ -319,7 +319,7 @@ public sealed partial class MainWindow
     private async void ShowClearBrowsingData()
     {
         if(profile==null || host==null || closing)return;var owner=profile;var engine=host;
-        var body=Form();body.Children.Add(Label("Clear selected categories for all sites and all time in this profile. Reload open pages afterward. Bookmarks and downloaded files are retained."));
+        var body=Form();body.Children.Add(Label("This clears what you select for every site in this profile, however old it is. Bookmarks and downloaded files are kept. Reload open pages afterwards."));
         var history=new CheckBox{Content="Browsing history",IsChecked=true};
         var downloadEntries=new CheckBox{Content="Downloads list (the files are kept)",IsChecked=true};
         var sessions=new CheckBox{Content="Imported sessions"};
@@ -349,7 +349,7 @@ public sealed partial class MainWindow
             if(categories!=0)await ProfileWebsiteData.ClearAsync(engine.WebsiteDataStore,categories);
             if(updateBackups.IsChecked==true)await RemoveSakerProfileBackupsAsync(owner.DirectoryPath);
             if(unsaved!=null)throw unsaved;
-            if(!closing)StatusText.Text="Selected browsing data cleared. Reload open pages to use the cleared state.";
+            if(!closing)StatusText.Text="Browsing data cleared. Reload open pages for this to take effect there.";
         }catch(Exception error){if(!closing)StatusText.Text="Some browsing data could not be cleared: "+error.Message;}
     }
     private void DuplicateTab(){if(SelectedTab is {IsExtensionHost:false} tab && !IsPrivateExtensionResource(tab.Committed)){var url=tab.Committed=="" ? "about:blank" : tab.Committed;AddTab(url,browserFileIntent:host?.BrowserFileIntentSnapshot(tab,url)!=null,group:BrowserTabs.SelectedItem is TabViewItem item?GroupOf(item):null);}}

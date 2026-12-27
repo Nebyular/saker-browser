@@ -33,7 +33,7 @@ public sealed partial class MainWindow
             || !ReferenceEquals(addressOwner,tab) || AddressBox.FocusState==Microsoft.UI.Xaml.FocusState.Unfocused || tab.Page==IntPtr.Zero){
             status="The address request is no longer current.";return true;
         }
-        if(externalApplicationRequests.Count>=8){status="Another application request is pending.";return true;}
+        if(externalApplicationRequests.Count>=8){status="Another request to open an app is waiting for your answer.";return true;}
         // Genuine chrome submission, explicitly not a forged website gesture,
         // frame origin, navigation or extension/native creation identity.
         externalApplicationRequests.Enqueue(new ExternalProtocolRequest(owner,tab,tab.DocumentGeneration,target,ExternalProtocolRequest.AddressBar));
@@ -122,7 +122,7 @@ public sealed partial class MainWindow
         try{
             var path=item.FilePath;var application=await ExternalApplicationBroker.FileApplicationAsync(path);
             if(!CurrentDownloadApplication(owner,item) || item.FilePath!=path)return false;
-            if(application==null){if(!automatic)StatusText.Text="No registered application is available, or Windows attachment checks did not pass. You can use Open file location.";return false;}
+            if(application==null){if(!automatic)StatusText.Text="No app on this PC opens this file, or Windows blocked it after checking it. You can still choose Open file location.";return false;}
             // The name comes from the website, so it stands on a line of its own.
             var file=WebKitHost.SiteOf(item.Url);
             var source=item.Site.Length==0?file:file.Length==0 || file==item.Site?item.Site:item.Site+" (the file is on "+file+")";

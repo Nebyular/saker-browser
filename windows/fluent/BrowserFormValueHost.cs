@@ -42,7 +42,7 @@ internal sealed partial class WebKitHost
         try{
             RequireFormValueTarget(tab);
             if(tab.DocumentGeneration!=generation || tab.Committed!=url)throw new InvalidOperationException("The webpage changed; choose the field again.");
-            if(!FormValueFlag(result,"ok") || FormValueRequired(result,"status",16)!="Ready" || !FormValueFlag(result,"isMainFrame"))throw new InvalidOperationException("This page has no supported form fields.");
+            if(!FormValueFlag(result,"ok") || FormValueRequired(result,"status",16)!="Ready" || !FormValueFlag(result,"isMainFrame"))throw new InvalidOperationException("This page has no fields Saker can fill.");
             var document=FormValueRequired(result,"documentId",128);var navigation=FormValueRequired(result,"navigationId",128);var nativeUrl=FormValueRequired(result,"url",32768);
             if(nativeUrl!=url)throw new InvalidOperationException("The webpage address changed; choose the field again.");
             var binding=FormValueBinding(tab,document,navigation);var fields=new List<FormValueFieldMetadata>();var ids=new HashSet<string>(StringComparer.Ordinal);

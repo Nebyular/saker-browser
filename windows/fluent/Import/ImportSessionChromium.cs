@@ -236,7 +236,7 @@ internal static class ImportSessionChromium
         }
         foreach (var t in tabs.Values.Where(t => !windows.ContainsKey(t.Window))) exclusions.Add(new(t.Id, null, "missing-or-closed-window"));
         return new(source with { CommandCount = commands }, Frozen(result), Frozen(groups.Values.OrderBy(g => g.Token)), Frozen(splits.Values.OrderBy(s => s.Token)), Frozen(exclusions), omitted,
-            Frozen(new[] { "URL-only snapshot; page state, POST/form data, referrers, storage identifiers and opaque extra data are not retained.", "Selected cleartext snapshot is not proof of the source browser's authoritative current session. No navigation was performed." }), active, Frozen(excludedWindows));
+            Frozen(new[] { "Only the addresses are saved. Page contents, form data and other details aren't.", "This file may not match what's open in the other browser now. No pages were opened." }), active, Frozen(excludedWindows));
     }
 
     static string Token(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(bytes);

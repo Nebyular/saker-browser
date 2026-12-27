@@ -45,7 +45,7 @@ public sealed partial class MainWindow
     private void RestoreClosedTabSnapshot(ClosedTabSnapshot snapshot)
     {
         if(host==null || closing || windowCloseRequested)return;
-        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before reopening another.";return;}
+        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="You already have 500 tabs open. Close one before reopening another.";return;}
         var recordIndex=closedTabs.FindIndex(record=>ReferenceEquals(record.Snapshot,snapshot));
         if(recordIndex<0)return; // Already restored or evicted; never touch its disposed native reference.
         var record=closedTabs[recordIndex];var previous=BrowserTabs.SelectedItem;

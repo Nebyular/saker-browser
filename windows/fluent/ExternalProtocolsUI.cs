@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         if(!CurrentExternalProtocol(request))return;
         var application=await ExternalApplicationBroker.ProtocolApplicationAsync(request.Target);
         if(!CurrentExternalProtocol(request))return;
-        if(application==null && request.SourceDescription==ExternalProtocolRequest.AddressBar){StatusText.Text="No registered Windows application is available for this link.";return;}
+        if(application==null && request.SourceDescription==ExternalProtocolRequest.AddressBar){StatusText.Text="No app on this PC opens this link.";return;}
         var content=new StackPanel{Spacing=12,MinWidth=340,MaxWidth=520};
         if(application==null){
             // A page can notice whether a dialog opens. Without one here it could
@@ -59,6 +59,6 @@ public sealed partial class MainWindow
         var result=await ShowAppDialogAsync(new ContentDialog{Title="Open an external application?",Content=content,PrimaryButtonText="Open application",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close},consentDelay:true);
         if(result!=ContentDialogResult.Primary || !CurrentExternalProtocol(request))return;
         var launched=await ExternalApplicationBroker.LaunchProtocolAsync(request.Target,application,()=>CurrentExternalProtocol(request));
-        if(CurrentExternalProtocol(request) && !launched)StatusText.Text="Windows did not open the application for this link.";
+        if(CurrentExternalProtocol(request) && !launched)StatusText.Text="Windows couldn't open an app for this link.";
     }
 }

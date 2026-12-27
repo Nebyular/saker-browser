@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         websitePermissionPromptActive=true;
         var remember=new CheckBox{Content="Remember for this site",IsChecked=false};
         var content=Form();content.Children.Add(Label(request.Origin));
-        content.Children.Add(Label(request.Capability==WebsiteCapability.Notifications?"This website wants to show notifications inside this browser while its page is open.":"This website wants your location. Windows may also ask for access; an OS denial will be respected."));content.Children.Add(remember);
+        content.Children.Add(Label(request.Capability==WebsiteCapability.Notifications?"This website wants to show notifications inside this browser while its page is open.":"This website wants your location. Windows may ask too, and if you refuse there, the site doesn't get it."));content.Children.Add(remember);
         var dialog=new ContentDialog{Title=request.Capability==WebsiteCapability.Notifications?"Allow website notifications?":"Share your location?",Content=content,PrimaryButtonText="Allow",SecondaryButtonText="Block",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
         request.CancelPrompt=()=>dialog.Hide();
         try {
@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         while(pendingWebsiteMediaPermissions.TryDequeue(out var next)){if(next.IsCompleted)continue;if(!next.Current || SelectedTab!=next.Tab){next.Complete(false);continue;}request=next;break;}
         if(request==null)return;websitePermissionPromptActive=true;
         string device=request.Kinds==WebsiteMediaKind.Camera?"camera":request.Kinds==WebsiteMediaKind.Microphone?"microphone":"camera and microphone";
-        var content=Form();content.Children.Add(Label(request.Origin));content.Children.Add(Label("This website wants to use your "+device+". Your choice is not saved. Windows access restrictions will still apply."));
+        var content=Form();content.Children.Add(Label(request.Origin));content.Children.Add(Label("This website wants to use your "+device+". Your choice is not saved. Your Windows privacy settings still apply."));
         var dialog=new ContentDialog{Title="Allow "+device+" access?",Content=content,PrimaryButtonText="Allow once",SecondaryButtonText="Block",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
         AutomationProperties.SetName(dialog,"Allow "+device+" access for "+request.Origin+"?");request.CancelPrompt=()=>dialog.Hide();
         try{
