@@ -18,9 +18,9 @@ internal static class Protocol
     internal static void Keys(JsonObject value,params string[] names)=>Need(value.Count==names.Length&&names.All(value.ContainsKey),"Closed JSON fields differ");
     internal static string Digest(string value){Need(Regex.IsMatch(value,"^[a-f0-9]{64}$",RegexOptions.CultureInvariant),"Canonical SHA-256 required");return value;}
     internal static string Transaction(string value){Need(Regex.IsMatch(value,"^[a-f0-9]{32}$",RegexOptions.CultureInvariant),"Canonical transaction/profile identity required");return value;}
-    internal static JsonObject Object(byte[] bytes)
+    internal static JsonObject Object(byte[] bytes,int maximum=4194304)
     {
-        Need(bytes.Length is >0 and <=4194304,"Bounded JSON required");
+        Need(bytes.Length>0&&bytes.Length<=maximum,"Bounded JSON required");
         using var parsed=System.Text.Json.JsonDocument.Parse(bytes,new(){MaxDepth=24});
         void Check(System.Text.Json.JsonElement node){
             if(node.ValueKind==System.Text.Json.JsonValueKind.Object){var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);foreach(var property in node.EnumerateObject()){Need(seen.Add(property.Name),"Duplicate JSON field");Check(property.Value);}}

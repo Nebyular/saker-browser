@@ -82,12 +82,19 @@ public sealed partial class MainWindow
         // The loading indicator has a fixed three-DIP row even when collapsed.
         RootGrid.RowDefinitions[4].Height=new GridLength(0);
     }
+    private static string FullscreenOwner(EngineTab tab)
+    {
+        var address=tab.Committed;
+        if(address.StartsWith("file:",StringComparison.OrdinalIgnoreCase))return "a file on this PC";
+        if(address.StartsWith("blob:",StringComparison.OrdinalIgnoreCase))address=address[5..];
+        var site=WebKitHost.SiteOf(address);
+        if(site.Length==0 && (address.Length==0 || address.StartsWith("about:",StringComparison.OrdinalIgnoreCase)))site=tab.OpenerSite;
+        return site.Length!=0?site:"an unknown website";
+    }
     private void ShowDOMFullscreenNotice(DOMFullscreenPresentation presentation)
     {
         HideDOMFullscreenNotice();
-        var origin="This website";
-        if(Uri.TryCreate(presentation.Session.Tab.Committed,UriKind.Absolute,out var uri) && uri.Scheme is "https" or "http")
-            origin=uri.GetComponents(UriComponents.SchemeAndServer,UriFormat.UriEscaped);
+        var origin=FullscreenOwner(presentation.Session.Tab);
         var text=new TextBlock{Text="Fullscreen — top-level page: "+origin+". Press Esc to exit.",TextWrapping=TextWrapping.Wrap,
             VerticalAlignment=VerticalAlignment.Center,MaxWidth=760};
         AutomationProperties.SetLiveSetting(text,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
@@ -102,9 +109,12 @@ public sealed partial class MainWindow
         // cover WebKit's native child HWND because of Win32 airspace ordering.
         domFullscreenNotice=new Border{Child=strip,Background=Application.Current.Resources["SolidBackgroundFillColorBaseBrush"] as Brush};
         Grid.SetRow(domFullscreenNotice,0);RootGrid.Children.Add(domFullscreenNotice);
-        domFullscreenNoticeTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
+        // Five seconds in view: time under a dialog, a menu or another window doesn't count.
+        var window=WinRT.Interop.WindowNative.GetWindowHandle(this);var left=5;
+        domFullscreenNoticeTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
         domFullscreenNoticeTimer.Tick+=(_,_)=>{
-            if(domFullscreenPresentation==presentation){HideDOMFullscreenNotice();RootGrid.UpdateLayout();UpdateBounds();}
+            if(menuIsOpen || host?.NativeContentSuppressed!=false || !ExtensionWindowFacts.IsForeground(window)){left=5;return;}
+            if(--left<=0 && domFullscreenPresentation==presentation){HideDOMFullscreenNotice();RootGrid.UpdateLayout();UpdateBounds();}
         };
         domFullscreenNoticeTimer.Start();
     }

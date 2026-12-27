@@ -10,12 +10,12 @@ internal sealed partial class ExtensionRuntimeCoordinator
         // requesting origin. These are owner-only cancellation guards; normal
         // website webRequest listeners cannot inspect another package's assets.
         var tab=host.ExtensionResourceTarget(access.Page);
-        if(disposed || tab==null || cancellation.IsCancellationRequested || webRequestIntercepts.Count>=128)return Task.FromResult(false);
+        if(disposed || tab==null || cancellation.IsCancellationRequested || !WebRequestSpace(tab))return Task.FromResult(false);
         if(!Uri.TryCreate(access.Facts.Url,UriKind.Absolute,out var url))return Task.FromResult(false);
         var completion=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var token=Token();
         var frame=host.NetworkFrameId(tab,access.Facts.NativeFrameId,access.Facts.IsMainFrame);
-        var request=new WebRequestIntercept(token,"public-resource",tab,url,access.Facts.Method,"other","resource:"+token,access.Facts.RequestingDocumentUrl,frame,-1,Volatile.Read(ref webRequestRevision),bridge.CaptureCreationLease()){
+        var request=new WebRequestIntercept(token,"public-resource",tab,url,access.Facts.Method,access.Type,"resource:"+token,access.Facts.RequestingDocumentUrl,frame,-1,Volatile.Read(ref webRequestRevision),bridge.CaptureCreationLease()){
             Metadata=JsonSerializer.SerializeToElement(new {}),PublicResourceOwner=access.OwnerId,
             OwnPrivateResourcePage=access.PageOwnerId==access.OwnerId,PublicResourceCompleted=value=>completion.TrySetResult(value)
         };

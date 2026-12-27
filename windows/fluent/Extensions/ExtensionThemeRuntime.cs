@@ -55,7 +55,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(!package.Permissions.Contains("theme",StringComparer.Ordinal))throw new UnauthorizedAccessException("The theme permission is required to change browser colors.");
         Keys(args,method=="theme.update"?new[]{"windowId","details"}:new[]{"windowId"});_=ThemeWindow(args);
         if(method=="theme.update")_ = ExtensionThemeModel.Parse(Value(args,"details"));
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many pending extension operations.");
+        RequirePendingSpace(sender);
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};var copied=args.Clone();
         // No UI/native re-entry while the bundle's synchronous request waits.
         if(!TryQueueCreationWork(()=>{if(!disposed)RunThemeOperation(token,sender,package,method,copied);})){pending.Remove(token);throw new InvalidOperationException("The theme operation could not be queued.");}

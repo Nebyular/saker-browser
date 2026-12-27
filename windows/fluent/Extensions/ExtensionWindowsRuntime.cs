@@ -53,7 +53,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var properties=WindowObject(args,"updateInfo");Keys(properties,"focused");
             if(!properties.TryGetProperty("focused",out var focused) || focused.ValueKind!=JsonValueKind.True)throw new NotSupportedException("Only focused:true window updates are implemented.");
         } else throw new NotSupportedException("This window API is not implemented.");
-        if(pending.Count>=1024 || windowIntents.Count>=128)throw new InvalidOperationException("Too many extension window operations.");
+        RequirePendingSpace(sender);
+        if(windowIntents.Count>=128)throw new InvalidOperationException("Too many extension window operations.");
         var owner=EnabledExtension(sender.Id);var request=Token();var expires=Stopwatch.GetTimestamp()+IdleTicks;
         pending[request]=new(sender,expires){DiagnosticName=StartupDiagnosticOperation(method)};
         // This admitted browser intent has its own lifetime. Dark Reader closes
@@ -108,6 +109,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private object FocusOwnedWindow(string ownerId,int id)
     {
         if(windowBrowser==null || id!=1 && (!ownedPopups.TryGetValue(id,out var popup) || popup.Owner.Id!=ownerId || !HasPopupOwner(popup)))throw new KeyNotFoundException("The window is not available to this extension.");
+        // A popup must not come forward over a browser question or another interaction.
+        if(id!=1 && host.CanShowExtensionUi?.Invoke()!=true)throw new InvalidOperationException("Extension windows are unavailable during another browser interaction.");
         var window=windowBrowser.Focus(id);if(window.Id!=id)throw new InvalidOperationException("The native focus result does not match its logical window.");
         return WindowValue(ownerId,window);
     }

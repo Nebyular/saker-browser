@@ -16,8 +16,8 @@ internal static class ExtensionOwnedTabUiRules
 {
     internal static string Name(string value)
     {
-        var clean=new string(value.Where(character=>!char.IsControl(character)).Take(128).ToArray()).Trim();
-        return clean.Length==0?"Extension":clean;
+        var clean=DisplayText.Clean(value,64);
+        return clean.Length==0?"Unnamed":clean;
     }
     internal static string ResourcePath(string url,string prefix)
     {
@@ -26,7 +26,7 @@ internal static class ExtensionOwnedTabUiRules
         if(prefix.Length==0 || !url.StartsWith(prefix,StringComparison.Ordinal))return "Extension page";
         var resource=url[prefix.Length..];var suffix=resource.IndexOfAny(['?','#']);
         if(suffix>=0)resource=resource[..suffix];
-        resource=new string(resource.Where(character=>!char.IsControl(character)).Take(256).ToArray());
+        resource=DisplayText.Clean(resource,256);
         return resource.Length==0?"Extension page":resource;
     }
     internal static int SelectedOrdinaryIndex(IReadOnlyList<bool> ordinary,int selected)
@@ -41,7 +41,8 @@ public sealed partial class MainWindow : IExtensionOwnedTabBrowser
 {
     private sealed record OwnedExtensionTab(EngineTab Tab,TabViewItem Item,ExtensionOwnedTabCreate Properties,ExtensionOwnedTabLifetime Lifetime)
     {
-        internal string Label=>ExtensionOwnedTabUiRules.Name(Properties.Name)+" — "+ExtensionOwnedTabUiRules.ResourcePath(Properties.Url,Properties.Prefix);
+        // The fixed first word keeps a name that looks like a web address from posing as one.
+        internal string Label=>"Extension: "+ExtensionOwnedTabUiRules.Name(Properties.Name)+" — "+ExtensionOwnedTabUiRules.ResourcePath(Properties.Url,Properties.Prefix);
     }
     private readonly Dictionary<int,OwnedExtensionTab> ownedExtensionTabs=[];
     private readonly Dictionary<int,TaskCompletionSource<bool>> ownedExtensionTabCloses=[];

@@ -34,7 +34,11 @@ internal static class ExtensionSyncStorage
             IEnumerable<string> selected=arguments.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined?data.Keys:Keys(arguments);
             // The Firefox backend counts every requested occurrence here;
             // unlike a get result map, duplicate selections are not collapsed.
-            long bytes=0;foreach(var key in selected)if(data.TryGetValue(key,out var value))bytes+=ItemBytes(key,value);
+            long bytes=0;var sizes=new Dictionary<string,long>(StringComparer.Ordinal);
+            foreach(var key in selected)if(data.TryGetValue(key,out var value)){
+                if(!sizes.TryGetValue(key,out var size))sizes[key]=size=ItemBytes(key,value);
+                bytes+=size;
+            }
             return new(JsonSerializer.SerializeToElement(bytes),Empty);
         }
         if(operation=="getKeys")return new(JsonSerializer.SerializeToElement(data.Keys.Order(StringComparer.Ordinal).ToArray()),Empty);

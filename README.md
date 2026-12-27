@@ -104,8 +104,8 @@ For macOS, see [macos/README.md](macos/README.md).
 
 Not included yet:
 - The WebKit engine build: Saker uses its own Windows build of WebKit with project changes. Building the app needs that engine.
-- `fluent/Assets/UpdateHelper/SakerUpdateHelper.exe`: publish it from `updater/SakerUpdateHelper/` (self-contained win-x64 single
-  file) and place it there. The build only accepts approved helpers listed in `SakerBrowser.csproj` (`SakerSchema3UpdateHelpers`).
+- `fluent/Assets/UpdateHelper/SakerUpdateHelper.exe`: publish it from `updater/SakerUpdateHelper/` (native AOT, win-x64; needs the
+  Visual Studio C++ x64 build tools) and place it there. The build only accepts approved helpers listed in `SakerBrowser.csproj` (`SakerSchema3UpdateHelpers`).
 
 ## Releases (maintainers)
 

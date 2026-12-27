@@ -22,10 +22,16 @@ internal sealed partial class ExtensionManager
         static string String(JsonElement value,string name,string fallback="")
         {
             if(!value.TryGetProperty(name,out var field))return fallback;
-            if(field.ValueKind!=JsonValueKind.String || field.GetString() is not {} text || text.Length>16384 || text.Contains('\0'))throw new InvalidDataException("Invalid extension management metadata.");
+            if(field.ValueKind!=JsonValueKind.String || field.GetString() is not {} text || text.Length>16384 || text.Contains('\0'))return fallback; // Optional text must not hide the add-on or break the list.
             return text;
         }
-        var theme=manifest.TryGetProperty("theme",out _);
+        // A theme only changes colours and images. Anything that runs or asks for
+        // access is an extension, whatever its manifest also declares: other
+        // extensions may turn themes off.
+        var theme=manifest.TryGetProperty("theme",out var colours) && colours.ValueKind==JsonValueKind.Object && colours.EnumerateObject().Any()
+            && package.Background==null && package.ContentScripts.Length==0 && package.Action==null && package.Options==null
+            && package.Permissions.Length==0 && (package.HostPermissions??[]).Length==0
+            && (package.OptionalPermissions??[]).Length==0 && (package.OptionalHostPermissions??[]).Length==0;
         var grants=OptionalGrants(package);
         var info=new Dictionary<string,object?>{
             ["id"]=ManagementPublicId(package),["name"]=package.Name,["shortName"]=String(manifest,"short_name",package.Name),

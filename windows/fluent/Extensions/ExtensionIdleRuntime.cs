@@ -52,7 +52,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(method=="idle.setDetectionInterval"){
             var observer=IdleObserverFor(owner);observer.Seconds=seconds;observer.LastState=null;Queue(ReconcileIdle);return null;
         }
-        if(pending.Count>=1024 || idleQueries.Count>=32 || idleQueries.Values.Count(value=>value.Id==owner.Id)>=8)throw new InvalidOperationException("Too many idle queries.");
+        RequirePendingSpace(sender);
+        if(idleQueries.Count>=32 || idleQueries.Values.Count(value=>value.Id==owner.Id)>=8)throw new InvalidOperationException("Too many idle queries.");
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName="idle.queryState"};idleQueries.Add(token,owner);
         if(!TryQueueCreationWork(()=>RunIdleQuery(token,sender,owner,seconds),()=>FinishIdleQuery(token,sender,owner,null,"The idle caller was retired."))){pending.Remove(token);idleQueries.Remove(token);throw new InvalidOperationException("The idle query could not be queued.");}
         return new{pendingId=token};

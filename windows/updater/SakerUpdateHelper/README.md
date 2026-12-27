@@ -1,5 +1,38 @@
 # Saker detached update handoff
 
+## Present design (27 December 2026)
+
+This section is current. The sections after it are the November 2026 record and
+differ where noted here.
+
+- **Native build.** `PublishAot` replaces the managed single file. The publish
+  command is unchanged (`dotnet publish -c Release -r win-x64 --self-contained
+  true`) but needs the Visual Studio C++ x64 build tools. Part of the helper runs
+  as administrator, and a managed program would load a profiler or startup hook
+  named in the user's own environment.
+- **Installation as administrator.** The unelevated copy in
+  `%LOCALAPPDATA%\Saker\Updates` no longer passes that folder's files to
+  `msiexec` or the legacy tool. It asks Windows to elevate the *installed* helper
+  (`--install-start`). That copies itself to a new `C:\Program Files\Saker Update
+  <transaction>` folder, which only administrators can write, and starts the copy
+  (`--install-run`). The copy takes the update into the same folder, checks the
+  signature, version, size and SHA-256 there and installs from there. ZIP
+  extraction happens there too. `result.json` in that folder reports the outcome;
+  Windows removes the folder at the next restart, or the next update does.
+- **What this does not cover.** A program already running as the user can still
+  ask for elevation itself, or replace the unelevated helper or browser process.
+  The helper and MSI have no Authenticode signature, so the Windows prompt shows
+  an unknown publisher.
+- **Profile copies.** An ordinary update makes no profile copy and removes the
+  copies that earlier versions made of that profile. Release to Development, a
+  changed profile format and Return to Release still copy it. Caches and site
+  icons are not copied, and website data beyond its limits is left out and counted
+  in `websiteDataLeftOut` instead of stopping the update.
+- **Failure.** If nothing was installed and a restart was asked for, the unchanged
+  browser reopens and shows the reason once.
+- The request has 14 keys (`schemaVersion` 2) and trust comes from
+  `Assets\SakerUpdates.json`; see `ReadRequest` in `Program.cs`.
+
 Owner: packaging/build agent. Implemented and published 12 November 2026. The
 parent owns the browser client/UI, protected config and app asset integration;
 the services agent owns the HTTPS server/signing publisher. Native R6 is frozen

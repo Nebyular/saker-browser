@@ -16,6 +16,13 @@ public sealed partial class MainWindow
     private void AttachFileExchange() {
         host!.OpenPanelRequested=request=>DispatcherQueue.TryEnqueue(()=>ChooseWebsiteFiles(request));
         host.NavigationBlocked=(tab,message)=>DispatcherQueue.TryEnqueue(()=>{if(!closing && SelectedTab==tab)StatusText.Text=message;});
+        // Native callbacks: only remember the question here.
+        host.DownloadPermissionRequested=request=>{
+            if(closing){DispatcherQueue.TryEnqueue(()=>request.Complete(null));return;}
+            request.CancelPrompt=()=>{if(shownDownloadPermission==request)appDialog?.Hide();};
+            downloadPermissionRequests.Add(request);PumpDownloadApplications();
+        };
+        host.InsecureDownloadRequested=item=>{if(!closing && insecureDownloadRequests.Count<8){insecureDownloadRequests.Enqueue(item);PumpDownloadApplications();}};
         host.DownloadChanged=item=> {
             if(!closing){ObserveDownloadApplication(item);if(!item.IsActive || item.Transfer!=null)SaveDownloadList();}
             if(closing || downloadRefreshQueued)return;
@@ -37,6 +44,9 @@ public sealed partial class MainWindow
             if(regression && FileSelectionTestResponder!=null)selected=await FileSelectionTestResponder(request);
             else {
                 var picker=new FileOpenPicker {SuggestedStartLocation=PickerLocationId.DocumentsLibrary,ViewMode=PickerViewMode.List};
+                // The picker covers the address bar, so it says where the file goes.
+                if(Uri.TryCreate(request.Tab.Committed,UriKind.Absolute,out var site) && site.Scheme is "http" or "https" && site.IdnHost is {Length:>0} name)
+                    picker.CommitButtonText="Upload to "+(name.Length<=40?name:"…"+name[^39..]);
                 WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
                 var filters=request.Extensions.Select(value=>value.StartsWith('.')?value:"."+value).Where(value=>value.Length>1 && value.Length<30 && value.Skip(1).All(character=>char.IsLetterOrDigit(character) || character is '-' or '_')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 // MIME-only accept values have no OS extension wildcard mapping.
@@ -54,6 +64,11 @@ public sealed partial class MainWindow
                     var operation=picker.PickSingleFileAsync();request.CancelPicker=()=>operation.Cancel();
                     var file=await operation;selected=file==null?null:new[]{file.Path};
                 }
+            }
+            // The user chose the file for the page that they saw.
+            if(closing || SelectedTab!=request.Tab){
+                if(selected is {Count:>0} && !closing)StatusText.Text="The file wasn't sent, because another tab is open now.";
+                selected=null;
             }
             if(!request.IsCompleted)request.Complete(selected);
         }catch(OperationCanceledException){if(!request.IsCompleted)request.Complete(null);}

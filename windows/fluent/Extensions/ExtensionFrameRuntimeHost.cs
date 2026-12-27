@@ -27,7 +27,7 @@ internal sealed record ExtensionFrameMessageSource(InstalledExtension Package,Na
 
 internal sealed class ExtensionFrameRuntimeHost : IDisposable
 {
-    internal const int MaximumJSONBytes=65536,MaximumRequests=128,MaximumRequestsPerDocument=16;
+    internal const int MaximumJSONBytes=65536,MaximumRequests=128,MaximumRequestsPerDocument=16,MaximumRequestsPerExtension=48;
     private sealed class Owner(IntPtr handle,InstalledExtension package,NativeCreationLease creation,ulong policy,Func<bool> current,long revision)
     {
         internal readonly IntPtr Handle=handle;internal readonly InstalledExtension Package=package;internal readonly NativeCreationLease Creation=creation;
@@ -194,7 +194,7 @@ internal sealed class ExtensionFrameRuntimeHost : IDisposable
     }
     private void StartMessage(IntPtr documentRef,ulong id,string text)
     {
-        if(id==0 || !documents.TryGetValue(documentRef,out var document) || !Current(document) || requestCount>=MaximumRequests || document.Requests.Count>=MaximumRequestsPerDocument || document.Requests.ContainsKey(id)){
+        if(id==0 || !documents.TryGetValue(documentRef,out var document) || !Current(document) || documents.Values.Where(value=>value.Owner.Package.Id==document.Owner.Package.Id).Sum(value=>value.Requests.Count)>=MaximumRequestsPerExtension || requestCount>=MaximumRequests || document.Requests.Count>=MaximumRequestsPerDocument || document.Requests.ContainsKey(id)){
             native.CompleteMessage(documentRef,id,ExtensionFrameMessageReply.Failed("Extension message is unavailable."));return;
         }
         if(Encoding.UTF8.GetByteCount(text)>MaximumJSONBytes)throw new InvalidDataException("Message exceeds the private runtime bound.");

@@ -42,7 +42,9 @@ public sealed partial class MainWindow : IExtensionTabBrowser
             return new(snapshot.ExtensionTabId,1,index,active,record.Session.Pinned,snapshot.AudioMuted,false,true,"complete",record.Session.Url,record.Session.Title,snapshot.ExtensionOpenerTabId);
         }
         if(item.Tag is not EngineTab {Closed:false,IsExtensionHost:false} tab || tab.ExtensionTabId<=0)throw new InvalidOperationException("This is not a user browser tab.");
-        var url=tab.DeferredRestoreUrl??(tab.Committed!=""?tab.Committed:tab.Pending!=""?tab.Pending:"about:blank");
+        // Before anything loads in a window that a page opened, that page controls
+        // its content. Never report it as the site it is only on its way to.
+        var url=tab.DeferredRestoreUrl??(tab.Committed!=""?tab.Committed:tab.Pending!="" && !tab.OpenedByPage?tab.Pending:"about:blank");
         return new(tab.ExtensionTabId,1,index,active,tab.Pinned,tab.AudioMuted,host?.IsAudioPlaying(tab)==true,false,tab.Loading?"loading":"complete",url,tab.Title,tab.ExtensionOpenerTabId);
     }
     IReadOnlyList<ExtensionBrowserTab> IExtensionTabBrowser.GetTabs()=>GetExtensionTabSnapshots();

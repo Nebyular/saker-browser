@@ -35,7 +35,11 @@ internal sealed partial class ExtensionRuntimeCoordinator
     internal IReadOnlyList<ExtensionActionView> ActionViews()
     {
         if(disposed || !actionsAttached)return [];
-        return manager.Installed.Where(value=>value.Enabled && value.Unsupported.Length==0 && value.Action!=null).Select(value=>ActionView(value,ActionTabId(value.Id))).ToArray();
+        // One extension's bad state must not remove the other toolbar buttons.
+        var result=new List<ExtensionActionView>();
+        foreach(var value in manager.Installed.Where(value=>value.Enabled && value.Unsupported.Length==0 && value.Action!=null))
+            try{result.Add(ActionView(value,ActionTabId(value.Id)));}catch(Exception error){Log.Write("Extension action unavailable: "+error.GetType().Name);}
+        return result.ToArray();
     }
     private object? DispatchAction(Endpoint sender,string method,JsonElement args)
     {
@@ -45,13 +49,13 @@ internal sealed partial class ExtensionRuntimeCoordinator
             if(sender.Role=="background"){if(enabled)backgroundActionInterests.Add(sender.Id);else backgroundActionInterests.Remove(sender.Id);}return null;
         }
         if(method=="runtime.openOptionsPage")return AdmitOptionsIntent(sender,args);
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         var request=Token();pending[request]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};var copied=args.Clone();Queue(()=>RunActionOperation(request,sender,method,copied));return new {pendingId=request};
     }
     private object AdmitOptionsIntent(Endpoint sender,JsonElement args)
     {
         Keys(args);
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         var owner=EnabledExtension(sender.Id);if(owner.Options==null)throw new InvalidOperationException("This extension has no options page.");
         var lease=sender.NativeCreation?.CreationLease??throw new UnauthorizedAccessException();
         if(!bridge.IsCurrentCreationLease(lease))throw new UnauthorizedAccessException("The extension configuration is no longer current.");
@@ -76,7 +80,10 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var extension=EnabledExtension(sender.Id);object? result=null;
             if(method=="runtime.openOptionsPage")OpenOptionsCore(extension);
             else if(method=="action.getUserSettings")result=ReadActionUserSettings(sender,args);
-            else if(method=="action.openPopup") {Keys(Value(args,"options"),"windowId");if(Integer(Value(args,"options"),"windowId",1)!=1)throw new NotSupportedException("Only the current window is supported.");OpenPopup(extension);}
+            else if(method=="action.openPopup") {Keys(Value(args,"options"),"windowId");if(Integer(Value(args,"options"),"windowId",1)!=1)throw new NotSupportedException("Only the current window is supported.");
+                // Only the user may replace another extension's open popup.
+                if(uiPages.Values.Any(page=>page.Purpose==ExtensionPagePurpose.ActionPopup && page.Id!=extension.Id))throw new InvalidOperationException("Another extension's popup is open.");
+                OpenPopup(extension);}
             else {
                 if(extension.Action==null)throw new InvalidOperationException("No toolbar action was declared.");
                 var details=Value(args,"details");var property=method[(method.IndexOf('.')+1)..];var field=property[3..];var key=field switch{"Title"=>"title","Popup"=>"popup","BadgeText"=>"text","BadgeBackgroundColor" or "BadgeTextColor"=>"color","Icon" when property=="setIcon"=>"path",_=>throw new NotSupportedException()};
@@ -139,6 +146,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     {
         if(string.IsNullOrEmpty(text))return text;
         if(Uri.TryCreate(text,UriKind.Absolute,out var absolute)) {var prefix=Server(id).BaseUrl;if(!absolute.AbsoluteUri.StartsWith(prefix,StringComparison.Ordinal))throw new ArgumentException("Popup must be a packaged page.");text=Uri.UnescapeDataString(absolute.AbsoluteUri[prefix.Length..]);}
+        if(text.Any(char.IsControl))throw new ArgumentException("Popup must be a packaged page.");
         var suffixAt=text.IndexOfAny(['?','#']);var suffix=suffixAt<0?"":text[suffixAt..];var path=ExtensionManager.NormalizeResourcePath(suffixAt<0?text:text[..suffixAt]);_=manager.ReadResource(id,path);return path+suffix;
     }
     private static int[] BadgeColor(JsonElement value)
@@ -154,7 +162,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     internal void DismissActionPopups()=>Queue(()=>{
         foreach(var popup in uiPages.Values.Where(page=>page.Purpose==ExtensionPagePurpose.ActionPopup).ToArray())CloseUiPage(popup.Epoch);
     });
-    private async void ClickAction(string id)
+    private async void ClickAction(string id,bool allowPage=true)
     {
         if(!actionDispatching.Add(id))return;
         try {
@@ -162,7 +170,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // Programmatic action.openPopup retains its separate open behavior.
             var current=uiPages.Values.FirstOrDefault(page=>page.Id==id && page.Purpose==ExtensionPagePurpose.ActionPopup);
             if(current!=null){CloseUiPage(current.Epoch);return;}
-            var extension=EnabledExtension(id);var tabId=ActionTabId(id);GrantUserActiveTab(id,tabId);if(ActionView(extension,tabId).Popup!=""){OpenPopup(extension);return;}
+            var extension=EnabledExtension(id);var tabId=ActionTabId(id);if(allowPage)GrantUserActiveTab(id,tabId);if(ActionView(extension,tabId).Popup!=""){OpenPopup(extension);return;}
             if(tabId<=0)throw new InvalidOperationException("No accessible active tab.");
             if(extension.Background!=null){var background=EnsureBackground(id);await background.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));}
             if(disposed)return;_=EnabledExtension(id);

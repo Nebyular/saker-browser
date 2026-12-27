@@ -8,6 +8,10 @@ public sealed partial class MainWindow
     private sealed record DownloadApplicationIntent(WebKitHost Owner,BrowserDownload Item);
     private readonly Queue<DownloadApplicationIntent> downloadApplicationRequests=[];
     private readonly HashSet<long> observedDownloadApplications=[];
+    private readonly List<DownloadPermissionRequest> downloadPermissionRequests=[];
+    private readonly Queue<BrowserDownload> insecureDownloadRequests=[];
+    private DownloadPermissionRequest? shownDownloadPermission;
+    private DownloadPermissionRequest? NextDownloadPermission=>downloadPermissionRequests.FirstOrDefault(value=>!value.IsCompleted && value.Tab==SelectedTab);
     private bool downloadApplicationPumpQueued,downloadApplicationPrompt,downloadApplicationsDisposed;
     private bool DownloadApplicationUiIdle=>!closing && !windowCloseRequested && !downloadApplicationsDisposed && host!=null && !appDialogActive
         && activeScriptRequest==null && !FileExchangeOverlayActive && !menuIsOpen && !SessionTabBatchActive;
@@ -32,7 +36,7 @@ public sealed partial class MainWindow
         if(externalApplicationRequests.Count>=8){status="Another application request is pending.";return true;}
         // Genuine chrome submission, explicitly not a forged website gesture,
         // frame origin, navigation or extension/native creation identity.
-        externalApplicationRequests.Enqueue(new ExternalProtocolRequest(owner,tab,tab.DocumentGeneration,target,"Address bar"));
+        externalApplicationRequests.Enqueue(new ExternalProtocolRequest(owner,tab,tab.DocumentGeneration,target,ExternalProtocolRequest.AddressBar));
         PumpDownloadApplications();status="Confirm opening the registered Windows application.";return true;
     }
     // Every real DownloadChanged before progress coalescing: no IO, dialog or
@@ -47,6 +51,9 @@ public sealed partial class MainWindow
             // A profile's PDF choice suppresses only automatic opening prompts.
             // The completed file and the explicit Downloads → Open remain intact.
             if(KeepCompletedPDF(item))return;
+            // Saker offers to open a file by itself only when the user asked for
+            // the download and the type cannot run anything.
+            if(!item.UserStarted || !ExternalApplicationBroker.IsPassiveFile(item.FilePath))return;
             if(downloadApplicationRequests.Count<8)downloadApplicationRequests.Enqueue(new(owner,item));
             PumpDownloadApplications();
         }catch{ }
@@ -66,12 +73,44 @@ public sealed partial class MainWindow
             if(externalApplicationRequests.TryDequeue(out var protocol)){
                 downloadApplicationPrompt=true;
                 try{await ConfirmExternalProtocolAsync(protocol);}finally{downloadApplicationPrompt=false;}
+            }else if(NextDownloadPermission is {} question){
+                downloadApplicationPrompt=true;
+                try{await ConfirmMoreDownloadsAsync(question);}finally{downloadApplicationPrompt=false;}
+            }else if(insecureDownloadRequests.TryDequeue(out var insecure)){
+                downloadApplicationPrompt=true;
+                try{await ConfirmInsecureDownloadAsync(insecure);}finally{downloadApplicationPrompt=false;}
             }else while(downloadApplicationRequests.TryDequeue(out var file)){
-                if(!CurrentDownloadApplication(file.Owner,file.Item))continue;
+                if(!CurrentDownloadApplication(file.Owner,file.Item) || file.Item.OriginTab is not {} weak || !weak.TryGetTarget(out var origin) || origin!=SelectedTab)continue;
                 await ConfirmDownloadApplicationAsync(file.Owner,file.Item,automatic:true);break;
             }
         }catch(Exception error){Log.Write("External application consent: "+error.GetType().Name);if(!closing)StatusText.Text="The application request could not be completed.";}
-        finally{if(DownloadApplicationUiIdle && (externalApplicationRequests.Count!=0 || downloadApplicationRequests.Count!=0))PumpDownloadApplications();}
+        finally{if(DownloadApplicationUiIdle && (externalApplicationRequests.Count!=0 || downloadApplicationRequests.Count!=0 || insecureDownloadRequests.Count!=0 || NextDownloadPermission!=null))PumpDownloadApplications();}
+    }
+    private static StackPanel DownloadQuestion(params string[] lines)
+    {
+        var content=new StackPanel{Spacing=12,MinWidth=340,MaxWidth=520};
+        foreach(var line in lines)content.Children.Add(new TextBlock{Text=line,TextWrapping=Microsoft.UI.Xaml.TextWrapping.Wrap});
+        return content;
+    }
+    // One answer covers the page's further downloads.
+    private async Task ConfirmMoreDownloadsAsync(DownloadPermissionRequest request)
+    {
+        downloadPermissionRequests.RemoveAll(value=>value.IsCompleted || value==request);shownDownloadPermission=request;
+        try{
+            var result=await ShowAppDialogAsync(new ContentDialog{Title="Allow more downloads?",Content=DownloadQuestion((request.Site.Length!=0?request.Site:"This page")+" wants to download more files."),
+                PrimaryButtonText="Allow",CloseButtonText="Block",DefaultButton=ContentDialogButton.Close},consentDelay:true);
+            if(!request.IsCompleted)request.Complete(result==ContentDialogResult.Primary);
+        }finally{shownDownloadPermission=null;if(!request.IsCompleted)request.Complete(false);}
+    }
+    private async Task ConfirmInsecureDownloadAsync(BrowserDownload item)
+    {
+        if(host is not {} owner || !ReferenceEquals(item.Host,owner) || !owner.Downloads.Contains(item) || item.InsecureHost is not {} site)return;
+        var result=await ShowAppDialogAsync(new ContentDialog{Title="Download over HTTP?",Content=DownloadQuestion(item.Name,
+                site+" sends this file over HTTP. Others on the network could read or change it.","If you continue, Saker allows HTTP pages and files from "+site+" until it closes."),
+            PrimaryButtonText="Download",CloseButtonText="Don't download",DefaultButton=ContentDialogButton.Close},consentDelay:true);
+        if(result!=ContentDialogResult.Primary || closing || !ReferenceEquals(host,owner) || !owner.Downloads.Contains(item))return;
+        var started=await owner.AllowInsecureDownloadAsync(item);
+        if(!closing && !started)StatusText.Text="Download this file again from its webpage.";
     }
     private async Task<bool> ConfirmDownloadApplicationAsync(WebKitHost owner,BrowserDownload item,bool automatic=false)
     {
@@ -84,10 +123,12 @@ public sealed partial class MainWindow
             var path=item.FilePath;var application=await ExternalApplicationBroker.FileApplicationAsync(path);
             if(!CurrentDownloadApplication(owner,item) || item.FilePath!=path)return false;
             if(application==null){if(!automatic)StatusText.Text="No registered application is available, or Windows attachment checks did not pass. You can use Open file location.";return false;}
-            var content=new StackPanel{Spacing=12,MinWidth=340,MaxWidth=520};
-            content.Children.Add(new TextBlock{Text="Open "+item.Name+" with "+application.Name+"?",TextWrapping=Microsoft.UI.Xaml.TextWrapping.Wrap});
-            content.Children.Add(new TextBlock{Text="You'll be asked each time. You can keep the downloaded file instead.",TextWrapping=Microsoft.UI.Xaml.TextWrapping.Wrap});
-            var result=await ShowAppDialogAsync(new ContentDialog{Title="Open downloaded file?",Content=content,PrimaryButtonText="Open",CloseButtonText="Keep file",DefaultButton=ContentDialogButton.Close});
+            // The name comes from the website, so it stands on a line of its own.
+            var file=WebKitHost.SiteOf(item.Url);
+            var source=item.Site.Length==0?file:file.Length==0 || file==item.Site?item.Site:item.Site+" (the file is on "+file+")";
+            var content=DownloadQuestion(DisplayText.Clean(item.Name,200),"Type: "+Path.GetExtension(path),"From: "+(source.Length!=0?source:"unknown website"),"Opens with: "+application.Name,
+                "You'll be asked each time. You can keep the downloaded file instead.");
+            var result=await ShowAppDialogAsync(new ContentDialog{Title="Open downloaded file?",Content=content,PrimaryButtonText="Open",CloseButtonText="Keep file",DefaultButton=ContentDialogButton.Close},consentDelay:true);
             if(result!=ContentDialogResult.Primary || !CurrentDownloadApplication(owner,item) || item.FilePath!=path)return false;
             var launched=await owner.LaunchConfirmedDownloadAsync(item,application);
             if(CurrentDownloadApplication(owner,item) && !launched)StatusText.Text="Windows did not open the downloaded file.";
@@ -97,7 +138,7 @@ public sealed partial class MainWindow
     }
     private void DisposeDownloadApplications()
     {
-        downloadApplicationsDisposed=true;downloadApplicationRequests.Clear();externalApplicationRequests.Clear();observedDownloadApplications.Clear();
+        downloadApplicationsDisposed=true;downloadApplicationRequests.Clear();externalApplicationRequests.Clear();observedDownloadApplications.Clear();insecureDownloadRequests.Clear();downloadPermissionRequests.Clear();
         if(host!=null)host.DownloadOpenRequested=null;
     }
 }

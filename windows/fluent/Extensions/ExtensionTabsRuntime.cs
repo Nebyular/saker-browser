@@ -35,7 +35,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     {
         if(element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)return;
         if(element.ValueKind!=JsonValueKind.Object)throw new ArgumentException("Expected API properties.");
-        foreach(var value in element.EnumerateObject())if(!names.Contains(value.Name,StringComparer.Ordinal))throw new NotSupportedException("This API property is not implemented: "+value.Name);
+        foreach(var value in element.EnumerateObject())if(!names.Contains(value.Name,StringComparer.Ordinal))throw new NotSupportedException("This API property is not implemented: "+(value.Name.Length<=64?value.Name:value.Name[..64]+"..."));
     }
     private ExtensionBrowserTab Tab(int id)=>browser?.GetTabs().SingleOrDefault(tab=>tab.Id==id)??throw new KeyNotFoundException("The tab is no longer open.");
     private int ActiveTab()=>browser?.GetTabs().FirstOrDefault(tab=>tab.Active)?.Id??throw new InvalidOperationException("No active tab.");
@@ -92,7 +92,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     // Called only by deferred dispatch, never during synchronous bundle IPC:
     // the browser snapshot also queries actual native audio state.
-    private object SenderValue(Endpoint endpoint)
+    private object SenderValue(Endpoint endpoint,string viewer)
     {
         var owner=EnabledExtension(endpoint.Id);
         var value=new Dictionary<string,object?>{{"id",owner.SourceId.Length==0?owner.Id:owner.SourceId},{"url",endpoint.Url},{"documentId",endpoint.DocumentId}};
@@ -102,7 +102,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         // authority or accept an origin supplied in extension arguments.
         var principalUrl=endpoint.Role=="content" && endpoint.EffectiveUrl!=""?endpoint.EffectiveUrl:endpoint.Url;
         if(Uri.TryCreate(principalUrl,UriKind.Absolute,out var uri) && (uri.Scheme is "http" or "https" || endpoint.Role!="content" && uri.Scheme=="moz-extension" && host.SupportsNativeExtensionOrigins && principalUrl.StartsWith(host.PrivateExtensionOriginUrl(endpoint.Id),StringComparison.Ordinal)))value["origin"]=uri.GetLeftPart(UriPartial.Authority);
-        if(endpoint.TabId>0 && browser!=null && VisibleTabs(endpoint.Id).SingleOrDefault(tab=>tab.Id==endpoint.TabId) is {} tab)value["tab"]=TabValue(endpoint.Id,tab);
+        if(endpoint.TabId>0 && browser!=null && VisibleTabs(endpoint.Id).SingleOrDefault(tab=>tab.Id==endpoint.TabId) is {} tab)value["tab"]=TabValue(viewer,tab);
         return value;
     }
     private object DispatchTabs(Endpoint sender,string method,JsonElement args)
@@ -122,11 +122,11 @@ internal sealed partial class ExtensionRuntimeCoordinator
             return null!;
         }
         if(method=="tabs.connect") {
-            if(ports.Count>=256)throw new InvalidOperationException("Too many extension ports.");
+            RequirePortSpace(sender);
             var info=Value(args,"connectInfo");Keys(info,"name","frameId","documentId");
             var id=Token();ports[id]=new(sender,Text(info,"name"));portTargets[id]=Target(args,info);Queue(()=>ConnectPort(id));return new {portId=id};
         }
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender,method=="tabs.remove");
         var request=Token();pending[request]=new(sender,method=="tabs.remove"?long.MaxValue:Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};
         var arguments=args.Clone();Queue(()=>RunTabOperation(request,sender,method,arguments));return new {pendingId=request};
     }
@@ -241,7 +241,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 case "tabs.sendMessage": {
                     var options=Value(args,"options");Keys(options,"frameId","documentId");var receivers=await ContentReceivers(sender.Id,Target(args,options),includeOwnedPages:true);
                     if(disposed || !pending.TryGetValue(request,out var operation))return;
-                    var message=Value(args,"message");foreach(var receiver in receivers){operation.Receivers.Add(receiver);bridge.SendEvent(new {target=receiver.Target,type="runtime.message",requestId=request,message,sender=SenderValue(sender)});}Schedule();return;
+                    var message=Value(args,"message");foreach(var receiver in receivers){operation.Receivers.Add(receiver);bridge.SendEvent(new {target=receiver.Target,type="runtime.message",requestId=request,message,sender=SenderValue(sender,receiver.Id)});}Schedule();return;
                 }
                 default:throw new NotSupportedException("This tab API is not implemented.");
             }

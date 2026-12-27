@@ -107,6 +107,7 @@ internal sealed partial class ExtensionHostBridge
     internal bool IsOwnedEndpointNotification(string document)=>ownedNotificationPage!=IntPtr.Zero && ownedDocumentPages.TryGetValue(document,out var page) && page==ownedNotificationPage;
     internal void ForgetEndpointDocument(string document)
     {
+        contentDocuments.Remove(document);
         if(ownedDocumentPages.Remove(document,out var page) && mainViewDocuments.TryGetValue(page,out var root) && root.DocumentId==document)mainViewDocuments.Remove(page);
     }
     internal IntPtr OwnedEndpointPage(string document)=>ownedDocumentPages.TryGetValue(document,out var page) && ownedPageChannels.TryGetValue(page,out var channel) && CanUseOwnedPage(page,channel)?page:IntPtr.Zero;
@@ -114,13 +115,14 @@ internal sealed partial class ExtensionHostBridge
     {
         if(!dispatcher.HasThreadAccess)throw new InvalidOperationException("Extension event delivery requires the UI dispatcher.");
         if(!envelope.TryGetProperty("target",out var target) || !target.TryGetProperty("id",out var owner) || owner.GetString() is not {} id)return;
+        var document=target.TryGetProperty("documentId",out var exact)?exact.GetString():null;
         var pages=EventPages?.Invoke(envelope)??[];
         var json=envelope.GetRawText();if(Encoding.UTF8.GetByteCount(json)>2*1024*1024)throw new InvalidDataException("Extension event exceeds wire quota.");
         var name=String("FluentExtensions.Event");var data=String(json);
         try{
             foreach(var page in pages.Distinct()){
                 if(page==IntPtr.Zero)continue;
-                if(ownedPageChannels.TryGetValue(page,out var channel) && (channel.Id!=id || !CanUseOwnedPage(page,channel)))continue;
+                if(ownedPageChannels.TryGetValue(page,out var channel)?channel.Id!=id || !CanUseOwnedPage(page,channel):!ContentTargetCurrent(page,id,document))continue;
                 Native.WKPagePostMessageToInjectedBundle(page,name,data);
             }
         }finally{WK.WKRelease(name);WK.WKRelease(data);}

@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     }
     private void OpenContextTab(EngineTab source,string url,bool background)
     {
-        if(closing || host==null || source.Closed || !items.ContainsKey(source) || windowCloseRequested || !Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.UserInfo!="" || uri.Scheme is not ("http" or "https" or "file"))return;
+        if(closing || host==null || source.Closed || !items.ContainsKey(source) || windowCloseRequested || !WebKitHost.CanOpenContextUrl(source,url))return;
         if(BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before opening another.";return;}
         if(!background){AddTab(url);return;}
         var selected=SelectedTab;

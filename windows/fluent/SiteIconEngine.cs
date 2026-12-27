@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -20,10 +21,17 @@ internal sealed partial class WebKitHost
     private SiteIconDecoder? siteIconDecoder;
     private long siteIconUse;
 
-    // An icon on another server, or one the page may not read: HTTPS only,
-    // without cookies, sign-ins or a cache. The page never sees the answer.
-    private static readonly HttpClient siteIconClient=new(new SocketsHttpHandler{UseCookies=false,Credentials=null,PreAuthenticate=false,
-        MaxAutomaticRedirections=5,ConnectTimeout=TimeSpan.FromSeconds(10),AutomaticDecompression=DecompressionMethods.All}){Timeout=TimeSpan.FromSeconds(15)};
+    // Asks the page to load the picture first, so that its own rules, blocked
+    // addresses and extensions decide whether that server is contacted at all.
+    private const string SiteIconProbe="""
+        return await new Promise(done => {
+            const image = new Image(), timer = setTimeout(() => done("0"), 10000);
+            image.onload = () => { clearTimeout(timer); done("1"); };
+            image.onerror = () => { clearTimeout(timer); done("0"); };
+            image.referrerPolicy = "no-referrer";
+            image.src = href;
+        });
+        """;
 
     // The page's icons, best first: the smallest of at least 32 pixels,
     // scalable ones, then the rest.
@@ -94,7 +102,9 @@ internal sealed partial class WebKitHost
                 if(answer.Length==2 && TryBase64(answer[0],SiteIconBytesLimit,out var bytes))found=(bytes,answer[1]);
                 if(!Current())return null;
             }
-            if(found==null && url.Scheme=="https" && url.UserInfo.Length==0)found=await FetchSiteIconAsync(url);
+            // Saker's own request goes around the engine, so never for a private window.
+            if(found==null && !PrivateWindowSettings.Active && PublicIconAddress(url)
+                && await EvaluatePlainAsync(tab.Page,"const href="+JsonSerializer.Serialize(url.AbsoluteUri)+";\n"+SiteIconProbe)=="1" && Current())found=await FetchSiteIconAsync(url);
             if(!Current())return null;
             if(found is not {} icon)continue;
             var pixels=await DecodeSiteIconAsync(icon.Data,icon.Type.Length!=0?icon.Type:type);
@@ -102,19 +112,53 @@ internal sealed partial class WebKitHost
         }
         return null;
     }
+    // An icon on another server, or one the page may not read: HTTPS on the usual
+    // port only, without cookies, sign-ins or a cache. The page never sees the answer.
     private static async Task<(byte[],string)?> FetchSiteIconAsync(Uri url)
     {
         try{
-            using var request=new HttpRequestMessage(HttpMethod.Get,url);
-            request.Headers.TryAddWithoutValidation("User-Agent",WebsiteBrowserIdentity.DesktopUserAgent);
-            using var response=await siteIconClient.SendAsync(request,HttpCompletionOption.ResponseHeadersRead);
-            if(response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentLength>SiteIconBytesLimit)return null;
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await using var input=await response.Content.ReadAsStreamAsync(deadline.Token);
-            using var output=new MemoryStream();var buffer=new byte[16384];int count;
-            while((count=await input.ReadAsync(buffer,deadline.Token))>0){if(output.Length+count>SiteIconBytesLimit)return null;output.Write(buffer,0,count);}
-            return output.Length==0?null:(output.ToArray(),response.Content.Headers.ContentType?.MediaType??"");
-        }catch(Exception error) when(error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException){return null;}
+            using var handler=new SocketsHttpHandler{UseCookies=false,Credentials=null,PreAuthenticate=false,AllowAutoRedirect=false,
+                ConnectTimeout=TimeSpan.FromSeconds(10),AutomaticDecompression=DecompressionMethods.All,SslOptions=QuietTls(),ConnectCallback=ConnectSiteIconAsync};
+            using var client=new HttpClient(handler);
+            for(var step=0;step<=5;step++){
+                if(!PublicIconAddress(url))return null;
+                using var request=new HttpRequestMessage(HttpMethod.Get,url);
+                request.Headers.TryAddWithoutValidation("User-Agent",WebsiteBrowserIdentity.DesktopUserAgent);
+                using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+                if((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is {} next){url=next.IsAbsoluteUri?next:new Uri(url,next);continue;}
+                if(response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentLength>SiteIconBytesLimit)return null;
+                await using var input=await response.Content.ReadAsStreamAsync(deadline.Token);
+                using var output=new MemoryStream();var buffer=new byte[16384];int count;
+                while((count=await input.ReadAsync(buffer,deadline.Token))>0){if(output.Length+count>SiteIconBytesLimit)return null;output.Write(buffer,0,count);}
+                return output.Length==0?null:(output.ToArray(),response.Content.Headers.ContentType?.MediaType??"");
+            }
+            return null;
+        }catch(Exception error) when(error is HttpRequestException or IOException or SocketException or OperationCanceledException or InvalidOperationException or UriFormatException){return null;}
+    }
+    private static bool PublicIconAddress(Uri url)=>url.Scheme=="https" && url.IsDefaultPort && url.UserInfo.Length==0
+        && (!IPAddress.TryParse(url.IdnHost.Trim('[',']'),out var address) || IsPublicAddress(address));
+    // A public website must not make Saker contact devices on the user's network.
+    private static async ValueTask<Stream> ConnectSiteIconAsync(SocketsHttpConnectionContext context,CancellationToken token)
+    {
+        var target=context.DnsEndPoint;
+        // A proxy that Windows is set to use looks up and reaches the server itself.
+        var direct=context.InitialRequestMessage.RequestUri is {} url && url.Port==target.Port && url.IdnHost.Trim('[',']').Equals(target.Host.Trim('[',']'),StringComparison.OrdinalIgnoreCase);
+        var addresses=await Dns.GetHostAddressesAsync(target.Host.Trim('[',']'),token);
+        if(direct)addresses=addresses.Where(IsPublicAddress).ToArray();
+        if(addresses.Length==0)throw new IOException("The icon has no public address");
+        var socket=new Socket(SocketType.Stream,ProtocolType.Tcp){NoDelay=true};
+        try{await socket.ConnectAsync(addresses,target.Port,token);return new NetworkStream(socket,ownsSocket:true);}
+        catch{socket.Dispose();throw;}
+    }
+    private static bool IsPublicAddress(IPAddress address)
+    {
+        if(address.IsIPv4MappedToIPv6)address=address.MapToIPv4();
+        var part=address.GetAddressBytes();
+        // 2000::/3 holds the public addresses of IPv6; 2002::/16 can hide an IPv4 one.
+        if(address.AddressFamily!=AddressFamily.InterNetwork)return (part[0]&0xE0)==0x20 && !(part[0]==0x20 && part[1]==0x02);
+        return !(part[0] is 0 or 10 or 127 or >=224 || part[0]==100 && part[1] is >=64 and <128 || part[0]==169 && part[1]==254 || part[0]==172 && part[1] is >=16 and <32
+            || part[0]==192 && (part[1]==168 || part[1]==0 && part[2]==0) || part[0]==198 && part[1] is 18 or 19);
     }
     private async Task<byte[]?> DecodeSiteIconAsync(byte[] data,string type)
     {

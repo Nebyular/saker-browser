@@ -10,7 +10,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(browser==null || sender.Role is not ("background" or "popup" or "options"))throw new UnauthorizedAccessException("Scripting requires an authenticated extension page.");
         manager.RequireScriptApiAccess(sender.Id,legacy:false);
         if(method is not ("scripting.executeScript" or "scripting.insertCSS" or "scripting.removeCSS" or "scripting.registerContentScripts" or "scripting.updateContentScripts" or "scripting.unregisterContentScripts" or "scripting.getRegisteredContentScripts"))throw new NotSupportedException("This scripting API is not implemented.");
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         var request=Token();pending[request]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};
         var arguments=args.Clone();Queue(()=>RunScriptingOperation(request,sender,method,arguments));return new {pendingId=request};
     }

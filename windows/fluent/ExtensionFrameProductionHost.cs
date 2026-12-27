@@ -38,6 +38,7 @@ internal sealed partial class WebKitHost
         privateRootFrameNative=ExtensionPrivateRootFrameNative.TryCreate(nativeModule);
         var native=ExtensionFrameProductionNative.TryCreate(nativeModule)??throw new NotSupportedException("The real native target-parent/owner APIs are unavailable.");
         var resources=ExtensionFrameResourceRuntime.TryCreate(manager,nativeModule)??throw new NotSupportedException("Private resource policy APIs are unavailable.");
+        resources.AccessReview=extensionResourceReview;reviewedFrameResources=resources;
         ExtensionFrameRuntimeHost? runtime=null;
         try{
             runtime=extensionRuntime.CreateFrameRuntimeHost(nativeModule,requireEvents:privateFrameOptions.Events,requirePorts:privateFrameOptions.Ports)??throw new NotSupportedException("Private runtime APIs are unavailable.");

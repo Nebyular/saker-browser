@@ -66,6 +66,10 @@ internal sealed partial class WebKitHost
     internal bool ResumeDownload(BrowserDownload item)
     {
         if(!CanResumeDownload(item) || downloads.Count(value=>value.IsActive)>=32 || item.Resume is not {} point || !ResumableUrl(item.Url,out var url))return false;
+        if(InsecureAddress(url)){
+            item.InsecureHost=url.IdnHost;item.Error=InsecureDownloadText(url.IdnHost);NotifyDownload(item);InsecureDownloadRequested?.Invoke(item);return true;
+        }
+        item.InsecureHost=null;
         var transfer=new CancellationTokenSource();
         item.Transfer=transfer;item.ManagedCancel=transfer.Cancel;item.PausePending=false;item.Error="";item.Status="Downloading";NotifyDownload(item);
         _=RunTransferAsync(item,url,point,transfer);return true;

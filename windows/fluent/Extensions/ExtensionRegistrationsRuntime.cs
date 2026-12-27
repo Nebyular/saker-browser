@@ -11,7 +11,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(sender.Role is not ("background" or "popup" or "options"))throw new UnauthorizedAccessException("Content-script registration requires an extension page.");
         if(method is not ("contentScripts.register" or "contentScripts.unregister"))throw new NotSupportedException("This registration API is not implemented.");
         Keys(args,method=="contentScripts.register"?"options":"registrationId");
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         var request=Token();pending[request]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};
         var arguments=args.Clone();Queue(()=>RunRegistrationOperation(request,sender,method,arguments));return new {pendingId=request};
     }

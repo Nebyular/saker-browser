@@ -46,6 +46,17 @@ static constexpr const char* formValueDOM=R"FORMVALUE((()=>{
  const safeTokens=new Set(['on','name','given-name','additional-name','family-name','nickname','organization','organization-title','street-address','address-line1','address-line2','address-line3','address-level1','address-level2','address-level3','address-level4','country','country-name','postal-code','language']);
  const safeAutocomplete=s=>{if(typeof s!=='string'||s.length>256)return false;const t=s.toLowerCase().trim().split(/\s+/).filter(Boolean);return t.length===0||(t.length===1&&safeTokens.has(t[0]));};
  const safeAction=f=>{const a=new URLCtor(call(action,f),here()),d=new URLCtor(here());if(a.origin!==d.origin||a.username||a.password)throw Error('Ineligible action');return a.href;};
+ // A submit control's formaction replaces the form's action. form.elements
+ // leaves out image inputs, so those are found separately.
+ const buttonAction=get(HTMLButtonElement.prototype,'formAction'),inputAction=get(HTMLInputElement.prototype,'formAction'),buttonForm=get(HTMLButtonElement.prototype,'form');
+ const query=Document.prototype.querySelectorAll,listCount=get(NodeList.prototype,'length'),listItem=NodeList.prototype.item;
+ const submitActions=f=>{const found=[],d=new URLCtor(here());
+   const check=(e,read)=>{if(!call(hasAttribute,e,'formaction'))return;const a=new URLCtor(call(read,e),here());if(a.origin!==d.origin||a.username||a.password)throw Error('Ineligible submit action');found[found.length]=a.href;};
+   const controls=call(elements,f),size=call(count,controls);if(size>256)throw Error('Oversized form');
+   for(let i=0;i<size;i++){const e=call(item,controls,i);if(e instanceof HTMLButtonElement){if(call(buttonForm,e)===f)check(e,buttonAction);}else if(e instanceof HTMLInputElement)check(e,inputAction);}
+   const images=call(query,doc,'input[type=image]'),total=call(listCount,images);if(total>4096)throw Error('Oversized document');
+   for(let i=0;i<total;i++){const e=call(listItem,images,i);if(e instanceof HTMLInputElement&&call(form,e)===f)check(e,inputAction);}
+   return JSON.stringify(found);};
  const inspect=r=>{
    const f=r.f,e=r.e;
    if(!(f instanceof HTMLFormElement)||!(e instanceof HTMLInputElement)||!attached(f)||!attached(e)||call(form,e)!==f||call(ro,e)||call(matches,e,':disabled')||!visible(e))throw Error('Ineligible field');
@@ -54,9 +65,9 @@ static constexpr const char* formValueDOM=R"FORMVALUE((()=>{
    const controls=call(elements,f),size=call(count,controls);if(size>256)throw Error('Oversized form');let found=0;
    for(let j=0;j<size;j++){const c=call(item,controls,j);if(c===e)found++;if(c instanceof HTMLInputElement&&call(form,c)===f&&call(type,c)==='password')throw Error('Password form');}
    if(found!==1)throw Error('Ambiguous field');
-   return {actionUrl:safeAction(f),nameHint:n,idHint:i,type:t,maxLength:m,nonempty:call(value.get,e).length!==0,autocomplete:a,formAutocomplete:fa};
+   return {actionUrl:safeAction(f),submitActions:submitActions(f),nameHint:n,idHint:i,type:t,maxLength:m,nonempty:call(value.get,e).length!==0,autocomplete:a,formAutocomplete:fa};
  };
- const unchanged=(a,b)=>a.actionUrl===b.actionUrl&&a.nameHint===b.nameHint&&a.idHint===b.idHint&&a.type===b.type&&a.maxLength===b.maxLength&&a.autocomplete===b.autocomplete&&a.formAutocomplete===b.formAutocomplete;
+ const unchanged=(a,b)=>a.actionUrl===b.actionUrl&&a.submitActions===b.submitActions&&a.nameHint===b.nameHint&&a.idHint===b.idHint&&a.type===b.type&&a.maxLength===b.maxLength&&a.autocomplete===b.autocomplete&&a.formAutocomplete===b.formAutocomplete;
  return {
    probe(){const list=call(forms,doc),total=call(count,list),out=[];if(total>128)return out;
      for(let i=0;i<total;i++)try{

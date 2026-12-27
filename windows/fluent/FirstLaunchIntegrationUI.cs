@@ -26,7 +26,7 @@ public sealed partial class MainWindow
             || setupAddonInstallIntent!=null || !ReferenceEquals(FirstLaunchSetupCatalog.Find(addon.Id),addon) || !ExtensionStoreService.TryGetListing(addon.Listing.AbsoluteUri,out var listing))
             return new("unavailable","The store review is unavailable. You can retry or continue setup.");
         if(manager.Installed.FirstOrDefault(entry=>entry.SourceId==addon.ExtensionId) is {} existing)
-            return new(existing.Enabled?"already-installed":"installed-disabled",existing.Enabled?"Already installed in this profile.":"Already installed, but currently disabled. Manage it in Extensions.");
+            return !manager.FromVerifiedStore(existing.Id)?new("unavailable",UnverifiedCopyMessage):new(existing.Enabled?"already-installed":"installed-disabled",existing.Enabled?"Already installed in this profile.":"Already installed, but currently disabled. Manage it in Extensions.");
 
         // Selection's explicit Review action has dismissed setup. The native
         // downloader can review this fixed catalog listing directly; a slow,

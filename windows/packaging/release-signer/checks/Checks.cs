@@ -197,6 +197,14 @@ Reject("re-signing under another tag refused", () => ReleaseSigner.Resign(key, t
 Reject("re-signing a tampered manifest refused", () => ReleaseSigner.Resign(key, trust, tamperedBytes, "v2.0.0", 120, now));
 Need(ReleaseSigner.VerifyAnyTime(trust2, ReleaseSigner.Resign(other, trust2, old, "v0.1.3", 120, now), "release", "v0.1.3").KeyId == Id(other), "a primary-signed release can be re-signed by the backup key");
 Reject("re-signing with an untrusted key refused", () => ReleaseSigner.Resign(stranger, trust2, old, "v0.1.3", 120, now), "not trusted");
+// An older release is not re-signed while a higher tag exists on its channel, whatever that tag holds.
+Need(ReleaseSigner.Above("release", new(0, 1, 3), releaseOnly, ["v0.1.3", "dev-v0.2.0", "macos-v9.0.0", "v0.1.4-rc", "v00.2.0"]).Length == 0, "the newest release has nothing above it on its channel");
+Need(ReleaseSigner.Above("release", new(0, 1, 3), [.. releaseOnly, new ListedRelease("v0.1.10", null)], ["v0.1.9"]).SequenceEqual(["v0.1.10", "v0.1.9"]), "a higher release without a manifest and a higher bare tag are both found");
+Need(ReleaseSigner.Above("development", null, [], ["dev-v0.1.0"]).SequenceEqual(["dev-v0.1.0"]), "a channel whose only release is not authentic is reported");
+ReleaseSigner.RequireNewest("v0.1.3", releaseOnly, ["v0.1.3"]); passed++;
+Reject("re-signing below a release whose manifest was removed", () => ReleaseSigner.RequireNewest("v0.1.3", [.. releaseOnly, new ListedRelease("v0.1.4", null)], []), "not the newest");
+Reject("re-signing below a release whose manifest was damaged", () => ReleaseSigner.RequireNewest("v0.1.3", [.. releaseOnly, new ListedRelease("v0.1.4", [0xff])], []), "not the newest");
+Reject("re-signing below an authentic newer release", () => ReleaseSigner.RequireNewest("v0.1.2", releaseOnly, []), "not the newest");
 // GS10: the keyless replacement check used before a re-signed manifest is put in place.
 Need(ReleaseSigner.VerifyReplacement(trust, fresh, "v0.1.3", old, now).ExpiresUtc == freshRelease.ExpiresUtc, "replacement check accepts the re-signed manifest");
 Reject("replacement check refuses a different release", () => ReleaseSigner.VerifyReplacement(trust, Listed("v0.1.3", "release", new(0, 1, 3), with: input with { Notes = "x" }).Manifest!, "v0.1.3", old, now), "not the same release");

@@ -61,7 +61,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 ResponseHeaders=metadata.TryGetProperty("responseHeaders",out var responseHeaders)?ExtensionWebRequestHeaders.Read(responseHeaders):[]
             };
             TrackResponseRequest(operation);
-            if(webRequestIntercepts.Count>=128 || webRequestIntercepts.ContainsKey(operation.Key)){
+            if(!WebRequestSpace(tab) || webRequestIntercepts.ContainsKey(operation.Key)){
                 operation.Cancellation.Dispose();QueueNetworkStageCompletion(operation,new(true));return;
             }
             webRequestIntercepts.Add(operation.Key,operation);

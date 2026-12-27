@@ -28,11 +28,11 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         internal IDisposable? Charge=charge;internal readonly long Expires=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
         internal readonly TaskCompletionSource<ExtensionFramePortReply> Completion=new(TaskCreationOptions.RunContinuationsAsynchronously);internal bool Finished;
     }
-    private sealed class FramePortReceipt(RootPortStamp root,string port,bool connect,ExtensionFramePortKey key)
+    private sealed class FramePortReceipt(RootPortStamp root,string port,bool connect,ExtensionFramePortKey key,string owner)
     {
         // Retired receipt has scalars only. Never retain Peer/Source/owner/Doc
         // or an async continuation while a late root ACK remains possible.
-        internal readonly RootPortStamp Root=root;internal readonly string Port=port;internal readonly bool Connect=connect;internal readonly ExtensionFramePortKey Key=key;
+        internal readonly RootPortStamp Root=root;internal readonly string Port=port;internal readonly bool Connect=connect;internal readonly ExtensionFramePortKey Key=key;internal readonly string Owner=owner;
         internal readonly long Expires=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;internal bool Queued;
         internal TaskCompletionSource<ExtensionFramePortReply>? Completion=new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -103,9 +103,9 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
     {if(framePortPeers.TryGetValue(peer,out var pair))CloseFramePair(pair,error,false);}
     private (string Token,FramePortReceipt Receipt) ReserveFrameReceipt(FramePortPair pair,bool connect)
     {
-        if(!FramePairCurrent(pair) || !FrameRootCurrent(pair) || nextFrameReceipt==ulong.MaxValue || framePortReceipts.Count>=128 || framePortReceipts.Values.Count(value=>value.Key.Attachment==pair.Peer!.Key.Attachment && value.Key.Endpoint==pair.Peer.Key.Endpoint)>=16)throw new InvalidOperationException("Extension receipt quota is full.");
+        if(!FramePairCurrent(pair) || !FrameRootCurrent(pair) || nextFrameReceipt==ulong.MaxValue || framePortReceipts.Values.Count(value=>value.Owner==pair.Owner!.Id)>=FrameRequestsPerExtension || framePortReceipts.Count>=128 || framePortReceipts.Values.Count(value=>value.Key.Attachment==pair.Peer!.Key.Attachment && value.Key.Endpoint==pair.Peer.Key.Endpoint)>=16)throw new InvalidOperationException("Extension receipt quota is full.");
         var token=(connect?"efc1:":"efd1:")+framePortInstance+":"+(++nextFrameReceipt).ToString(CultureInfo.InvariantCulture);
-        var receipt=new FramePortReceipt(RootPortStamp.From(pair.Root!),pair.ID,connect,pair.Peer!.Key);framePortReceipts.Add(token,receipt);return(token,receipt);
+        var receipt=new FramePortReceipt(RootPortStamp.From(pair.Root!),pair.ID,connect,pair.Peer!.Key,pair.Owner!.Id);framePortReceipts.Add(token,receipt);return(token,receipt);
     }
     private bool TryFramePortAck(Endpoint sender,JsonElement args,bool connect)
     {
@@ -129,7 +129,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         if(!FramePairCached(pair) || pair.Messages>=64 || pair.ToRoot.Count+pair.ToFrame.Count>=64)throw new InvalidOperationException("Extension Port queue is full.");
         var json=ExtensionFrameMessageEventProtocol.JSON(message);var bytes=Encoding.UTF8.GetByteCount(json);
         if(pair.Bytes+bytes>1024*1024)throw new InvalidOperationException("Extension Port queue is full.");
-        var charge=pair.Peer==null?framePortBudget.Pending(pair.Target?.Key??throw new InvalidOperationException("A real native target is required."),bytes):framePortBudget.Enqueue(pair.Peer.Key,bytes);
+        var charge=pair.Peer==null?framePortBudget.Pending(pair.Target?.Key??throw new InvalidOperationException("A real native target is required."),bytes,pair.Owner!.Id):framePortBudget.Enqueue(pair.Peer.Key,bytes);
         if(charge==null)throw new InvalidOperationException("Extension Port queue quota is full.");
         FramePortPost post;try{post=new(message.Clone(),bytes,charge);}catch{charge.Dispose();throw;}
         pair.Messages++;pair.Bytes+=bytes;(toRoot?pair.ToRoot:pair.ToFrame).Enqueue(post);
@@ -181,7 +181,10 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         pair.Ready.TrySetResult(ExtensionFramePortReply.Failed(error??"Extension Port closed."));pair.Lifetime.Cancel();pair.Lifetime.Dispose();pair.Cancellation.Dispose();
         foreach(var post in pair.ToRoot.Concat(pair.ToFrame).Concat(new[]{pair.ActiveRoot,pair.ActiveFrame}.OfType<FramePortPost>()).ToArray())FinishFramePortPost(pair,post,ExtensionFramePortReply.Failed(error??"Extension Port closed."));
         pair.ToRoot.Clear();pair.ToFrame.Clear();pair.ActiveRoot=null;pair.ActiveFrame=null;
-        foreach(var receipt in framePortReceipts.Values.Where(value=>value.Port==pair.ID)){
+        // A receipt that nobody waits for frees its slot. A late answer to an
+        // unknown token is ignored.
+        foreach(var token in framePortReceipts.Where(value=>value.Value.Port==pair.ID).Select(value=>value.Key).ToArray()){
+            var receipt=framePortReceipts[token];framePortReceipts.Remove(token);
             var completion=receipt.Completion;receipt.Completion=null;completion?.TrySetResult(ExtensionFramePortReply.Failed(error??"Extension Port closed."));
         }
         foreach(var token in framePortReservations.Where(value=>ReferenceEquals(value.Value.Pair,pair)).Select(value=>value.Key).ToArray())framePortReservations.Remove(token);
@@ -212,7 +215,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         try{
             if(!FrameRootCurrent(pair) || LegacyFramePortReceivers(pair.Root!))throw new UnauthorizedAccessException();
             var target=pair.Target??throw new InvalidOperationException("The selected native target is absent.");
-            var sender=JsonSerializer.SerializeToElement(MessageSender(pair.Root!,false));
+            var sender=JsonSerializer.SerializeToElement(MessageSender(pair.Root!,false,pair.Root!.Id));
             if(!FrameRootCurrent(pair))throw new UnauthorizedAccessException();var opened=target.Open(pair.Name,sender)??throw new InvalidOperationException("Native Port receiver rejected opening.");
             if(opened.Peer.Key.Attachment!=target.Key.Attachment || opened.Peer.Key.Endpoint!=target.Key.Endpoint)throw new UnauthorizedAccessException("Native target changed.");
             pair.Peer=opened.Peer;framePortPeers.Add(opened.Peer,pair);
@@ -252,9 +255,9 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         // Cancelled interior tickets still occupy a physical FIFO position
         // until preceding held work is resolved. Bound those slots too, even
         // though their byte/message quota was correctly returned on cancel.
-        if(nextFrameReservation==ulong.MaxValue || framePortReservations.Count>=1024 || pair.Messages>=64 || pair.ToRoot.Count+pair.ToFrame.Count>=64 || pair.Bytes+65536>1024*1024)throw new InvalidOperationException("Extension Port reservation quota is full.");
+        if(nextFrameReservation==ulong.MaxValue || framePortReservations.Values.Count(value=>value.Pair.Owner?.Id==pair.Owner!.Id)>=256 || framePortReservations.Count>=1024 || pair.Messages>=64 || pair.ToRoot.Count+pair.ToFrame.Count>=64 || pair.Bytes+65536>1024*1024)throw new InvalidOperationException("Extension Port reservation quota is full.");
         var key=pair.Peer?.Key??pair.Target?.Key??throw new InvalidOperationException("Native target is absent.");
-        var charge=pair.Peer==null?framePortBudget.Pending(key,65536):framePortBudget.Enqueue(key,65536);
+        var charge=pair.Peer==null?framePortBudget.Pending(key,65536,pair.Owner!.Id):framePortBudget.Enqueue(key,65536);
         if(charge==null)throw new InvalidOperationException("Extension Port reservation quota is full.");
         var token="efr1:"+framePortInstance+":"+(++nextFrameReservation).ToString(CultureInfo.InvariantCulture);
         var post=new FramePortPost(default,65536,charge,false){Reservation=token};
@@ -271,7 +274,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
         // queue ordinal already existed before root guest serialization began.
         var clone=message.Clone();post.Charge!.Dispose();post.Charge=null;
         var key=pair.Peer?.Key??pair.Target?.Key??throw new InvalidOperationException("Native target is absent.");
-        var charge=pair.Peer==null?framePortBudget.Pending(key,bytes):framePortBudget.Enqueue(key,bytes);
+        var charge=pair.Peer==null?framePortBudget.Pending(key,bytes,pair.Owner!.Id):framePortBudget.Enqueue(key,bytes);
         if(charge==null){CancelFrameReservation(token,reservation);throw new InvalidOperationException("Extension Port input quota is unavailable.");}
         post.Charge=charge;pair.Bytes-=post.Bytes-bytes;post.Bytes=bytes;post.Message=clone;post.Ready=true;post.Reservation=null;framePortReservations.Remove(token);
         QueueFrameWork(()=>PumpFramePort(pair),()=>CloseFramePair(pair,"Extension Port is unavailable.",true));Schedule();
@@ -310,7 +313,8 @@ internal sealed partial class ExtensionRuntimeCoordinator : IExtensionFramePortR
     private void ExpireFramePorts(long now)
     {
         foreach(var pair in framePortReservations.Where(value=>value.Value.Post.Expires<=now).ToArray())CancelFrameReservation(pair.Key,pair.Value);
-        foreach(var receipt in framePortReceipts.Values.Where(value=>value.Completion!=null && value.Expires<=now).ToArray()){
+        foreach(var token in framePortReceipts.Where(value=>value.Value.Expires<=now).Select(value=>value.Key).ToArray()){
+            if(!framePortReceipts.Remove(token,out var receipt))continue;
             var completion=receipt.Completion;receipt.Completion=null;completion?.TrySetResult(ExtensionFramePortReply.Failed("Extension Port ACK timed out."));
             if(frameRootPorts.TryGetValue(receipt.Port,out var pair))CloseFramePair(pair,"Extension Port ACK timed out.",true);
         }

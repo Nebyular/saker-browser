@@ -85,6 +85,18 @@ static bool removeEngineStyle(const std::shared_ptr<StyleRecord>& record){
     auto result=WKBundleFrameRemoveExtensionStyleSheetV1(lease->frame,document,lease->world,lease->context,key,record->origin);
     WKRelease(key);WKRelease(document);return result;
 }
+// Manifest CSS uses the same engine interface and text-source key form as
+// insertCSS, with author origin. It lives as long as the document.
+static bool addContentStyle(Ref frame,Ref world,Ref context,const std::string& id,const std::string& css){
+    if(!stylesAvailable() || !styleHex(id,32) || !styleWireText(css,css.size()))return false;
+    try{
+        FrameLease frameLease(frame);const auto document=styleDocument(frame);
+        static uint64_t sheet=0;static const char* digits="0123456789abcdef";std::string number(32,'0');auto value=++sheet;for(size_t index=32;value;value>>=4)number[--index]=digits[value&15];
+        auto documentText=WKStringCreateWithUTF8CString(document.c_str()),key=WKStringCreateWithUTF8CString(("data:text/css,#fluent-extension-style-v1-0"+id+number).c_str()),source=WKStringCreateWithUTF8CString(css.c_str());
+        const auto added=WKBundleFrameAddExtensionStyleSheetV1(frame,documentText,world,const_cast<Mutable>(context),key,0,source);
+        WKRelease(source);WKRelease(key);WKRelease(documentText);return added;
+    }catch(...){return false;}
+}
 static void finishStyle(const std::string& key,const std::string& error=""){
     auto found=styleOperations.find(key);if(found==styleOperations.end())return;auto operation=found->second;styleOperations.erase(found);
     std::string results="[";for(auto& item:operation->work)if(item.done){if(results.size()>1)results+=",";results+="{\"frameId\":"+quote(item.record->frameId)+",\"browserFrameId\":"+std::to_string(item.record->browserFrameId)+",\"undefinedMarker\":true}";}results+="]";

@@ -34,7 +34,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 EventName="onAuthRequired",HTTPAuthentication=true,HTTPAuthGeneration=tab.DocumentGeneration,Metadata=detail.Clone(),NetworkEpoch=epoch,InitialMainNavigation=document.Length==0,
                 ResponseHeaders=detail.TryGetProperty("responseHeaders",out var headers)?ExtensionWebRequestHeaders.Read(headers):[]
             };
-            if(webRequestIntercepts.Count>=128 || webRequestIntercepts.ContainsKey(operation.Key)){operation.Cancellation.Dispose();Fallback();return;}
+            if(!WebRequestSpace(tab) || webRequestIntercepts.ContainsKey(operation.Key)){operation.Cancellation.Dispose();Fallback();return;}
             webRequestIntercepts.Add(operation.Key,operation);
             if(!TryQueueCreationWork(()=>{operation.Started=true;_=RunHTTPAuthentication(operation);},()=>CompleteWebRequest(operation,new())))CompleteWebRequest(operation,new());
         }catch{Fallback();} // No realms, URLs, result bodies or credentials in logs.

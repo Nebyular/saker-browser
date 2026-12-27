@@ -35,7 +35,7 @@ internal sealed partial class ExtensionManager
             var matches=Strings(value,"matches").Distinct(StringComparer.Ordinal).ToArray();
             var peers=Strings(value,"extension_ids").Distinct(StringComparer.Ordinal).ToArray();
             if(resources.Length==0 || matches.Length==0 && peers.Length==0 || (total+=resources.Length+matches.Length+peers.Length)>4096)throw new InvalidDataException("Missing or oversized web-accessible resource entry.");
-            foreach(var match in matches)if(match.Any(char.IsControl) || !ValidPattern(match))throw new InvalidDataException("Invalid web-accessible resource website pattern.");
+            foreach(var match in matches)if(match.Any(char.IsControl) || !DeclaredPattern(match))throw new InvalidDataException("Invalid web-accessible resource website pattern.");
             foreach(var peer in peers)if(peer.Length>256 || peer.Any(char.IsControl))throw new InvalidDataException("Invalid web-accessible resource extension ID.");
             // A loopback Origin cannot authenticate another extension ID.
             // Retain this requirement until a native peer-resource route exists.

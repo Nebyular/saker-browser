@@ -168,6 +168,11 @@ internal sealed partial class ExtensionManager
     private readonly Dictionary<string,ContentScriptRegistration> contentScriptRegistrations=new(StringComparer.Ordinal);
     private static readonly UTF8Encoding registrationUtf8=new(false,true);
     private const int MaximumRegisteredBytes=8*1024*1024;
+    // One extension's share, checked before the limit for all extensions.
+    private const int MaximumOwnerRegisteredBytes=3*1024*1024;
+    private static int RegisteredBytes(ConfiguredContentScript script)=>registrationUtf8.GetByteCount(JsonSerializer.Serialize(script));
+    private long OwnerRegisteredBytes(string owner,IEnumerable<ScriptingRegistration> scripting)
+        =>contentScriptRegistrations.Values.Where(value=>value.ExtensionId==owner).Sum(value=>(long)value.Bytes)+scripting.Where(value=>value.Owner==owner).Sum(value=>(long)RegisteredBytes(value.Script));
     internal event Action? Changed;
     private void RaiseChanged()
     {
@@ -250,8 +255,16 @@ internal sealed partial class ExtensionManager
             // URL. Only non-public text data gets the package-entry allowance.
             var declaredPublic=(owner.WebAccessibleResources??[]).Any(group=>group.Resources.Any(pattern=>Wildcard(pattern,relative)));
             var maximum=!declaredPublic && Path.GetExtension(relative).Equals(".txt",StringComparison.OrdinalIgnoreCase)?MaximumPackageEntryBytes:MaximumFileBytes;
-            return Files(owner).Read(relative,maximum);
+            return WithoutPath(()=>Files(owner).Read(relative,maximum));
         }
+    }
+    // Extensions see these errors: the system's own text names the profile folder.
+    private static byte[] WithoutPath(Func<byte[]> read)
+    {
+        const string text="An extension file could not be read. Try again.";
+        try{return read();}
+        catch(IOException error){throw new IOException(text,error.HResult);}
+        catch(UnauthorizedAccessException){throw new UnauthorizedAccessException(text);}
     }
     internal Task<byte[]> ReadPrivateResourceAsync(string id,string relative,CancellationToken cancellation)
     {
@@ -393,22 +406,27 @@ internal sealed partial class ExtensionManager
             Directory.CreateDirectory(target);
             if(Directory.Exists(source))CopyDirectory(source,target);else ExtractPackage(source,target);
             extension=ReadManifest(target,id) with {Enabled=false};PinIntegrity(id);
-            lock(gate){installed.Add(extension);wantedEnabled[id]=false;toolbarPins[id]=false;installStates[id]=NewInstallState(extension.Version);try {Save();}catch{installed.Remove(extension);wantedEnabled.Remove(id);toolbarPins.Remove(id);installStates.Remove(id);throw;}}
+            lock(gate){installed.Add(extension);wantedEnabled[id]=false;toolbarPins[id]=false;installStates[id]=NewInstallState(extension.Version);try {Save(grows:true);}catch{installed.Remove(extension);wantedEnabled.Remove(id);toolbarPins.Remove(id);installStates.Remove(id);throw;}}
         } catch {lock(gate){localeCatalogs.Remove(id);localizedManifests.Remove(id);}ForgetIntegrity(id);if(Directory.Exists(target))Directory.Delete(target,true);throw;}
         RaiseChanged();return extension;
     }
     internal void SetEnabled(string id,bool enabled)
     {
+        var saved=true;
         lock(gate) {
             var index=installed.FindIndex(value=>value.Id==id);if(index<0)throw new KeyNotFoundException("Extension is not installed.");
             var old=installed[index];if(enabled && old.Unsupported.Length!=0)throw new InvalidOperationException("Required capabilities are unavailable: "+string.Join(", ",old.Unsupported));
             var priorIntent=wantedEnabled.GetValueOrDefault(id);wantedEnabled[id]=enabled;
-            installed[index]=old with {Enabled=enabled};try{if(enabled){RereadLockedScriptingRows(id);BuildConfiguration(id,publish:false);if(IsTampered(id))throw IntegrityFailure();if(IsUnavailable(id))throw new InvalidDataException(UnavailableText(id));}Save();}catch{installed[index]=old;wantedEnabled[id]=priorIntent;throw;}
+            installed[index]=old with {Enabled=enabled};try{if(enabled){RereadLockedScriptingRows(id);BuildConfiguration(id,publish:false);if(IsTampered(id))throw IntegrityFailure();if(IsUnavailable(id))throw new InvalidDataException(UnavailableText(id));}Save();}
+            // Turning off always works for this session, even when it cannot be saved.
+            catch(Exception error) when(!enabled && PackageFailure(error)){saved=false;Log.Write("Extension turned off but not saved: "+error.GetType().Name);}
+            catch{installed[index]=old;wantedEnabled[id]=priorIntent;throw;}
             RebindPackageProvenance(old,installed[index]);
             RevokeActiveTab(id);
             if(!enabled)RemoveContentScriptExtension(id);
         }
         RaiseChanged();
+        if(!saved)throw new IOException("The extension is off now, but this could not be saved. It may be on again after Saker restarts.");
     }
     internal ExtensionRemoval Uninstall(string id,bool userInitiated=false)
     {
@@ -426,6 +444,30 @@ internal sealed partial class ExtensionManager
         try{RaiseChanged();}catch(Exception error){cleanupWarning="Runtime cleanup: "+error.GetType().Name;}
         foreach(var path in new[]{PackagePath(id),Path.Combine(root,id+".storage.json"),Path.Combine(root,id+".sync-storage.json"),Path.Combine(root,id+".permissions.json"),Path.Combine(root,id+".commands.json")})try{if(Directory.Exists(path))Directory.Delete(path,true);else if(File.Exists(path))File.Delete(path);}catch(Exception error){cleanupWarning="Removed; some owned files could not be deleted ("+error.GetType().Name+").";}
         return new(uninstallUrl,cleanupWarning);
+    }
+    // True only for a package Saker downloaded from Firefox Add-ons and checked,
+    // unchanged since. An ID in a manifest proves nothing.
+    internal bool FromVerifiedStore(string id)
+    {
+        lock(gate)return installed.SingleOrDefault(value=>value.Id==id) is {} owner && !IsTampered(id) && !IsUnavailable(id)
+            && nativeProvenance.TryGetValue(id,out var authority) && ReferenceEquals(authority.Owner,owner) && AuthorityVerified(authority);
+    }
+    // The engine keeps a removed extension's website data open until Saker quits,
+    // so it is deleted at the next start, before any extension store is opened.
+    // Data is kept while its package folder still exists.
+    internal void RemoveOrphanedWebsiteData(string directory)
+    {
+        try{
+            if(!Directory.Exists(directory) || (File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)return;
+            foreach(var path in Directory.GetDirectories(directory)){
+                var id=Path.GetFileName(path);if(!IsId(id))continue;
+                lock(gate){
+                    if(installed.Any(value=>value.Id.Equals(id,StringComparison.OrdinalIgnoreCase)) || Directory.Exists(PackagePath(id)))continue;
+                    try{if((File.GetAttributes(path)&FileAttributes.ReparsePoint)==0)Directory.Delete(path,true);}
+                    catch(Exception error) when(error is IOException or UnauthorizedAccessException){Log.Write("Removed extension's website data not deleted: "+error.GetType().Name);}
+                }
+            }
+        }catch(Exception error) when(error is IOException or UnauthorizedAccessException){Log.Write("Extension website data cleanup: "+error.GetType().Name);}
     }
     internal string BuildConfiguration()=>BuildConfiguration(null,publish:true);
     // A package whose scripts are changed or unreadable is left out; its queued
@@ -553,7 +595,7 @@ internal sealed partial class ExtensionManager
     {
         lock(gate){if(!runtimeCapabilities.Contains("tabs.executeScript") || !installed.Any(value=>value.Id==id && value.Enabled && value.Unsupported.Length==0))throw new UnauthorizedAccessException("Dynamic script runtime is unavailable.");
             if(relative.IndexOfAny(['?','#'])>=0)throw new InvalidDataException("Script file must name an owned package resource without URL suffixes.");
-            var bytes=Files(PackagePath(id),id).Read(NormalizeResourcePath(relative));if(bytes.Length>1024*1024)throw new InvalidDataException("Injected script exceeds the 1 MiB limit.");
+            var file=NormalizeResourcePath(relative);var bytes=WithoutPath(()=>Files(PackagePath(id),id).Read(file));if(bytes.Length>1024*1024)throw new InvalidDataException("Injected script exceeds the 1 MiB limit.");
             // ReadAllText auto-detects UTF-16 BOMs even with a UTF-8 encoding;
             // decode bytes ourselves so this interface is actually strict UTF-8.
             var source=new System.Text.UTF8Encoding(false,true).GetString(bytes);if(source.Length>0 && source[0]=='\uFEFF')source=source[1..];if(source.Contains('\0'))throw new InvalidDataException("Injected script contains a NUL character.");return source;}
@@ -768,7 +810,8 @@ internal sealed partial class ExtensionManager
             LoadScriptingRegistrations();if(contentScriptRegistrations.Count>=256 || ContentScriptCount(id)>=64)throw new InvalidOperationException("Content-script registration quota reached.");
             token=Guid.NewGuid().ToString("N");
             var script=new ConfiguredContentScript("registered:"+token,token,about,matches,runAt,allFrames,exclusions,includes,excludes,sources.ToArray(),[]);
-            var bytes=registrationUtf8.GetByteCount(JsonSerializer.Serialize(script));
+            var bytes=RegisteredBytes(script);
+            if(OwnerRegisteredBytes(id,scriptingRegistrations.Values)+bytes>MaximumOwnerRegisteredBytes)throw new InvalidOperationException("Registered content-script data of this extension exceeds 3 MiB.");
             if(contentScriptRegistrations.Values.Sum(value=>value.Bytes)+scriptingRegistrations.Values.Sum(value=>registrationUtf8.GetByteCount(JsonSerializer.Serialize(value.Script)))+bytes>MaximumRegisteredBytes)throw new InvalidOperationException("Registered content-script data exceeds8 MiB.");
             contentScriptRegistrations.Add(token,new(token,id,ownerDocumentId,script,bytes));
             try{BuildConfiguration(id,publish:false);}catch{contentScriptRegistrations.Remove(token);throw;}
@@ -899,11 +942,53 @@ internal sealed partial class ExtensionManager
         return Wildcard(rest[slash..],url.PathAndQuery);
     }
     internal static bool ScriptMatches(ExtensionContentScript script,string address)=>script.Matches.Any(pattern=>Matches(pattern,address)) && !(script.ExcludeMatches??[]).Any(pattern=>Matches(pattern,address)) && ((script.IncludeGlobs??[]).Length==0 || script.IncludeGlobs!.Any(pattern=>Wildcard(pattern,address,true))) && !(script.ExcludeGlobs??[]).Any(pattern=>Wildcard(pattern,address,true));
+    // Time grows with the address length, never with address times pattern: a
+    // website chooses the address and an extension chooses the pattern.
     private static bool Wildcard(string pattern,string value,bool question=false)
     {
-        int p=0,v=0,star=-1,retry=0;
-        while(v<value.Length){if(p<pattern.Length && (pattern[p]==value[v] || (question && pattern[p]=='?'))){p++;v++;}else if(p<pattern.Length && pattern[p]=='*'){star=p++;retry=v;}else if(star>=0){p=star+1;v=++retry;}else return false;}
-        while(p<pattern.Length && pattern[p]=='*')p++;return p==pattern.Length;
+        var first=pattern.IndexOf('*');if(first<0)return SegmentMatches(pattern,value,question);
+        var last=pattern.LastIndexOf('*');var start=first;var end=value.Length-(pattern.Length-last-1);
+        if(end<start || !SegmentMatches(pattern.AsSpan(0,first),value.AsSpan(0,first),question) || !SegmentMatches(pattern.AsSpan(last+1),value.AsSpan(end),question))return false;
+        // Between the outer stars, the leftmost place of each part is always enough.
+        for(var index=first+1;index<last;) {
+            var next=pattern.IndexOf('*',index);
+            if(next>index) {
+                var found=FindSegment(pattern.AsSpan(index,next-index),value.AsSpan(start,end-start),question);
+                if(found<0)return false;start+=found+next-index;
+            }
+            index=next+1;
+        }
+        return true;
+    }
+    private static bool SegmentMatches(ReadOnlySpan<char> segment,ReadOnlySpan<char> value,bool question)
+    {
+        if(segment.Length!=value.Length)return false;
+        for(var index=0;index<segment.Length;index++)if(segment[index]!=value[index] && !(question && segment[index]=='?'))return false;
+        return true;
+    }
+    private static int FindSegment(ReadOnlySpan<char> segment,ReadOnlySpan<char> value,bool question)
+    {
+        if(segment.Length>value.Length)return -1;
+        question=question && segment.Contains('?');
+        if(!question && segment.Length<=32)return value.IndexOf(segment,StringComparison.Ordinal);
+        // One bit for each position of the segment that matches up to here.
+        var words=(segment.Length+63)/64;var any=new ulong[words];var masks=new Dictionary<char,ulong[]>();
+        for(var index=0;index<segment.Length;index++) {
+            var bit=1UL<<(index&63);
+            if(question && segment[index]=='?'){any[index>>6]|=bit;continue;}
+            if(!masks.TryGetValue(segment[index],out var mask))masks[segment[index]]=mask=new ulong[words];
+            mask[index>>6]|=bit;
+        }
+        var state=new ulong[words];var final=1UL<<((segment.Length-1)&63);
+        for(var index=0;index<value.Length;index++) {
+            var mask=masks.GetValueOrDefault(value[index]);var carry=1UL;
+            for(var word=0;word<words;word++) {
+                var shifted=state[word]<<1|carry;carry=state[word]>>63;
+                state[word]=shifted&(any[word]|(mask==null?0UL:mask[word]));
+            }
+            if((state[words-1]&final)!=0)return index-segment.Length+1;
+        }
+        return -1;
     }
     private InstalledExtension ReadManifest(string directory,string id)
     {
@@ -917,14 +1002,17 @@ internal sealed partial class ExtensionManager
         string Required(string name)=>manifest.TryGetProperty(name,out var value) && value.ValueKind==JsonValueKind.String && value.GetString() is {Length:>0 and <=200} text ? text : throw new InvalidDataException("Missing/invalid manifest "+name+".");
         var name=Required("name");var version=Required("version");if(!manifest.TryGetProperty("manifest_version",out var mv) || !mv.TryGetInt32(out var manifestVersion) || manifestVersion is not (2 or 3))throw new InvalidDataException("Only Manifest V2/V3 packages can be inspected.");
         var unsupported=new List<string>();var permissions=Strings(manifest,"permissions");
+        // These are shown when the user is asked to allow access: no hidden characters.
+        static void Plain(IEnumerable<string> values){if(values.Any(HasHiddenCharacters))throw new InvalidDataException("A permission or website pattern contains hidden characters.");}
+        Plain(permissions);
         // Inspect actual packaged rules even while DNR remains unavailable.
         // Unsupported valid subsets stay disabled; malformed files never gain
         // authority just because a future runtime recognizes the manifest key.
         try{_=ReadDeclarativeHeaderManifest(files,manifest);}
         catch(NotSupportedException error){unsupported.Add("declarative_net_request: "+error.Message);}
         if(defaultLocale!=null && !runtimeCapabilities.Contains("internationalization"))unsupported.Add("internationalization runtime unavailable");
-        foreach(var permission in permissions)if(permission!="storage" && !ValidPattern(permission) && !runtimeCapabilities.Contains("permission:"+permission))unsupported.Add("permission: "+permission);
-        var hostPermissions=Strings(manifest,"host_permissions");foreach(var pattern in hostPermissions)if(!ValidPattern(pattern))unsupported.Add("host permission: "+pattern);
+        foreach(var permission in permissions)if(permission!="storage" && !DeclaredPattern(permission) && !runtimeCapabilities.Contains("permission:"+permission))unsupported.Add("permission: "+permission);
+        var hostPermissions=Strings(manifest,"host_permissions");Plain(hostPermissions);foreach(var pattern in hostPermissions)if(!DeclaredPattern(pattern))unsupported.Add("host permission: "+pattern);
         // A key set to null is absent (FF4). An empty object or list asks for
         // nothing where the key only adds things (rules, resources, overrides),
         // not where its mere presence adds UI (actions, sidebar, devtools page).
@@ -940,8 +1028,8 @@ internal sealed partial class ExtensionManager
         // Empty optional declarations carry no requested capability. Validate
         // their shape even when a runtime gate exists, but never merge them
         // into required permissions/host grants or imply a permission prompt.
-        var optionalPermissions=Strings(manifest,"optional_permissions");var optionalHosts=Strings(manifest,"optional_host_permissions");
-        if(optionalPermissions.Any(value=>value.Any(char.IsControl)) || optionalHosts.Any(value=>!ValidPattern(value) || value.Any(char.IsControl)))throw new InvalidDataException("Invalid optional permission declaration.");
+        var optionalPermissions=Strings(manifest,"optional_permissions");var optionalHosts=Strings(manifest,"optional_host_permissions");Plain(optionalPermissions);Plain(optionalHosts);
+        if(optionalPermissions.Any(value=>value.Any(char.IsControl)) || optionalHosts.Any(value=>!DeclaredPattern(value) || value.Any(char.IsControl)))throw new InvalidDataException("Invalid optional permission declaration.");
         if(optionalPermissions.Length!=0 && !runtimeCapabilities.Contains("manifest:optional_permissions"))unsupported.Add("optional_permissions");
         if(optionalHosts.Length!=0 && !runtimeCapabilities.Contains("manifest:optional_host_permissions"))unsupported.Add("optional_host_permissions");
         if(Present("page_action"))unsupported.Add("page_action");
@@ -1006,7 +1094,7 @@ internal sealed partial class ExtensionManager
         if(manifest.TryGetProperty("content_scripts",out var contentScripts)) {
             if(contentScripts.ValueKind!=JsonValueKind.Array || contentScripts.GetArrayLength()>64)throw new InvalidDataException("Invalid content script list.");
             foreach(var script in contentScripts.EnumerateArray()) {
-                var matches=Strings(script,"matches");if(matches.Length==0)throw new InvalidDataException("Content script has no matches.");
+                var matches=Strings(script,"matches");if(matches.Length==0)throw new InvalidDataException("Content script has no matches.");Plain(matches);
                 foreach(var pattern in matches)if(!ValidContentDeclaration(pattern))unsupported.Add("match pattern: "+pattern);
                 if(script.TryGetProperty("match_origin_as_fallback",out _))unsupported.Add("content_scripts.match_origin_as_fallback");
                 var matchAboutBlank=script.TryGetProperty("match_about_blank",out var matchBlank) && matchBlank.GetBoolean();
@@ -1024,7 +1112,7 @@ internal sealed partial class ExtensionManager
                 var runAt=script.TryGetProperty("run_at",out var run) ? run.GetString()??"" : "document_idle";
                 if(runAt is not ("document_start" or "document_end" or "document_idle"))unsupported.Add("run_at: "+runAt);
                 var js=Strings(script,"js").Select(NormalizeResourcePath).ToArray();var css=Strings(script,"css").Select(NormalizeResourcePath).ToArray();foreach(var file in js.Concat(css))files.Require(file);
-                var excludes=Strings(script,"exclude_matches");foreach(var pattern in excludes)if(!ValidContentDeclaration(pattern))unsupported.Add("exclude match pattern: "+pattern);
+                var excludes=Strings(script,"exclude_matches");Plain(excludes);foreach(var pattern in excludes)if(!ValidContentDeclaration(pattern))unsupported.Add("exclude match pattern: "+pattern);
                 scripts.Add(new(matches,js,css,runAt,allFrames,excludes,Strings(script,"include_globs"),Strings(script,"exclude_globs"),world,matchAboutBlank));
             }
         }
@@ -1055,7 +1143,7 @@ internal sealed partial class ExtensionManager
     }
     private static string ManifestResourceReference(PackageFiles files,string relative)
     {
-        if(relative.Length>2048 || relative.Any(character=>character<' '))throw new InvalidDataException("Invalid manifest resource URL.");
+        if(relative.Length>2048 || relative.Any(char.IsControl))throw new InvalidDataException("Invalid manifest resource URL.");
         var suffix=relative.IndexOfAny(['?','#']);var path=NormalizeResourcePath(suffix>=0 ? relative[..suffix] : relative);
         files.Require(path);return path+(suffix>=0 ? relative[suffix..] : "");
     }
@@ -1070,13 +1158,31 @@ internal sealed partial class ExtensionManager
         }
         return result;
     }
+    // Control, format (such as text direction), line and paragraph separators.
+    internal static bool HasHiddenCharacters(string value)
+    {
+        foreach(var rune in value.EnumerateRunes())
+            if(Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator)return true;
+        return false;
+    }
     private static string[] Strings(JsonElement element,string property)
     {
         if(!element.TryGetProperty(property,out var value))return [];
         if(value.ValueKind!=JsonValueKind.Array || value.GetArrayLength()>256)throw new InvalidDataException("Invalid "+property+" array.");
         return value.EnumerateArray().Select(item=>item.ValueKind==JsonValueKind.String && item.GetString() is {Length:>0 and <=2048} text ? text : throw new InvalidDataException("Invalid "+property+" item.")).ToArray();
     }
+    // Unbracketed IPv6 matches no address and the web process refuses it.
     private static bool ValidPattern(string pattern)
+    {
+        if(!DeclaredPattern(pattern))return false;
+        if(pattern=="<all_urls>")return true;
+        var start=pattern.IndexOf("://",StringComparison.Ordinal)+3;var host=pattern[start..pattern.IndexOf('/',start)];
+        return !host.Contains(':') || host.StartsWith('[') && host.EndsWith(']');
+    }
+    // The form older versions accepted: an installed package or a saved script
+    // that has such a pattern still loads, but the pattern gives no access.
+    private static bool DeclaredPattern(string pattern)
     {
         if(pattern=="<all_urls>")return true;
         var split=pattern.IndexOf("://",StringComparison.Ordinal);if(split<0 || pattern[..split] is not ("http" or "https" or "*"))return false;
@@ -1087,7 +1193,7 @@ internal sealed partial class ExtensionManager
     // Retain those declarations for inspection; they grant no host/injection
     // authority. isAllowedFileSchemeAccess remains false until a real native
     // file-document grant and user-facing control are implemented.
-    private static bool ValidContentDeclaration(string pattern)=>ValidPattern(pattern) || pattern is "file:///*" or "file://*/*";
+    private static bool ValidContentDeclaration(string pattern)=>DeclaredPattern(pattern) || pattern is "file:///*" or "file://*/*";
     // Manifest/getURL resources use extension-root semantics: /js/a.js and
     // ./js/a.js refer to package/js/a.js. This is deliberately NOT the ZIP
     // entry validator: absolute or dot-prefixed ZIP members remain rejected.
@@ -1095,7 +1201,7 @@ internal sealed partial class ExtensionManager
     // root, not permission to read a directory or arbitrary local filesystem.
     internal static string NormalizeResourcePath(string relative)
     {
-        if(relative==null || relative.Length>2048 || relative.Contains('\\') || relative.Contains(':') || relative.Any(character=>character<' ') || relative.StartsWith("//",StringComparison.Ordinal))throw new InvalidDataException("Unsafe extension resource path.");
+        if(relative==null || relative.Length>2048 || relative.Contains('\\') || relative.Contains(':') || relative.Any(char.IsControl) || relative.StartsWith("//",StringComparison.Ordinal))throw new InvalidDataException("Unsafe extension resource path.");
         if(relative.StartsWith('/'))relative=relative[1..];
         while(relative.StartsWith("./",StringComparison.Ordinal))relative=relative[2..];
         if(relative is "" or ".")return "";
@@ -1142,13 +1248,17 @@ internal sealed partial class ExtensionManager
     }
     private string PackagePath(string id)=>Path.Combine(packages,id);
     private static bool IsId(string id)=>id.Length==32 && id.All(Uri.IsHexDigit);
-    private void Save()
+    // Growth stops short of the limit, so that later small changes, such as
+    // turning an extension off, can always be saved.
+    private const int MaximumRegistryBytes=1024*1024,RegistryReserveBytes=64*1024;
+    private static readonly JsonSerializerOptions registryJson=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
+    private void Save(bool grows=false)
     {
-        var contents=JsonSerializer.Serialize(installed.Select(value=>value with {Enabled=wantedEnabled.GetValueOrDefault(value.Id),InstallState=unsavedInstallStates.Contains(value.Id)?null:installStates.GetValueOrDefault(value.Id),ToolbarPinned=toolbarPins.GetValueOrDefault(value.Id,true),ReceiptRequired=RequiresReceipt(value.Id)?true:null}).ToArray(),new JsonSerializerOptions {WriteIndented=true});
+        var contents=JsonSerializer.Serialize(installed.Select(value=>value with {Enabled=wantedEnabled.GetValueOrDefault(value.Id),InstallState=unsavedInstallStates.Contains(value.Id)?null:installStates.GetValueOrDefault(value.Id),ToolbarPinned=toolbarPins.GetValueOrDefault(value.Id,true),ReceiptRequired=RequiresReceipt(value.Id)?true:null}).ToArray(),registryJson);
         // Never publish a registry that this same host refuses at next launch.
         // Metadata adds escaped strings too; measure the complete UTF-8 view
         // before publication so the caller's in-memory rollback stays valid.
-        if(Encoding.UTF8.GetByteCount(contents)>1024*1024)throw new InvalidDataException("Extension registry exceeds its 1 MiB limit.");
+        if(Encoding.UTF8.GetByteCount(contents)>(grows?MaximumRegistryBytes-RegistryReserveBytes:MaximumRegistryBytes))throw new InvalidDataException("Extension registry exceeds its 1 MiB limit.");
         AtomicWrite(registry,contents);
     }
     private static void AtomicWrite(string path,string contents)

@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <winhttp.h>
+#include <bcrypt.h>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -153,7 +154,7 @@ struct Extension {std::string id;Ref world;std::vector<Script> scripts;std::stri
 struct Registration {std::string id,role,urlPrefix,epoch;int tabId=-1,windowId=-1;};
 struct UserTab {int tabId,windowId;int nextFrame=0;std::unordered_map<Ref,int> childFrames;};
 struct Document {
-    std::string id,pageId,frameId,documentId,role,epoch;Ref page,frame,world;Mutable context,request,match,run,result,registeredRun,views=nullptr;
+    std::string id,pageId,frameId,documentId,role,epoch;Ref page=nullptr,frame=nullptr,world=nullptr;Mutable context=nullptr,request=nullptr,match=nullptr,run=nullptr,result=nullptr,registeredRun=nullptr,views=nullptr,deliver=nullptr;
     int tabId=-1,windowId=-1,browserFrameId=0;bool mainFrame=false;
     std::string grantId,navigationId,nativeIdentity,nativeMetadata;
     std::string registrationId;
@@ -163,11 +164,19 @@ struct Document {
     // revocation still destroys both active and sealed records.
     Ref windowExtension=nullptr;bool cachedWindow=false;
     std::unordered_set<std::string> executedScripts;
-    ~Document(){if(windowExtension)WKRelease(windowExtension);if(context)JSGlobalContextRelease(context);}
+    // The native map is keyed by function address. Root each function while it
+    // is a key, so a collected address is never reused by another document.
+    std::vector<Ref> rooted;
+    ~Document(){for(auto value:rooted)JSValueUnprotect(context,value);if(windowExtension)WKRelease(windowExtension);if(context)JSGlobalContextRelease(context);if(frame)WKRelease(frame);}
 };
 static std::vector<Extension> extensions;
 static std::unordered_map<Mutable,Document*> functions;
 static std::vector<std::unique_ptr<Document>> documents;
+// Script can remove documents. Keep the ID across any call that may run script
+// and look the record up again; never keep the pointer or a vector iterator.
+static Document* findDocument(const std::string& documentId){for(auto& doc:documents)if(doc->documentId==documentId)return doc.get();return nullptr;}
+struct FrameLease {Ref value;explicit FrameLease(Ref frame):value(frame?WKRetain(frame):nullptr){}~FrameLease(){if(value)WKRelease(value);}FrameLease(const FrameLease&)=delete;FrameLease& operator=(const FrameLease&)=delete;};
+struct ContextLease {Mutable value;explicit ContextLease(Ref context):value(JSGlobalContextRetain(const_cast<Mutable>(context))){}~ContextLease(){JSGlobalContextRelease(value);}ContextLease(const ContextLease&)=delete;ContextLease& operator=(const ContextLease&)=delete;};
 static std::unordered_map<Ref,std::string> pages,frames;
 static std::unordered_map<Ref,Ref> framePages;
 static std::unordered_map<Ref,Registration> registrations;
@@ -225,8 +234,15 @@ static void revokeStyles(Ref page,const std::string& id);
 static void styleMessage(Ref page,const std::string& name,Ref data);
 static Ref scriptCompleted(Ref ctx,Mutable function,Mutable,size_t count,const Ref arguments[],Ref*);
 static uint64_t nextToken=0;
-static const std::string processToken=std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+"-";
-static std::string token(char kind){return processToken+kind+std::to_string(++nextToken);}
+// Random, so another web process cannot guess the identifiers of this one.
+static const std::string& processToken(){
+    static const std::string value=[]{
+        unsigned char bytes[16];if(BCryptGenRandom(nullptr,bytes,sizeof(bytes),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)throw std::runtime_error("No system random numbers");
+        std::string text;for(auto byte:bytes){text+="0123456789abcdef"[byte>>4];text+="0123456789abcdef"[byte&15];}return text+"-";
+    }();
+    return value;
+}
+static std::string token(char kind){return processToken()+kind+std::to_string(++nextToken);}
 static void appendPreparedScripts(Mutable descriptor);
 static bool prepareCreation(Mutable,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,Ref,Ref,const void*);
 static void willInjectCreation(Ref,Ref,Ref,const void*);
@@ -483,7 +499,8 @@ static void configure(Ref data) {
         }
     }catch(...){for(auto& extension:next)if(extension.world)WKRelease(extension.world);JSGlobalContextRelease(ctx);throw;}
     JSGlobalContextRelease(ctx);
-    for(auto& old:extensions)if(!std::any_of(next.begin(),next.end(),[&](const Extension& current){return current.id==old.id && current.world==old.world;}))for(auto& page:pages){revokeStyles(page.first,old.id);cancelScripts(page.first,nullptr,&old.id);revokeDocuments(page.first,nullptr,&old.id);}
+    std::vector<Ref> livePages;for(const auto& page:pages)livePages.push_back(page.first);
+    for(auto& old:extensions)if(!std::any_of(next.begin(),next.end(),[&](const Extension& current){return current.id==old.id && current.world==old.world;}))for(auto page:livePages){revokeStyles(page,old.id);cancelScripts(page,nullptr,&old.id);revokeDocuments(page,nullptr,&old.id);}
     extensions.swap(next);
     configuredOwner=incomingOwner;configuredOwnerGeneration=incomingOwnerGeneration;configuredGeneration=incomingGeneration;configuredPlan=incomingPlan;
     // Changed source/filter configuration invalidates pending MAIN triggers
@@ -511,6 +528,7 @@ static bool matches(const std::string& pattern,const std::string& url) {
     auto p=wide(pattern);auto split=p.find(L"://");if(split==std::wstring::npos)return false;auto scheme=p.substr(0,split);auto rest=p.substr(split+3);auto slash=rest.find(L'/');if(slash==std::wstring::npos)return false;
     if(scheme!=L"*" && scheme!=std::wstring(parts.lpszScheme,parts.dwSchemeLength))return false;
     auto host=rest.substr(0,slash),actual=std::wstring(parts.lpszHostName,parts.dwHostNameLength);
+    if(actual.find(L':')!=std::wstring::npos && actual.front()!=L'[')actual=L"["+actual+L"]";
     std::transform(host.begin(),host.end(),host.begin(),towlower);std::transform(actual.begin(),actual.end(),actual.begin(),towlower);
     if(host!=L"*" && host!=actual){if(host.rfind(L"*.",0)!=0)return false;auto suffix=host.substr(1);if(actual!=host.substr(2) && (actual.size()<=suffix.size() || actual.compare(actual.size()-suffix.size(),suffix.size(),suffix)!=0))return false;}
     auto path=std::wstring(parts.lpszUrlPath,parts.dwUrlPathLength);if(path.empty())path=L"/";
@@ -585,8 +603,10 @@ static void identifyFrame(Ref page,Ref frame){
     }
 }
 static FrameState& trackFrame(Ref page,Ref frame,bool clearedGlobal=false){
-    auto identity=nativeIdentity(page,frame);
+    FrameLease frameLease(frame);auto identity=nativeIdentity(page,frame);
     auto context=WKBundleFrameGetJavaScriptContextForWorld(frame,WKBundleScriptWorldNormalWorld());if(!context)throw std::runtime_error("Remote or inaccessible frame");
+    // The context getter can reenter; never record a frame that was removed.
+    if(WKBundleFrameGetPage(frame)!=page)throw std::runtime_error("Frame was removed");
     auto found=frameStates.find(frame);
     if(found==frameStates.end() || clearedGlobal || found->second.normalContext!=context || found->second.nativeIdentity!=identity){
         if(found!=frameStates.end())retireFrame(found->second);
@@ -606,7 +626,7 @@ static bool authorized(Document& document,Ref ctx) {
     const auto expectedFrame=document.frame,page=document.page,world=document.world;
     const auto expectedContext=document.context;const auto expectedNativeIdentity=document.nativeIdentity;const auto id=document.id,role=document.role,epoch=document.epoch,grantId=document.grantId,navigationId=document.navigationId,registrationId=document.registrationId;const auto registrationAbout=document.registrationAboutBlank;
     auto frame=WKBundleFrameForJavaScriptContext(ctx);if(frame!=expectedFrame)return false;
-    struct FrameLease{Ref value;~FrameLease(){WKRelease(value);}} frameLease{WKRetain(frame)};
+    FrameLease frameLease(frame);
     if(!nativeIdentityCurrent(page,frame,expectedNativeIdentity,role!="content"))return false;
     if(WKBundleFrameGetJavaScriptContextForWorld(frame,world)!=expectedContext || !nativeIdentityCurrent(page,frame,expectedNativeIdentity,role!="content"))return false;
     auto extension=extensionFor(id);if(!extension)return false;
@@ -633,15 +653,23 @@ static std::string endpoint(const Document& doc) {
 static void revokeMainScriptRunners(Ref page,Ref frame,const std::string* id,Ref world) {
     for(auto item=mainScriptRunners.begin();item!=mainScriptRunners.end();){auto& binding=*item->second;if(binding.page==page && (!frame || binding.frame==frame) && (!id || binding.id==*id) && (!world || binding.world==world))item=mainScriptRunners.erase(item);else ++item;}
 }
+template<class Match> static void retireDocuments(Match match) {
+    // Detach every record from the live lists before any engine call or release.
+    std::vector<std::unique_ptr<Document>> retired;
+    for(auto item=documents.begin();item!=documents.end();) {
+        if(!match(**item)){++item;continue;}
+        auto doc=item->get();for(auto function:{doc->request,doc->match,doc->run,doc->result,doc->registeredRun,doc->views})if(auto found=functions.find(function);found!=functions.end() && found->second==doc)functions.erase(found);
+        retired.push_back(std::move(*item));item=documents.erase(item);
+    }
+    for(auto& doc:retired) {
+        auto name=WKStringCreateWithUTF8CString("FluentExtensions.PageGone"),body=WKStringCreateWithUTF8CString(endpoint(*doc).c_str());
+        WKBundlePagePostMessage(doc->page,name,body);
+        WKRelease(body);WKRelease(name);
+    }
+}
 static void revokeDocuments(Ref page,Ref frame,const std::string* id,Ref world,bool preserveCached,Ref exactWindow) {
     if(!exactWindow)revokeMainScriptRunners(page,frame,id,world);
-    for(auto item=documents.begin();item!=documents.end();) {
-        auto& doc=**item;if(doc.page!=page || (frame && doc.frame!=frame) || (id && doc.id!=*id) || (world && doc.world!=world) || (preserveCached && doc.cachedWindow) || (exactWindow && doc.windowExtension!=exactWindow)){++item;continue;}
-        functions.erase(doc.request);functions.erase(doc.match);functions.erase(doc.run);functions.erase(doc.result);functions.erase(doc.registeredRun);functions.erase(doc.views);
-        auto name=WKStringCreateWithUTF8CString("FluentExtensions.PageGone"),body=WKStringCreateWithUTF8CString(endpoint(doc).c_str());
-        if(doc.role=="content")WKBundlePostMessage(bundle,name,body);else WKBundlePagePostMessage(doc.page,name,body);
-        WKRelease(body);WKRelease(name);item=documents.erase(item);
-    }
+    retireDocuments([&](const Document& doc){return doc.page==page && (!frame || doc.frame==frame) && (!id || doc.id==*id) && (!world || doc.world==world) && (!preserveCached || !doc.cachedWindow) && (!exactWindow || doc.windowExtension==exactWindow);});
 }
 static void windowDisconnected(Ref page,Ref extension,const void*) {
     // WebCore calls this only from DOMWindowExtension::suspendForBackForwardCache.
@@ -697,7 +725,7 @@ static Ref bridge(Ref ctx,Mutable function,Mutable,size_t count,const Ref argume
             return selected->second;
         };
         auto doc=current();const auto role=doc->role;const auto frame=doc->frame,sourcePage=doc->page;
-        struct FrameLease{Ref value;~FrameLease(){WKRelease(value);}} frameLease{WKRetain(frame)};
+        FrameLease frameLease(frame);
         // Reserved view metadata is emitted only by an actual current native
         // private root. A JS method name/argument cannot claim main-frame status.
         if(method=="extension.registerView" || method=="extension.getViewsInventory" || method.rfind("downloads.",0)==0){
@@ -738,8 +766,11 @@ static Ref bridge(Ref ctx,Mutable function,Mutable,size_t count,const Ref argume
 static Ref shouldInject(Ref ctx,Mutable function,Mutable,size_t count,const Ref arguments[],Ref*) {
     try {
     auto found=functions.find(function);if(found==functions.end() || count!=1 || (JSValueGetType(ctx,arguments[0])!=4 && JSValueGetType(ctx,arguments[0])!=3))return JSValueMakeBoolean(ctx,false);
-    auto& doc=*found->second;auto extension=extensionFor(doc.id);auto script=extension?scriptFor(*extension,ctx,arguments[0]):nullptr;
-    bool allowed=script && script->world=="ISOLATED" && authorized(doc,ctx) && matchesFrame(*script,doc.frame,*extension);
+    const auto documentId=found->second->documentId,id=found->second->id;
+    if(!authorized(*found->second,ctx))return JSValueMakeBoolean(ctx,false);
+    found=functions.find(function);if(found==functions.end() || found->second->documentId!=documentId || found->second->context!=ctx)return JSValueMakeBoolean(ctx,false);
+    auto extension=extensionFor(id);auto script=extension?scriptFor(*extension,ctx,arguments[0]):nullptr;
+    bool allowed=script && script->world=="ISOLATED" && matchesFrame(*script,found->second->frame,*extension);
     return JSValueMakeBoolean(ctx,allowed);
     }catch(...){return JSValueMakeBoolean(ctx,false);}
 }
@@ -750,11 +781,20 @@ static Ref sourceString(const std::string& source) {
     auto characters=wide(source);if(!source.empty() && characters.empty())return nullptr;
     return JSStringCreateWithCharacters(reinterpret_cast<const uint16_t*>(characters.data()),characters.size());
 }
-static bool evaluate(Ref ctx,const std::string& source) {
-    auto text=sourceString(source);if(!text)return false;Ref error=nullptr;JSEvaluateScript(ctx,text,nullptr,nullptr,1,&error);JSStringRelease(text);
+static Ref evaluateValue(Ref ctx,const std::string& source) {
+    auto text=sourceString(source);if(!text)return nullptr;Ref error=nullptr;auto value=JSEvaluateScript(ctx,text,nullptr,nullptr,1,&error);JSStringRelease(text);
     // Exception names/messages are package-controlled and may contain secrets.
     if(error)status("Extension resource evaluation failed (JavaScript exception)");
-    return !error;
+    return error?nullptr:value;
+}
+static bool evaluate(Ref ctx,const std::string& source) {return evaluateValue(ctx,source)!=nullptr;}
+// Manifest CSS goes through the engine's extension style interface, which the
+// website cannot see. The DOM element remains only for an engine without it.
+static bool addContentStyle(Ref frame,Ref world,Ref context,const std::string& id,const std::string& css);
+static void insertContentStyle(Ref frame,Ref world,Ref ctx,const std::string& id,const std::string& css) {
+    if(css.empty() || addContentStyle(frame,world,ctx,id,css))return;
+    status("Extension content CSS used the page style fallback");
+    evaluate(ctx,"(()=>{const style=document.createElement('style');style.textContent="+quote(css)+";const mount=()=>{const root=document.head||document.documentElement;if(!root)return false;root.appendChild(style);return true;};if(!mount()){const observer=new MutationObserver(()=>{if(mount())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}})()");
 }
 static bool evaluateMainSource(Ref ctx,const std::string& source) {
     // The configuration string is length-bearing. A package source may contain
@@ -780,7 +820,7 @@ static bool currentMainScript(Mutable function,const std::string& bindingId,Ref 
             && extension && extension->world==world && extension->mainRevision==revision && nativeIdentityCurrent(page,frame,identity);
     };
     if(WKBundleFrameForJavaScriptContext(ctx)!=frame)return false;
-    struct FrameLease{Ref value;~FrameLease(){WKRelease(value);}} frameLease{WKRetain(frame)};
+    FrameLease frameLease(frame);
     if(!live())return false;
     if(WKBundleFrameGetJavaScriptContextForWorld(frame,world)!=ctx || !live())return false;
     if(WKBundleFrameGetJavaScriptContextForWorld(frame,WKBundleScriptWorldNormalWorld())!=normal || !live())return false;
@@ -796,12 +836,12 @@ static Ref runMainScript(Ref ctx,Mutable function,Mutable,size_t count,const Ref
         if(key.size()>128 || !currentMainScript(function,bindingId,ctx,key,nullptr,&script))return JSValueMakeBoolean(ctx,false);
         found=mainScriptRunners.find(function);if(found==mainScriptRunners.end())return JSValueMakeBoolean(ctx,false);
         if(found->second->executedScripts.contains(key))return JSValueMakeBoolean(ctx,true);
-        found->second->executedScripts.insert(key);const auto normal=found->second->normalContext;
-        struct ContextLease{Mutable value;~ContextLease(){JSGlobalContextRelease(value);}} isolatedLease{JSGlobalContextRetain(const_cast<Mutable>(ctx))},normalLease{JSGlobalContextRetain(normal)};
+        found->second->executedScripts.insert(key);const auto normal=found->second->normalContext;const auto frame=found->second->frame,world=found->second->world;const auto id=found->second->id;
+        ContextLease isolatedLease(ctx),normalLease(normal);
         bool success=true;
-        // CSS retains its existing DOM insertion semantics. It never acquires
-        // a package resource principal merely because the JS world is MAIN.
-        for(auto& css:script.css){if(!currentMainScript(function,bindingId,ctx,key,&script))return JSValueMakeBoolean(ctx,false);evaluate(ctx,"(()=>{const style=document.createElement('style');style.textContent="+quote(css)+";const mount=()=>{const root=document.head||document.documentElement;if(!root)return false;root.appendChild(style);return true;};if(!mount()){const observer=new MutationObserver(()=>{if(mount())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}})()");}
+        // CSS never acquires a package resource principal merely because the
+        // JS world is MAIN.
+        for(auto& css:script.css){if(!currentMainScript(function,bindingId,ctx,key,&script))return JSValueMakeBoolean(ctx,false);insertContentStyle(frame,world,ctx,id,css);}
         for(auto& source:script.js){
             if(!currentMainScript(function,bindingId,ctx,key,&script))return JSValueMakeBoolean(ctx,false);
             // Direct native evaluation preserves top-level bindings. No eval,
@@ -814,20 +854,25 @@ static Ref runMainScript(Ref ctx,Mutable function,Mutable,size_t count,const Ref
 }
 static void installMainScriptRunner(Ref page,Ref frame,Ref world,const std::string& id) {
     if(!pages.count(page) || !userTabs.count(page) || registrations.count(page))return;
-    auto context=WKBundleFrameGetJavaScriptContextForWorld(frame,world);if(!context)return;
-    auto& state=trackFrame(page,frame);auto navigation=state.navigationId;auto normal=state.normalContext;
+    FrameLease frameLease(frame);auto context=WKBundleFrameGetJavaScriptContextForWorld(frame,world);if(!context)return;
+    ContextLease contextLease(context);auto& state=trackFrame(page,frame);auto navigation=state.navigationId;auto normal=state.normalContext;
     auto extension=extensionFor(id);if(!extension || extension->world!=world)return;
     for(auto& pair:mainScriptRunners)if(pair.second->page==page && pair.second->frame==frame && pair.second->world==world && pair.second->context==context && pair.second->navigationId==navigation)return;
-    if(mainScriptRunners.size()>=2048)throw std::runtime_error("MAIN script binding limit exceeded");
+    if(mainScriptRunners.size()>=2048 || std::count_if(mainScriptRunners.begin(),mainScriptRunners.end(),[&](const auto& pair){return pair.second->page==page;})>=1024)throw std::runtime_error("MAIN script binding limit exceeded");
     auto binding=std::make_unique<MainScriptRunner>();binding->id=id;binding->bindingId=token('b');binding->revision=extension->mainRevision;binding->navigationId=navigation;
     binding->nativeIdentity=nativeIdentity(page,frame);binding->page=page;binding->frame=frame;binding->world=world;binding->context=JSGlobalContextRetain(context);binding->normalContext=normal;
     auto name=JSStringCreateWithUTF8CString("__fluentExtensionRunMainScript");auto function=JSObjectMakeFunctionWithCallback(context,name,runMainScript);Ref error=nullptr;
+    if(!function){JSStringRelease(name);throw std::runtime_error("Could not create private MAIN trigger");}
+    JSValueProtect(context,function);binding->function=function;
     // ReadOnly|DontEnum|DontDelete in the pinned JSC header. This private
     // isolated-world function has no source/code parameter and is also rooted
     // while native state references its object pointer.
     JSObjectSetProperty(context,JSContextGetGlobalObject(context),name,function,2|4|8,&error);JSStringRelease(name);
     if(error)throw std::runtime_error("Could not install private MAIN trigger");
-    JSValueProtect(context,function);binding->function=function;mainScriptRunners.emplace(function,std::move(binding));
+    // The property write can run script. Do not bind a frame that has changed.
+    auto current=frameStates.find(frame);auto owner=extensionFor(id);
+    if(!pages.count(page) || WKBundleFrameGetPage(frame)!=page || current==frameStates.end() || current->second.navigationId!=navigation || !owner || owner->world!=world)throw std::runtime_error("Document changed during MAIN trigger installation");
+    mainScriptRunners.emplace(function,std::move(binding));
 }
 static Ref runScript(Ref ctx,Mutable function,Mutable,size_t count,const Ref arguments[],Ref*) {
     try {
@@ -842,12 +887,16 @@ static Ref runScript(Ref ctx,Mutable function,Mutable,size_t count,const Ref arg
         auto script=*selected;
         if(doc.executedScripts.contains(script.key))return JSValueMakeBoolean(ctx,true);
         if(!script.registrationId.empty()){
-            if(doc.registrationId.empty()){doc.registrationId=script.registrationId;doc.registrationAboutBlank=script.matchAboutBlank;doc.navigationId=trackFrame(doc.page,doc.frame).navigationId;}
+            if(doc.registrationId.empty()){
+                const auto navigation=trackFrame(doc.page,doc.frame).navigationId;
+                found=functions.find(function);if(found==functions.end() || found->second->documentId!=documentId || found->second->context!=ctx)return JSValueMakeBoolean(ctx,false);
+                found->second->registrationId=script.registrationId;found->second->registrationAboutBlank=script.matchAboutBlank;found->second->navigationId=navigation;
+            }
             // A process can still have an older configuration in its queue.
             // The UI owner must accept this exact active registration before
             // code runs. This also binds upgrades of an existing script world.
-            auto check="(()=>{const r=JSON.parse(__fluentExtensionRequest('runtime.registrationReady',"+quote("{\"registrationId\":"+quote(script.registrationId)+"}")+"));if(!r.ok)throw new Error('Content script registration was revoked');})()";
-            if(!evaluate(ctx,check))return JSValueMakeBoolean(ctx,false);
+            CreationParser reply(privateHostCall(ctx,found->second->request,"runtime.registrationReady","{\"registrationId\":"+quote(script.registrationId)+"}"));
+            auto ok=property(reply.context,reply.root,"ok");if(JSValueGetType(reply.context,ok)!=2 || !JSValueToBoolean(reply.context,ok))return JSValueMakeBoolean(ctx,false);
         }
         auto currentBinding=[&](){
             auto current=functions.find(function);if(current==functions.end() || current->second->documentId!=documentId || current->second->context!=ctx)return false;
@@ -857,12 +906,12 @@ static Ref runScript(Ref ctx,Mutable function,Mutable,size_t count,const Ref arg
         if(!currentBinding())return JSValueMakeBoolean(ctx,false);
         found=functions.find(function);if(found==functions.end())return JSValueMakeBoolean(ctx,false);
         found->second->executedScripts.insert(script.key);
-        auto page=found->second->page,frame=found->second->frame;auto id=found->second->id,navigation=found->second->navigationId;
-        struct ContextLease{Mutable value;~ContextLease(){JSGlobalContextRelease(value);}} lease{JSGlobalContextRetain(const_cast<Mutable>(ctx))};
+        auto page=found->second->page,frame=found->second->frame,world=found->second->world;auto id=found->second->id,navigation=found->second->navigationId;
+        ContextLease lease(ctx);
         // Evaluate the original installed resource directly in its isolated
         // context. A JS eval/string wrapper would change top-level semantics
         // and could inherit the website's unsafe-eval restriction.
-        for(auto& css:script.css){if(!currentBinding())return JSValueMakeBoolean(ctx,false);evaluate(ctx,"(()=>{const style=document.createElement('style');style.textContent="+quote(css)+";const mount=()=>{const root=document.head||document.documentElement;if(!root)return false;root.appendChild(style);return true;};if(!mount()){const observer=new MutationObserver(()=>{if(mount())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}})()");}
+        for(auto& css:script.css){if(!currentBinding())return JSValueMakeBoolean(ctx,false);insertContentStyle(frame,world,ctx,id,css);}
         bool success=true;for(auto& source:script.js){if(!currentBinding())return JSValueMakeBoolean(ctx,false);success=evaluate(ctx,source) && success;}
         if(!currentBinding())return JSValueMakeBoolean(ctx,false);
         // A document-start listener is usable after its synchronous initializer,
@@ -2105,8 +2154,10 @@ const nativeMessagingEvent=message=>{
     if(privileged){addEventListener('error',event=>reportOwnedError('error',event));addEventListener('unhandledrejection',event=>reportOwnedError('unhandledrejection',event));for(const method of ['error','trace']){const original=console[method].bind(console);console[method]=(...args)=>{reportOwnedError('console.'+method);return original(...args);};}}
     Object.defineProperty(globalThis,'browser',{value:api,writable:true,configurable:true});
     Object.defineProperty(globalThis,'chrome',{value:api,writable:true,configurable:true});
+    return globalThis.__fluentExtensionDeliver;
 })())JS";
 static void installDocument(Ref page,Ref frame,Ref world,const std::string& id,const std::string& role,const std::string& epoch,const std::string& grantId="",const std::string& navigationId="",const std::string& registrationId="",bool registrationAbout=false) {
+    FrameLease frameLease(frame);
     if(role!="content"){
         auto found=registrations.find(page);if(found==registrations.end())throw std::runtime_error("Owned page registration is absent");const auto record=found->second;
         if(record.id!=id || record.role!=role || record.epoch!=epoch || !ownedRegistrationCurrent(page,frame,record))throw std::runtime_error("Owned page logical identity differs from native creation");
@@ -2117,11 +2168,13 @@ static void installDocument(Ref page,Ref frame,Ref world,const std::string& id,c
     // active install nor get relabelled with the new Document's identity/grants.
     auto existing=[&](){for(auto& doc:documents)if(doc->page==page && doc->frame==frame && doc->world==world && !doc->cachedWindow && doc->nativeIdentity==identity){if(doc->grantId.empty() && !grantId.empty()){doc->grantId=grantId;doc->navigationId=navigationId;}if(doc->registrationId.empty() && !registrationId.empty()){doc->registrationId=registrationId;doc->registrationAboutBlank=registrationAbout;}return true;}return false;};
     if(existing())return;
-    if(documents.size()>=2048)throw std::runtime_error("Extension document limit exceeded");
-    auto context=WKBundleFrameGetJavaScriptContextForWorld(frame,world);if(!context)return;if(existing())return;
+    // One page with many frames must not use up the whole process's records.
+    auto full=[&](){return documents.size()>=2048 || std::count_if(documents.begin(),documents.end(),[&](const auto& doc){return doc->page==page;})>=1024;};
+    if(full())throw std::runtime_error("Extension document limit exceeded");
+    auto context=WKBundleFrameGetJavaScriptContextForWorld(frame,world);if(!context)return;ContextLease contextLease(context);if(existing())return;
     if(!nativeIdentityCurrent(page,frame,identity,role!="content"))throw std::runtime_error("Document changed during world acquisition");
     if(!frames.count(frame))frames[frame]=token('f');
-    auto doc=std::make_unique<Document>();doc->nativeIdentity=identity;doc->nativeMetadata=nativeCreationJSON(page,frame,role!="content");doc->id=id;doc->role=role;doc->epoch=epoch;doc->page=page;doc->frame=frame;doc->world=world;doc->context=JSGlobalContextRetain(context);
+    auto doc=std::make_unique<Document>();doc->nativeIdentity=identity;doc->nativeMetadata=nativeCreationJSON(page,frame,role!="content");doc->id=id;doc->role=role;doc->epoch=epoch;doc->page=page;doc->frame=WKRetain(frame);doc->world=world;doc->context=JSGlobalContextRetain(context);
     if(role=="content"){
         doc->windowExtension=WKBundleDOMWindowExtensionCreate(frame,world);
         if(!doc->windowExtension || WKBundleDOMWindowExtensionGetFrame(doc->windowExtension)!=frame || WKBundleDOMWindowExtensionGetScriptWorld(doc->windowExtension)!=world)
@@ -2129,8 +2182,8 @@ static void installDocument(Ref page,Ref frame,Ref world,const std::string& id,c
     }
     doc->pageId=pages.at(page);doc->frameId=frames.at(frame);doc->documentId=token('d');
     doc->mainFrame=WKBundleFrameIsMainFrame(frame);doc->grantId=grantId;doc->navigationId=navigationId;doc->registrationId=registrationId;doc->registrationAboutBlank=registrationAbout;
+    if(role=="content" && doc->navigationId.empty() && userTabs.count(page))doc->navigationId=trackFrame(page,frame).navigationId;
     if(role=="content")if(auto tab=userTabs.find(page);tab!=userTabs.end()) {
-        if(doc->navigationId.empty())doc->navigationId=trackFrame(page,frame).navigationId;
         doc->tabId=tab->second.tabId;doc->windowId=tab->second.windowId;
         if(!doc->mainFrame){auto& children=tab->second.childFrames;if(!children.count(frame)){if(tab->second.nextFrame==std::numeric_limits<int>::max())throw std::runtime_error("Frame identifier limit");children[frame]=++tab->second.nextFrame;}doc->browserFrameId=children.at(frame);}
     }
@@ -2141,7 +2194,9 @@ static void installDocument(Ref page,Ref frame,Ref world,const std::string& id,c
         // binding, while retaining their own frame/document identity.
         if(binding.id==id && binding.role==role && binding.epoch==epoch){doc->tabId=binding.tabId;doc->windowId=binding.windowId;}
     }
-    auto install=[&](const char* key,JSCallback callback){auto name=JSStringCreateWithUTF8CString(key);auto function=JSObjectMakeFunctionWithCallback(context,name,callback);Ref error=nullptr;JSObjectSetProperty(context,JSContextGetGlobalObject(context),name,function,1|2|4,&error);JSStringRelease(name);if(error)throw std::runtime_error("Could not install extension bridge");return function;};
+    auto install=[&](const char* key,JSCallback callback){auto name=JSStringCreateWithUTF8CString(key);auto function=JSObjectMakeFunctionWithCallback(context,name,callback);if(!function){JSStringRelease(name);throw std::runtime_error("Could not create extension bridge");}JSValueProtect(context,function);doc->rooted.push_back(function);
+        // ReadOnly|DontEnum|DontDelete: script cannot redefine or delete these.
+        Ref error=nullptr;JSObjectSetProperty(context,JSContextGetGlobalObject(context),name,function,2|4|8,&error);JSStringRelease(name);if(error)throw std::runtime_error("Could not install extension bridge");return function;};
     doc->request=install("__fluentExtensionRequest",bridge);doc->match=install("__fluentExtensionShouldInject",shouldInject);doc->run=install("__fluentExtensionRunScript",runScript);doc->result=install("__fluentExtensionScriptCompleted",scriptCompleted);doc->registeredRun=install("__fluentExtensionRunRegisteredScripts",runRegisteredScripts);
     if(role!="content" && doc->mainFrame)doc->views=install("__fluentExtensionGetViewsV1",getPrivateViews);
     auto roleName=JSStringCreateWithUTF8CString("__fluentExtensionRole"),roleText=JSStringCreateWithUTF8CString(role.c_str());Ref roleError=nullptr;
@@ -2153,14 +2208,23 @@ static void installDocument(Ref page,Ref frame,Ref world,const std::string& id,c
     auto localeName=JSStringCreateWithUTF8CString("__fluentExtensionLocale");Ref localeError=nullptr;
     JSObjectSetProperty(context,JSContextGetGlobalObject(context),localeName,localeValue,2|4,&localeError);JSStringRelease(localeName);
     if(localeError)throw std::runtime_error("Could not install extension locale data");
+    // A property that already exists as an accessor runs its setter in the writes
+    // above, which can remove or replace this frame. Check again to publish.
+    auto attached=[&](){auto known=frames.find(frame);return pages.count(page) && known!=frames.end() && known->second==doc->frameId && WKBundleFrameGetPage(frame)==page;};
+    if(!attached() || WKBundleFrameGetJavaScriptContextForWorld(frame,world)!=context || !attached() || !nativeIdentityCurrent(page,frame,identity,role!="content"))throw std::runtime_error("Document changed during bridge installation");
+    if(existing())return;if(full())throw std::runtime_error("Extension document limit exceeded");
+    const auto documentId=doc->documentId;const auto privateRoot=role!="content" && doc->mainFrame;const auto initial=copyViewDocument(*doc);
     auto pointer=doc.get();functions[doc->request]=pointer;functions[doc->match]=pointer;functions[doc->run]=pointer;functions[doc->result]=pointer;functions[doc->registeredRun]=pointer;if(doc->views)functions[doc->views]=pointer;documents.push_back(std::move(doc));
-    if(role!="content" && pointer->mainFrame){
-        const auto initial=copyViewDocument(*pointer);
-        struct ContextLease{Mutable value;~ContextLease(){JSGlobalContextRelease(value);}} lease{JSGlobalContextRetain(context)};
-        registerPrivateViewRoot(context,initial.request);currentViewDocument(initial,context);
-    }
-    if(!evaluate(context,bootstrap))status("Extension API bootstrap failed for "+id);
-    else if(role=="background" && !evaluate(context,backgroundFetchBootstrap))status("Background fetch bootstrap failed for "+id);
+    bool ready=false;
+    try{
+        if(privateRoot){registerPrivateViewRoot(context,initial.request);currentViewDocument(initial,context);}
+        // Keep the delivery function natively; event() never reads the global.
+        auto deliver=evaluateValue(context,bootstrap);
+        if(deliver && JSValueGetType(context,deliver)==5)if(auto current=findDocument(documentId)){JSValueProtect(context,deliver);current->rooted.push_back(deliver);current->deliver=const_cast<Mutable>(deliver);ready=true;}
+    }catch(...){retireDocuments([&](const Document& value){return value.documentId==documentId;});throw;}
+    // Without its bootstrap a document has no usable API and must not stay live.
+    if(!ready){retireDocuments([&](const Document& value){return value.documentId==documentId;});status("Extension API bootstrap failed for "+id);return;}
+    if(role=="background" && !evaluate(context,backgroundFetchBootstrap))status("Background fetch bootstrap failed for "+id);
     else if(role=="background" && !evaluate(context,backgroundXhrBootstrap))status("Background XHR bootstrap failed for "+id);
     else status("Extension document ready "+id+" role="+role);
 }
@@ -2217,8 +2281,9 @@ static bool signalScriptReady(Ref page,Ref frame,const std::string& id,const std
     Document* current=nullptr;for(auto& candidate:documents)if(candidate->page==page && candidate->frame==frame && candidate->id==id && candidate->documentId==documentId && candidate->context==context){current=candidate.get();break;}
     // authorized() can query/create a world and revoke an old binding. Never
     // dereference the candidate after it; recheck the frame generation as well.
-    if(!current || !authorized(*current,context) || !sameGeneration())return false;
-    return evaluate(context,"__fluentExtensionRequest('runtime.contentReady','null')");
+    if(!current)return false;const auto request=current->request;
+    if(!authorized(*current,context) || !sameGeneration())return false;
+    try{privateHostCall(context,request,"runtime.contentReady","null");return true;}catch(...){return false;}
 }
 static void pumpScripts(Ref page){
     std::vector<std::string> keys;for(auto& pair:scriptOperations)if(pair.second.page==page)keys.push_back(pair.first);
@@ -2233,8 +2298,10 @@ static void pumpScripts(Ref page){
             current->second.targets[index].started=true;
             installDocument(page,target.frame,extension->world,id,"content","",grant,target.navigationId);
             Document* document=nullptr;for(auto& candidate:documents)if(candidate->page==page && candidate->frame==target.frame && candidate->id==id){document=candidate.get();break;}
-            if(!document || !authorized(*document,document->context))throw std::runtime_error("Script world unavailable");
-            const auto documentId=document->documentId;auto context=JSGlobalContextRetain(document->context);current=scriptOperations.find(key);if(current==scriptOperations.end()){JSGlobalContextRelease(context);continue;}current->second.targets[index].documentId=documentId;
+            if(!document)throw std::runtime_error("Script world unavailable");
+            const auto documentId=document->documentId;ContextLease contextLease(document->context);
+            if(!authorized(*document,contextLease.value) || !findDocument(documentId))throw std::runtime_error("Script world unavailable");
+            auto context=JSGlobalContextRetain(contextLease.value);current=scriptOperations.find(key);if(current==scriptOperations.end()){JSGlobalContextRelease(context);continue;}current->second.targets[index].documentId=documentId;
             Ref result=nullptr;bool failed=false;
             // Evaluate files independently and in declaration order. A combined
             // string would alter lexical scopes and the last script's result.
@@ -2286,10 +2353,16 @@ static bool executionReady(Ref page,Ref frame,const std::string& id,const std::s
         auto allowed=property(response.context,response.root,"ok");return JSValueGetType(response.context,allowed)==2 && JSValueToBoolean(response.context,allowed);
     }catch(...){return false;}
 }
-static void enumerateFrames(Ref frame,std::vector<Ref>& result,unsigned depth=0){
-    if(!frame || depth>32 || result.size()>=64)throw std::runtime_error("Incomplete or excessive frame tree");result.push_back(frame);
-    auto children=WKBundleFrameCopyChildFrames(frame);if(!children)throw std::runtime_error("Incomplete child frame tree");
-    try{auto count=WKArrayGetSize(children);if(count>64)throw std::runtime_error("Excessive child frame tree");for(size_t i=0;i<count;i++)enumerateFrames(WKArrayGetItemAtIndex(children,i),result,depth+1);}catch(...){WKRelease(children);throw;}WKRelease(children);
+// Frames are retained: tracking one can reenter and remove another. The website
+// controls this tree, so a large one is cut short, nearest frames first, instead
+// of failing the whole injection.
+struct FrameTree {std::vector<Ref> values;void add(Ref frame){values.push_back(frame);WKRetain(frame);}FrameTree()=default;~FrameTree(){for(auto frame:values)WKRelease(frame);}FrameTree(const FrameTree&)=delete;FrameTree& operator=(const FrameTree&)=delete;};
+static void enumerateFrames(Ref main,FrameTree& result){
+    constexpr size_t maximum=1024;if(!main)throw std::runtime_error("Main frame is inaccessible");result.add(main);
+    for(size_t index=0;index<result.values.size() && result.values.size()<maximum;index++){
+        auto children=WKBundleFrameCopyChildFrames(result.values[index]);if(!children)continue;
+        try{const auto count=WKArrayGetSize(children);for(size_t i=0;i<count && result.values.size()<maximum;i++)if(auto child=WKArrayGetItemAtIndex(children,i))result.add(child);}catch(...){WKRelease(children);throw;}WKRelease(children);
+    }
 }
 #include "ExtensionStyles.h"
 #include "BrowserAutofill.h"
@@ -2428,9 +2501,16 @@ static void injectionMessage(Ref page,const std::string& name,Ref data){
             auto selectedFrameType=JSValueGetType(parser,property(parser,selection,"frameId"));auto idsValue=property(parser,selection,"frameIds");const auto hasIds=JSValueGetType(parser,idsValue)!=0 && JSValueGetType(parser,idsValue)!=1;
             if(((all || hasIds) && selectedFrameType!=0 && selectedFrameType!=1) || (all && hasIds))throw std::runtime_error("Combined injection frame selectors are invalid");
             std::unordered_set<int> selectedIds;if(hasIds){auto list=object(parser,idsValue);auto idsCount=length(parser,list,64);if(!idsCount)throw std::runtime_error("No requested frame IDs");for(unsigned i=0;i<idsCount;i++){auto value=JSObjectGetPropertyAtIndex(parser,list,i,nullptr);Ref error=nullptr;auto number=JSValueToNumber(parser,value,&error);if(error || JSValueGetType(parser,value)!=3 || !(number>=0 && number<=std::numeric_limits<int>::max()) || number!=static_cast<int>(number) || !selectedIds.insert(static_cast<int>(number)).second)throw std::runtime_error("Invalid or duplicate injection frame ID");}}else if(!all)selectedIds.insert(frameId);
-            std::vector<Ref> tree;if(!all && selectedIds.size()==1 && selectedIds.count(0)){auto main=WKBundlePageGetMainFrame(page);if(!main)throw std::runtime_error("Main frame is inaccessible");tree.push_back(main);}else enumerateFrames(WKBundlePageGetMainFrame(page),tree);std::string framesJson="[";
-            size_t selected=0;
-            for(auto frame:tree){identifyFrame(page,frame);auto number=frameNumber(page,frame);if(!all && !selectedIds.count(number))continue;auto& state=trackFrame(page,frame);auto url=frameUrl(frame);if(!about && (url=="about:blank" || url=="about:srcdoc") && all)continue;
+            // Named frames are looked up directly, whatever the size of the tree.
+            FrameTree tree;auto main=WKBundlePageGetMainFrame(page);if(!main)throw std::runtime_error("Main frame is inaccessible");
+            if(all)enumerateFrames(main,tree);else for(auto selectedId:selectedIds){
+                Ref frame=selectedId==0?main:nullptr;if(!frame)for(const auto& child:userTabs.at(page).childFrames)if(child.second==selectedId){frame=child.first;break;}
+                if(!frame || WKBundleFrameGetPage(frame)!=page)throw std::runtime_error("No matching accessible injection frame");tree.add(frame);
+            }
+            std::string framesJson="[";size_t selected=0,skipped=0;
+            for(auto frame:tree.values)try{
+                if(selected>=64 || WKBundleFrameGetPage(frame)!=page){++skipped;continue;}
+                identifyFrame(page,frame);auto number=frameNumber(page,frame);if(!all && !selectedIds.count(number))continue;const auto state=trackFrame(page,frame);auto url=frameUrl(frame);if(!about && (url=="about:blank" || url=="about:srcdoc") && all)continue;
                 auto effective=effectiveUrl(frame,about);
                 // Snapshot actual native identifiers alongside adapter handles.
                 // The UI channel reauthenticates these at execution, after any
@@ -2439,10 +2519,11 @@ static void injectionMessage(Ref page,const std::string& name,Ref data){
                 {CreationParser identity(nativeCreationJSON(page,frame,false));NativeJSONReadLock lock(identity);
                     nativeFrame=optionalText(identity.context,identity.root,"targetFrameId");nativeDocument=optionalText(identity.context,identity.root,"targetDocumentId");nativeGeneration=optionalText(identity.context,identity.root,"targetGeneration");}
                 if(nativeFrame.empty() || nativeDocument.empty() || nativeGeneration.empty())throw std::runtime_error("No current native injection document");
-                ++selected;if(framesJson.size()>1)framesJson+=",";
-                auto parent=WKBundleFrameGetParentFrame(frame);framesJson+="{\"frameId\":"+quote(frames.at(frame))+",\"navigationId\":"+quote(state.navigationId)+",\"nativeFrameId\":"+quote(nativeFrame)+",\"nativeDocumentId\":"+quote(nativeDocument)+",\"nativeGeneration\":"+quote(nativeGeneration)+",\"browserFrameId\":"+std::to_string(number)+",\"url\":"+quote(url)+",\"effectiveUrl\":"+quote(effective)+",\"phase\":"+quote(state.phase==0?"document_start":state.phase==1?"document_end":"document_idle")+",\"isMainFrame\":"+(number==0?"true":"false");
-                if(parent && frames.count(parent))framesJson+=",\"parentFrameId\":"+quote(frames.at(parent));framesJson+="}";
-            }
+                auto parent=WKBundleFrameGetParentFrame(frame);std::string entry="{\"frameId\":"+quote(frames.at(frame))+",\"navigationId\":"+quote(state.navigationId)+",\"nativeFrameId\":"+quote(nativeFrame)+",\"nativeDocumentId\":"+quote(nativeDocument)+",\"nativeGeneration\":"+quote(nativeGeneration)+",\"browserFrameId\":"+std::to_string(number)+",\"url\":"+quote(url)+",\"effectiveUrl\":"+quote(effective)+",\"phase\":"+quote(state.phase==0?"document_start":state.phase==1?"document_end":"document_idle")+",\"isMainFrame\":"+(number==0?"true":"false");
+                if(parent && frames.count(parent))entry+=",\"parentFrameId\":"+quote(frames.at(parent));entry+="}";
+                ++selected;if(framesJson.size()>1)framesJson+=",";framesJson+=entry;
+            }catch(...){if(!all || WKBundleFrameIsMainFrame(frame))throw;++skipped;}
+            if(skipped)status("Extension injection skipped "+std::to_string(skipped)+" frame(s)");
             if(!selected || (!all && selected!=selectedIds.size()))throw std::runtime_error("No matching accessible injection frame or incomplete selection");framesJson+="]";
             postJson(responseName.c_str(),"{\"operationId\":"+quote(operation)+",\"id\":"+quote(id)+",\"pageId\":"+quote(pages.at(page))+",\"complete\":true,\"frames\":"+framesJson+"}");JSGlobalContextRelease(parser);return;
         }
@@ -2466,6 +2547,7 @@ static void injectionMessage(Ref page,const std::string& name,Ref data){
     }
 }
 static void cleared(Ref page,Ref frame,Ref world,const void*) {
+    FrameLease frameLease(frame);
     try {
         if(!registrations.count(page) && !bootstrapCreationPage(page))return;
         auto url=frameUrl(frame);
@@ -2524,18 +2606,28 @@ static void finished(Ref,Ref,Ref*,const void*);
 static void loaded(Ref,Ref,Ref*,const void*);
 static void removed(Ref,Ref,Ref*,const void*);
 static void willInjectCreation(Ref page,Ref frame,Ref world,const void*){
-    if(!injectingCreationFrames.insert(frame).second)return;
+    FrameLease frameLease(frame);if(!injectingCreationFrames.insert(frame).second)return;
     struct Guard{Ref frame;~Guard(){injectingCreationFrames.erase(frame);}} guard{frame};
+    bool bound=false;
     try{
-        if(!bootstrapCreationPage(page))return;auto identity=nativeIdentity(page,frame);trackFrame(page,frame);
+        if(!bootstrapCreationPage(page))return;bound=true;auto identity=nativeIdentity(page,frame);trackFrame(page,frame);
         if(world==WKBundleScriptWorldNormalWorld())return;
         for(auto& extension:extensions)if(extension.world==world){
+            // Installation can reenter configuration. Copy, then look up again.
+            const auto id=extension.id;
             auto script=std::find_if(extension.scripts.begin(),extension.scripts.end(),[&](const Script& candidate){return candidate.world=="ISOLATED" && matchesFrame(candidate,frame,extension);});
-            if(script!=extension.scripts.end())installDocument(page,frame,world,extension.id,"content","","","",script->registrationId,script->matchAboutBlank);
-            if(std::any_of(extension.scripts.begin(),extension.scripts.end(),[&](const Script& candidate){return candidate.world=="MAIN" && matchesFrame(candidate,frame,extension);}))installMainScriptRunner(page,frame,world,extension.id);
+            if(script!=extension.scripts.end()){const auto registration=script->registrationId;const auto about=script->matchAboutBlank;installDocument(page,frame,world,id,"content","","","",registration,about);}
+            auto current=extensionFor(id);
+            if(current && current->world==world && std::any_of(current->scripts.begin(),current->scripts.end(),[&](const Script& candidate){return candidate.world=="MAIN" && matchesFrame(candidate,frame,*current);}))installMainScriptRunner(page,frame,world,id);
             if(!nativeIdentityCurrent(page,frame,identity))throw std::runtime_error("Initial document changed during bootstrap");break;
         }
-    }catch(...){WKBundlePageRetireExtensionCreationBindingV1(page);nativePageBindings.erase(page);status("Initial native extension bootstrap denied; page recreation required");}
+    }catch(...){
+        // The website chooses frame URLs and counts, so a failure in one frame
+        // must not end the page's binding. Deny this frame only, as long as the
+        // page binding itself still has the current owner and generation.
+        if(bound)try{if(bootstrapCreationPage(page)){revokeDocuments(page,frame,nullptr,world,true);status("Extension scripts denied for one frame");return;}}catch(...){}
+        WKBundlePageRetireExtensionCreationBindingV1(page);nativePageBindings.erase(page);status("Initial native extension bootstrap denied; page recreation required");
+    }
 }
 static bool prepareCreation(Mutable descriptor,uint64_t nativePageID,uint64_t tabID,uint64_t windowID,uint64_t ownerGeneration,uint64_t configurationGeneration,Ref owner,Ref plan,const void*){
     (void)nativePageID;
@@ -2547,10 +2639,17 @@ static bool prepareCreation(Mutable descriptor,uint64_t nativePageID,uint64_t ta
     }catch(...){status("Complete initial script plan rejected");return false;}
 }
 static void finished(Ref page,Ref frame,Ref*,const void*) {
-    try {if(userTabs.count(page)){auto& state=trackFrame(page,frame);state.phase=std::max(state.phase,1);pumpScripts(page);}if(!WKBundleFrameIsMainFrame(frame))return;for(auto& doc:documents)if(doc->page==page && doc->frame==frame && doc->role!="content")evaluate(doc->context,"__fluentExtensionRequest('runtime.ready','null')");}catch(...){status("Owned extension-page readiness notification failed");}
+    FrameLease frameLease(frame);
+    try {
+        const auto mainFrame=WKBundleFrameIsMainFrame(frame);
+        if(userTabs.count(page)){auto& state=trackFrame(page,frame);state.phase=std::max(state.phase,1);pumpScripts(page);}if(!mainFrame)return;
+        // A call can run script that removes documents. Copy the IDs first.
+        std::vector<std::string> owned;for(const auto& doc:documents)if(doc->page==page && doc->frame==frame && doc->role!="content")owned.push_back(doc->documentId);
+        for(const auto& documentId:owned)if(auto doc=findDocument(documentId)){ContextLease lease(doc->context);const auto request=doc->request;privateHostCall(lease.value,request,"runtime.ready","null");}
+    }catch(...){status("Owned extension-page readiness notification failed");}
 }
-static void loaded(Ref page,Ref frame,Ref*,const void*) {try{if(userTabs.count(page)){trackFrame(page,frame).phase=2;pumpScripts(page);}}catch(...){status("Dynamic injection phase update failed");}}
-static void removed(Ref page,Ref frame,Ref*,const void*) {if(auto state=frameStates.find(frame);state!=frameStates.end())retireFrame(state->second);cancelScripts(page,frame);revokeDocuments(page,frame);frameStates.erase(frame);framePages.erase(frame);frames.erase(frame);if(auto tab=userTabs.find(page);tab!=userTabs.end())tab->second.childFrames.erase(frame);}
+static void loaded(Ref page,Ref frame,Ref*,const void*) {FrameLease frameLease(frame);try{if(userTabs.count(page)){trackFrame(page,frame).phase=2;pumpScripts(page);}}catch(...){status("Dynamic injection phase update failed");}}
+static void removed(Ref page,Ref frame,Ref*,const void*) {FrameLease frameLease(frame);if(auto state=frameStates.find(frame);state!=frameStates.end())retireFrame(state->second);cancelScripts(page,frame);revokeDocuments(page,frame);frameStates.erase(frame);framePages.erase(frame);frames.erase(frame);if(auto tab=userTabs.find(page);tab!=userTabs.end())tab->second.childFrames.erase(frame);}
 static void created(Ref,Ref page,const void*) {
     try{
     if(!pages.count(page))pages[page]=token('p');const auto ordinaryPrepared=bootstrapCreationPage(page);WindowLoaderV1 client{};client.base.version=1;client.callbacks[4]=reinterpret_cast<void*>(finished);client.callbacks[5]=reinterpret_cast<void*>(loaded);client.callbacks[11]=reinterpret_cast<void*>(removed);client.callbacks[14]=reinterpret_cast<void*>(cleared);client.callbacks[23]=reinterpret_cast<void*>(windowDisconnected);client.callbacks[24]=reinterpret_cast<void*>(windowReconnected);client.callbacks[25]=reinterpret_cast<void*>(windowDestroyed);if(!ordinaryPrepared)WKBundlePageSetPageLoaderClient(page,&client.base);
@@ -2596,14 +2695,14 @@ static void event(Ref data,Ref targetPage=nullptr) {
         // native vector across reentrant script execution.
         std::vector<std::string> selected;for(auto& doc:documents)if((!targetPage || doc->page==targetPage) && doc->id==id && (page.empty() || doc->pageId==page) && (frame.empty() || doc->frameId==frame) && (document.empty() || doc->documentId==document))selected.push_back(doc->documentId);
         for(auto& selectedId:selected) {
-            Document* doc=nullptr;for(auto& candidate:documents)if(candidate->documentId==selectedId){doc=candidate.get();break;}
-            if(!doc)continue;
+            auto doc=findDocument(selectedId);if(!doc)continue;ContextLease lease(doc->context);const auto context=lease.value;
             const auto fetchResult=messageType=="background.fetch.result" || messageType.rfind("background.xhr.",0)==0;
             if(fetchResult && (doc->role!="background" || !doc->mainFrame || backgroundFetchAuthority(*doc)!=optionalText(parser,root,"nativeAuthorityKey")))continue;
-            if(!authorized(*doc,doc->context))continue;
-            doc=nullptr;for(auto& candidate:documents)if(candidate->documentId==selectedId){doc=candidate.get();break;}
-            if(!doc)continue;
-            auto source=JSStringCreateWithUTF8CString(json.c_str());auto argument=JSValueMakeFromJSONString(doc->context,source);JSStringRelease(source);auto fn=object(doc->context,property(doc->context,JSContextGetGlobalObject(doc->context),"__fluentExtensionDeliver"));Ref error=nullptr;JSObjectCallAsFunction(doc->context,fn,nullptr,1,&argument,&error);
+            if(!authorized(*doc,context))continue;
+            doc=findDocument(selectedId);if(!doc || doc->context!=context || !doc->deliver)continue;const auto deliver=doc->deliver;
+            // From here on use only the retained context, never the record.
+            auto source=JSStringCreateWithUTF8CString(json.c_str());auto argument=JSValueMakeFromJSONString(context,source);JSStringRelease(source);if(!argument)continue;
+            Ref error=nullptr;JSObjectCallAsFunction(context,deliver,nullptr,1,&argument,&error);
         }
         JSGlobalContextRelease(parser);
     }catch(...){JSGlobalContextRelease(parser);throw;}
@@ -2615,11 +2714,17 @@ static void updateOptionalHosts(Ref data,bool initial=false){
     auto parser=JSGlobalContextCreate(nullptr);try{
         auto json=wkText(data);if(json.size()>1024*1024)throw std::runtime_error("Optional host command exceeds quota");auto text=JSStringCreateWithUTF8CString(json.c_str());auto parsed=JSValueMakeFromJSONString(parser,text);JSStringRelease(text);if(!parsed)throw std::runtime_error("Invalid optional host command");
         auto root=object(parser,parsed);if(!initial)requireCurrentCreationOwner(parser,root);auto id=valueText(parser,property(parser,root,"id"));if(id.size()!=32 || !std::all_of(id.begin(),id.end(),[](unsigned char value){return std::isxdigit(value)!=0;}))throw std::runtime_error("Invalid optional host owner");
-        auto hosts=strings(parser,root,"hosts");for(const auto& pattern:hosts){
-            if(pattern.size()>2048 || std::any_of(pattern.begin(),pattern.end(),[](unsigned char value){return value<32 || value==127;}))throw std::runtime_error("Invalid optional host pattern");
-            auto split=pattern.find("://");if(split==std::string::npos || (pattern.substr(0,split)!="http" && pattern.substr(0,split)!="https" && pattern.substr(0,split)!="*"))throw std::runtime_error("Optional hosts support HTTP(S) only");
-            const auto rest=pattern.substr(split+3);const auto slash=rest.find('/');if(slash==std::string::npos || slash==0 || rest.substr(0,slash).find_first_of("@?# \\:")!=std::string::npos)throw std::runtime_error("Invalid optional host authority");
-        }
+        // Leave out an unusable pattern, which grants nothing, instead of failing
+        // the command: that would also drop the removal of other hosts.
+        auto usable=[](const std::string& pattern){
+            // The browser's limit counts UTF-16 units, not UTF-8 bytes.
+            const auto characters=wide(pattern).size();if(!characters || characters>2048 || std::any_of(pattern.begin(),pattern.end(),[](unsigned char value){return value<32 || value==127;}))return false;
+            auto split=pattern.find("://");if(split==std::string::npos || (pattern.substr(0,split)!="http" && pattern.substr(0,split)!="https" && pattern.substr(0,split)!="*"))return false;
+            const auto rest=pattern.substr(split+3);const auto slash=rest.find('/');if(slash==std::string::npos || slash==0)return false;const auto host=rest.substr(0,slash);
+            if(host.front()=='[')return host.size()>2 && host.back()==']' && host.find(':')!=std::string::npos && host.substr(1,host.size()-2).find_first_not_of("0123456789abcdefABCDEF:.")==std::string::npos;
+            return host.find_first_of("@?# \\:")==std::string::npos;
+        };
+        auto hosts=strings(parser,root,"hosts");if(std::erase_if(hosts,[&](const std::string& pattern){return !usable(pattern);}))status("Unusable optional host pattern ignored");
         if(auto extension=extensionFor(id)){
             const auto removed=std::any_of(extension->optionalHostMatches.begin(),extension->optionalHostMatches.end(),[&](const std::string& old){return std::find(hosts.begin(),hosts.end(),old)==hosts.end();});extension->optionalHostMatches=std::move(hosts);
             if(removed){std::vector<Ref> affected;for(const auto& page:pages)affected.push_back(page.first);for(auto page:affected)cancelScripts(page,nullptr,&id);}
@@ -2655,19 +2760,23 @@ static void initializeConfiguration(Ref data){
     // while existing renderers receive the same updates on the browser channel.
     CreationParser parser(wkText(data));
     if(optionalText(parser.context,parser.root,"kind")!="fluent-extension-state-v1"){configure(data);return;}
+    // Applied on every exit. If the plan below fails, requests are still held
+    // for the listeners and denied, never loaded unfiltered.
+    auto interested=property(parser.context,parser.root,"requestInterests");
+    struct Interests{bool enabled;~Interests(){try{setRequestInterests(enabled);}catch(...){}}} interests{JSValueGetType(parser.context,interested)==2 && JSValueToBoolean(parser.context,interested)};
     auto plan=property(parser.context,parser.root,"plan");if(JSValueGetType(parser.context,plan)!=4)throw std::runtime_error("Missing immutable creator plan");
     auto exactPlan=valueText(parser.context,plan);if(exactPlan.size()>32*1024*1024)throw std::runtime_error("Creator plan exceeds limit");
     auto planText=WKStringCreateWithUTF8CString(exactPlan.c_str());try{configure(planText);}catch(...){WKRelease(planText);throw;}WKRelease(planText);
     auto apply=[&](const char* key,bool hosts){
         auto list=object(parser.context,property(parser.context,parser.root,key));auto count=length(parser.context,list,64);
-        for(unsigned index=0;index<count;index++){
+        // One extension's bad row must not affect the other extensions.
+        for(unsigned index=0;index<count;index++)try{
             Ref error=nullptr;auto item=JSObjectGetPropertyAtIndex(parser.context,list,index,nullptr);auto serialized=JSValueCreateJSONString(parser.context,item,0,&error);if(error || !serialized)throw std::runtime_error("Invalid initial extension state");
             std::string json;try{json=jsText(serialized);}catch(...){JSStringRelease(serialized);throw;}JSStringRelease(serialized);
             auto text=WKStringCreateWithUTF8CString(json.c_str());try{if(hosts)updateOptionalHosts(text,true);else updateRegisteredScripts(text,true);}catch(...){WKRelease(text);throw;}WKRelease(text);
-        }
+        }catch(...){status("Initial state of one extension rejected");}
     };
-    apply("optionalHosts",true);apply("registeredScripts",false);
-    auto interested=property(parser.context,parser.root,"requestInterests");if(JSValueGetType(parser.context,interested)==2)setRequestInterests(JSValueToBoolean(parser.context,interested));
+    for(auto hosts:{true,false})try{apply(hosts?"optionalHosts":"registeredScripts",hosts);}catch(...){status("Initial extension state rejected");}
 }
 static void receivedToPage(Ref,Ref page,Ref name,Ref data,const void*) {
     if(wkText(name)=="FluentExtensions.Event"){try{event(data,page);}catch(...){status("Targeted extension event rejected");}return;}

@@ -145,7 +145,7 @@ public sealed partial class MainWindow
                     body.Children.Add(Label("Choose where an address-bar search goes when you press Enter."));
                     var settings=owner.Settings;var engines=owner.SearchEngines;
                     var choices=new[]{new SearchProviderChoice("None",null,"No search provider — addresses only"),new("DuckDuckGo",null,"DuckDuckGo"),new("Google",null,"Google"),new("Bing",null,"Bing"),new("Brave",null,"Brave Search")}
-                        .Concat(engines.Records.Select(value=>new SearchProviderChoice("Custom",value.Id,value.Definition.Name))).ToArray();
+                        .Concat(engines.Records.Select(value=>new SearchProviderChoice("Custom",value.Id,CustomEngineLabel(value.Definition)))).ToArray();
                     var search=new ComboBox{Header="Search provider",ItemsSource=choices,SelectedItem=choices.FirstOrDefault(value=>value.Provider==settings.SearchProvider && value.Id==settings.CustomSearchEngineId),HorizontalAlignment=HorizontalAlignment.Stretch};interactive.Add(search);body.Children.Add(search);initialFocus=search;
                     body.Children.Add(Label("Continue saves your selection. You can change this or add a custom search engine in Settings. Nothing is searched while you type."));
                     var expectedSettings=settings;
@@ -213,7 +213,7 @@ public sealed partial class MainWindow
                     body.Children.Add(SetupChoiceContent("Profile",profiles.CurrentEntry.Name));
                     var searchLabel=owner.Settings.SearchProvider switch{
                         "None"=>"Addresses only",
-                        "Custom"=>owner.SearchEngines.Records.FirstOrDefault(value=>value.Id==owner.Settings.CustomSearchEngineId)?.Definition.Name??"Custom search engine",
+                        "Custom"=>owner.SearchEngines.Records.FirstOrDefault(value=>value.Id==owner.Settings.CustomSearchEngineId) is {} engine?CustomEngineLabel(engine.Definition):"Custom search engine",
                         "Brave"=>"Brave Search",
                         _=>owner.Settings.SearchProvider
                     };
@@ -271,6 +271,8 @@ public sealed partial class MainWindow
         }
     }
 
+    // An imported engine chooses its own name, so always show where searches go.
+    private static string CustomEngineLabel(SearchEngineDefinition engine)=>DisplayText.Clean(engine.Name)+" — "+SearchTemplate.Authority(engine.Template);
     private static StackPanel SetupChoiceContent(string title,string description)
     {
         var content=new StackPanel{Spacing=4};content.Children.Add(new TextBlock{Text=title,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});

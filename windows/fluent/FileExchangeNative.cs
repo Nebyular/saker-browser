@@ -10,6 +10,7 @@ internal static class FileWK
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void Policy(IntPtr page,IntPtr response,IntPtr listener,IntPtr userData,IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void BecameDownload(IntPtr page,IntPtr navigation,IntPtr download,IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void ContextDownload(IntPtr page,IntPtr download,IntPtr info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] [return:MarshalAs(UnmanagedType.I1)] internal delegate bool Redirect(IntPtr download,IntPtr response,IntPtr request,IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr Destination(IntPtr download,IntPtr response,IntPtr suggested,IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void DataWritten(IntPtr download,long bytes,long total,long expected,IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void DownloadSignal(IntPtr download,IntPtr info);

@@ -74,7 +74,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 if(desired.ValueKind!=JsonValueKind.String || desired.GetString() is not ("default" or "default_public_and_private_interfaces" or "default_public_interface_only" or "disable_non_proxied_udp"))throw new ArgumentException("Invalid WebRTC IP handling policy.");
             }else if(desired.ValueKind is not (JsonValueKind.True or JsonValueKind.False))throw new ArgumentException("Expected a Boolean privacy value.");
         }
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many pending extension operations.");
+        RequirePendingSpace(sender);
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};var copied=details.Clone();var revision=Volatile.Read(ref privacyRevision);
         // Preferences can update existing native pages. Never re-enter WebKit
         // while its injected bundle is waiting for synchronous host IPC.

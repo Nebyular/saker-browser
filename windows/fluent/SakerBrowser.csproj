@@ -55,11 +55,11 @@
     <Exec Command="&quot;$(NativeBuildPowerShell)&quot; -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)\..\scripts\build-extension-adapter.ps1&quot;" />
   </Target>
   <!-- A schema 3 SakerUpdates.json needs a helper that reads schema 3. Allow-list of approved schema 3
-       capable helpers (lower-case SHA-256, ';'-separated): R10 92ddc8ed... Add a later helper here only
+       capable helpers (lower-case SHA-256, ';'-separated): R11 43cae446... Add a later helper here only
        after it is reviewed. Older helpers (R7, R8) read only schema 2 and would break every update; R9
        has the 0.1.1 version floor and would refuse the 0.1.0 releases, so it is not listed. -->
   <PropertyGroup>
-    <SakerSchema3UpdateHelpers>92ddc8edd76f7c2a9033c204e0f7e6cb2393f54f46e9e8d799a7c75f983f1af5</SakerSchema3UpdateHelpers>
+    <SakerSchema3UpdateHelpers>43cae446c2f2d9cf9f755836bb86f4e5ba8a92b3d1dc4dab0f0eb4b78e45f419</SakerSchema3UpdateHelpers>
   </PropertyGroup>
   <Target Name="CheckUpdateHelperTrustSchema" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' And Exists('Assets\SakerUpdates.json')">
     <PropertyGroup>

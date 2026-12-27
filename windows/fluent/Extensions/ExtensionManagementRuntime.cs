@@ -21,7 +21,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         var enabled=Boolean(args,"enabled")??throw new ArgumentException("Expected an add-on enabled state.");
         var target=manager.ResolveManagedTheme(owner,id);
         if(!userGesture)throw new UnauthorizedAccessException("Changing an installed theme requires a user action.");
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many pending extension operations.");
+        RequirePendingSpace(sender);
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName="management.setEnabled"};
         // Management mutations can revoke background pages and apply native
         // presentation. Never perform them inside synchronous bundle IPC.

@@ -126,12 +126,14 @@ internal sealed class ExtensionLocaleCatalog
     {
         var manifest=JsonNode.Parse(raw.GetRawText()) as JsonObject??throw new InvalidDataException("Invalid manifest.");
         var manifestBudget=Encoding.UTF8.GetByteCount(raw.GetRawText());
+        // Each message is expanded once, however often the manifest repeats it.
+        var resolved=new Dictionary<string,string>(StringComparer.Ordinal);
         string Translate(string text) {
             var output=new StringBuilder();var position=0;
             void Append(string value){if(output.Length+value.Length>65536)throw new InvalidDataException("Localized manifest field exceeds quota.");output.Append(value);}
             foreach(Match match in ManifestToken.Matches(text)) {
-                Append(text[position..match.Index]);var name=match.Groups[1].Value;if(!Snapshot.Messages.ContainsKey(name.ToLowerInvariant()))throw new InvalidDataException("Manifest localization message is missing: "+name);
-                Append(GetMessage(name));position=match.Index+match.Length;
+                Append(text[position..match.Index]);var name=match.Groups[1].Value;var key=name.ToLowerInvariant();if(!Snapshot.Messages.ContainsKey(key))throw new InvalidDataException("Manifest localization message is missing: "+name);
+                if(!resolved.TryGetValue(key,out var message))resolved[key]=message=GetMessage(key);Append(message);position=match.Index+match.Length;
             }
             Append(text[position..]);return output.ToString();
         }

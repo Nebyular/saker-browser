@@ -63,7 +63,12 @@ internal sealed class DOMFullscreenRequest(DOMFullscreenSession session,ulong tr
     internal bool Superseded,Completed;
     internal bool IsEnter=>Phase is DOMFullscreenPhase.PrepareEnter or DOMFullscreenPhase.BeganEnter;
 }
-internal sealed partial class EngineTab {internal DOMFullscreenBinding? DOMFullscreen;}
+internal sealed partial class EngineTab
+{
+    internal DOMFullscreenBinding? DOMFullscreen;
+    // The site that opened this tab. An empty document in it belongs to that site.
+    internal string OpenerSite="";
+}
 
 internal sealed partial class WebKitHost
 {
@@ -158,7 +163,8 @@ internal sealed partial class WebKitHost
         var session=request.Session;var binding=session.Binding;
         succeeded &= !request.Superseded && CurrentDOMFullscreen(session) && (!request.IsEnter || CanEnterDOMFullscreen(session));
         bool accepted=false;
-        try{accepted=domFullscreenNative?.Complete(binding.Page,request.Transition,succeeded)==true;}
+        // After retirement the page can already be freed, so only its live owner may be told.
+        try{accepted=binding.Active && !binding.Tab.Closed && binding.Tab.Page==binding.Page && domFullscreenNative?.Complete(binding.Page,request.Transition,succeeded)==true;}
         catch(Exception error){Log.Write("Website fullscreen completion failed: "+error.GetType().Name);}
         finally{
             if(ReferenceEquals(binding.Pending,request))binding.Pending=null;

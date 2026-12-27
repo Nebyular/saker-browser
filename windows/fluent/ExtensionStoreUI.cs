@@ -1,4 +1,3 @@
-using System.Globalization;
 using SakerBrowser.Extensions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -44,6 +43,7 @@ public sealed partial class MainWindow
     // Setup resumes only after this existing owner/source-bound review has
     // disposed its package and cleared dialog/installation ownership. Deferring
     // restart never grants a permission or bypasses the actual package review.
+    private const string UnverifiedCopyMessage="An extension installed from a file uses this add-on's ID, and Saker cannot confirm that it is the real one. Remove it in Extensions, then add this one from the store.";
     private async Task<SetupAddonInstallOutcome> ShowExtensionStoreInstallAsync(EngineTab? sourceTab,Uri? expectedPackage,bool deferRestart=false,string? expectedSourceId=null,FirstLaunchAddon? setupAddon=null)
     {
         if(extensionStoreBusy || closing || windowCloseRequested || appDialogActive || activeScriptRequest!=null
@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         extensionStoreBusy=true;extensionStoreCancellation=lifetime;extensionStoreSourceCurrent=SourceCurrent;RefreshExtensionStoreState();
         ExtensionStorePackage? package=null;InstalledExtension? inspected=null;
         Task? preparation=null;bool finished=false,reviewReady=false,openManager=false,restartRequested=false;
-        var heading=Label("Getting extension details…");heading.FontSize=18;heading.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;
+        var heading=Label("Getting extension details…");heading.FontSize=18;heading.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;heading.MaxLines=3;heading.TextTrimming=TextTrimming.CharacterEllipsis;
         var progress=new ProgressRing{IsActive=true,Width=24,Height=24,HorizontalAlignment=HorizontalAlignment.Left};
         var details=new StackPanel{Spacing=10};var notice=Label("Downloading the package from Firefox Add-ons. Nothing is installed until you confirm.");
         var manage=new Button{Content="Open Extensions",Visibility=Visibility.Collapsed};
@@ -95,10 +95,13 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("The downloaded package's identifier or version does not match its Firefox Add-ons listing.");
                 if(expectedSourceId!=null && inspected.SourceId!=expectedSourceId)
                     throw new InvalidDataException("This listing no longer matches the selected add-on. No extension was installed.");
-                heading.Text=StoreReviewText(inspected.Name)+" · "+StoreReviewText(inspected.Version);
+                heading.Text=ExtensionDisplayName(inspected.Name)+" · "+StoreReviewText(inspected.Version);
                 details.Children.Add(Label("Published on Firefox Add-ons by "+StoreReviewText(package.Publisher)));
                 details.Children.Add(Label(package.ListingUrl.AbsoluteUri));
                 var existing=manager.Installed.FirstOrDefault(entry=>entry.SourceId==inspected.SourceId);
+                if(existing!=null && !manager.FromVerifiedStore(existing.Id)){
+                    outcome=new("unavailable",UnverifiedCopyMessage);Result(UnverifiedCopyMessage,false);return;
+                }
                 if(existing!=null){
                     outcome=new(existing.Enabled?"already-installed":"installed-disabled",existing.Enabled?"Already installed in this profile.":"Already installed, but currently disabled. Manage it in Extensions.");
                     Result(existing.Version==inspected.Version
@@ -108,12 +111,12 @@ public sealed partial class MainWindow
                 }
                 if(inspected.VersionWarning is {Length:>0} versionWarning)details.Children.Add(new InfoBar{IsOpen=true,IsClosable=false,Severity=InfoBarSeverity.Informational,Title="Firefox version",Message=versionWarning}); // Warning only (FF2b).
                 if(inspected.Unsupported.Length!=0)details.Children.Add(new InfoBar{IsOpen=true,IsClosable=false,Severity=InfoBarSeverity.Warning,Title="Needs browser support",Message="This package can be saved in this profile, but cannot be enabled yet."});
-                var hosts=inspected.Permissions.Where(ExtensionManager.IsHostPermissionPattern).Concat(inspected.HostPermissions??[]).Distinct(StringComparer.Ordinal).ToArray();
+                var hosts=RequestedExtensionWebsiteAccess(inspected);
                 var api=inspected.Permissions.Where(permission=>!ExtensionManager.IsHostPermissionPattern(permission)).ToArray();
                 details.Children.Add(Label("Requested browser permissions"));
                 details.Children.Add(Label(api.Length==0?"No additional browser API permissions.":string.Join("\n",api.Select(StorePermissionText))));
                 details.Children.Add(Label("Requested website access"));
-                details.Children.Add(Label(hosts.Length==0?"No additional website host permissions.":string.Join("\n",hosts.Select(StoreHostText))));
+                details.Children.Add(Label(hosts.Length==0?"No website access.":string.Join("\n",hosts.Select(StoreHostText).Distinct())));
                 var scriptSites=inspected.ContentScripts.SelectMany(script=>script.Matches).Distinct(StringComparer.Ordinal).ToArray();
                 if(scriptSites.Length!=0)details.Children.Add(new Expander{Header="Where packaged scripts run",Content=Label(string.Join("\n",scriptSites.Select(StoreHostText))),HorizontalAlignment=HorizontalAlignment.Stretch});
                 if(scriptSites.Any(pattern=>pattern.StartsWith("file:",StringComparison.Ordinal)))details.Children.Add(Label("Local file page access stays off. Installing this extension does not grant access to files on your computer."));
@@ -162,7 +165,7 @@ public sealed partial class MainWindow
         };
         dialog.SecondaryButtonClick+=(_,_)=>restartRequested=true;
         manage.Click+=(_,_)=>{if(extensionStoreCommitting)return;openManager=true;dialog.Hide();};
-        try{await ShowAppDialogAsync(dialog);}
+        try{await ShowAppDialogAsync(dialog,consentDelay:true);}
         finally{
             finished=true;lifetime.Cancel();
             if(preparation!=null){try{await preparation;}catch{}}
@@ -175,7 +178,7 @@ public sealed partial class MainWindow
         return outcome;
     }
 
-    private static string StoreReviewText(string value)=>new(value.Where(character=>!char.IsControl(character) && CharUnicodeInfo.GetUnicodeCategory(character)!=UnicodeCategory.Format).Take(512).ToArray());
+    private static string StoreReviewText(string value)=>DisplayText.Clean(value,512);
     private static string StoreHostText(string pattern)=>pattern is "<all_urls>" or "*://*/*"?"All supported websites (HTTP and HTTPS)":pattern is "file:///*" or "file://*/*"?"Local file pages (access is off)":StoreReviewText(pattern);
     private static string StorePermissionText(string permission)=>permission switch{
         "activeTab"=>"Access the current tab when you explicitly invoke the extension",

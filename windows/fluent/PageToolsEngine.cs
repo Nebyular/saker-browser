@@ -26,6 +26,21 @@ internal sealed partial class EngineTab
 }
 internal sealed record PageContextAction(string Url,bool Background,bool Copy,ExtensionMenuSelection? Extension=null);
 
+internal static class PageClipboard
+{
+    // keep: the text stays available after Saker closes. Text from a private
+    // window never does, and it stays out of Windows' clipboard history and sync.
+    internal static void SetText(string text,bool keep=false)
+    {
+        var data=new DataPackage();data.SetText(text);
+        if(PrivateWindowSettings.Active){
+            if(!Clipboard.SetContentWithOptions(data,new ClipboardContentOptions{IsAllowedInHistory=false,IsRoamable=false}))Log.Write("Private copy was not accepted.");
+            return;
+        }
+        Clipboard.SetContent(data);if(keep)Clipboard.Flush();
+    }
+}
+
 internal sealed partial class WebKitHost
 {
     // The shell must queue creation on its dispatcher, rather than create a view
@@ -60,8 +75,8 @@ internal sealed partial class WebKitHost
                 if(!InvokeExtensionContextMenu(tab,selection with {Modifiers=ContextMenuModifiers()}))CancelExtensionContextMenu(tab,selection.Context.Token);
                 return;
             }
-            if(action.Copy){var data=new DataPackage();data.SetText(action.Url);Clipboard.SetContent(data);Log.Write("Context address copied for tab="+tab.Id);}
-            else if(CanOpenContextUrl(action.Url))OpenContextUrlRequested?.Invoke(tab,action.Url,action.Background);
+            if(action.Copy){PageClipboard.SetText(action.Url);Log.Write("Context address copied for tab="+tab.Id);}
+            else if(CanOpenContextUrl(tab,action.Url))OpenContextUrlRequested?.Invoke(tab,action.Url,action.Background);
         });
         tab.ContextMenuDismissed=(_,_)=>Safe(tab,()=>DeferContextMenuCancellation(tab));
         var client=new PageToolsNative.ContextMenuClient {Version=2,Callbacks=[IntPtr.Zero,Marshal.GetFunctionPointerForDelegate(tab.ContextMenuChosen),Marshal.GetFunctionPointerForDelegate(tab.ContextMenuDismissed),Marshal.GetFunctionPointerForDelegate(tab.BuildContextMenu)]};
@@ -81,7 +96,7 @@ internal sealed partial class WebKitHost
             if(tab.IsExtensionHost){replacement=PageToolsNative.WKArrayCreate([],UIntPtr.Zero);return;}
             var items=new List<IntPtr>();
             var count=proposed==IntPtr.Zero ? 0 : Math.Min(512,(int)PageToolsNative.WKArrayGetSize(proposed).ToUInt64());
-            for(var index=0;index<count;index++)items.Add(PageToolsNative.WKArrayGetItemAtIndex(proposed,(UIntPtr)index));
+            for(var index=0;index<count;index++){var item=PageToolsNative.WKArrayGetItemAtIndex(proposed,(UIntPtr)index);if(item!=IntPtr.Zero && !ClaimsBrowserTag(item))items.Add(item);}
             void Add(string title,string url,bool background,bool copy){
                 var text=WK.WKStringCreateWithUTF8CString(Encoding.UTF8.GetBytes(title+"\0"));
                 try {var tag=AllocateContextTag();var item=PageToolsNative.WKContextMenuItemCreateAsAction(tag,text,true);if(item==IntPtr.Zero)throw new InvalidOperationException("Native context action unavailable.");owned.Add(item);items.Add(item);tab.ContextActions[tag]=new(url,background,copy);}
@@ -95,11 +110,11 @@ internal sealed partial class WebKitHost
                 var separator=PageToolsNative.WKContextMenuItemSeparatorItem();items.Add(separator);
             }
             if(link!=""){
-                if(CanOpenContextUrl(link)){Add("Open link in new tab",link,false,false);Add("Open link in background tab",link,true,false);}
+                if(CanOpenContextUrl(tab,link)){Add("Open link in new tab",link,false,false);Add("Open link in background tab",link,true,false);}
                 Add("Copy link address",link,false,true);
             }
             if(image!=""){
-                if(CanOpenContextUrl(image)){Add("Open image in new tab",image,false,false);Add("Open image in background tab",image,true,false);}
+                if(CanOpenContextUrl(tab,image)){Add("Open image in new tab",image,false,false);Add("Open image in background tab",image,true,false);}
                 Add("Copy image address",image,false,true);
             }
             // A malformed/missing extension snapshot must not remove editing,
@@ -130,7 +145,9 @@ internal sealed partial class WebKitHost
                             finally{if(array!=IntPtr.Zero)WK.WKRelease(array);WK.WKRelease(text);}
                         }
                         var roots=group.Items.Select(Render).ToArray();
-                        if(roots.Length==1)extensionItems.Add(roots[0]);else if(roots.Length>1)extensionItems.Add(Submenu(group.Owner.Name,true,roots));
+                        // Always under the extension's name, so that no item passes for Saker's own.
+                        var owner=DisplayText.Clean(group.Owner.Name,64);
+                        if(roots.Length!=0)extensionItems.Add(Submenu(owner.Length!=0?owner:"Extension",true,roots));
                     }
                 }
                 if(extensionItems.Count!=0){if(items.Count!=0)items.Add(PageToolsNative.WKContextMenuItemSeparatorItem());items.AddRange(extensionItems);}
@@ -204,7 +221,22 @@ internal sealed partial class WebKitHost
     }
     private static string TakeContextUrl(IntPtr url)
     {if(url==IntPtr.Zero)return "";try{return WK.TakeString(WK.WKURLCopyString(url));}finally{WK.WKRelease(url);}}
-    private static bool CanOpenContextUrl(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri) && uri.UserInfo=="" && uri.Scheme is "http" or "https" or "file";
+    // Links to files on this PC only from a file that the user opened.
+    internal static bool CanOpenContextUrl(EngineTab tab,string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri) && uri.UserInfo==""
+        && (uri.Scheme is "http" or "https" || uri.Scheme=="file" && Uri.TryCreate(tab.Committed,UriKind.Absolute,out var page) && page.Scheme=="file");
+    // The web process proposes items too. One with a tag of Saker's own range
+    // could stand for an action that the user never chose.
+    [DllImport("WebKit2.dll",CallingConvention=CallingConvention.Cdecl)] private static extern IntPtr WKContextMenuCopySubmenuItems(IntPtr item);
+    private static bool ClaimsBrowserTag(IntPtr item,int depth=0)
+    {
+        if(depth>8 || PageToolsNative.WKContextMenuItemGetTag(item)>=10000)return true;
+        var children=WKContextMenuCopySubmenuItems(item);if(children==IntPtr.Zero)return false;
+        try{
+            var count=PageToolsNative.WKArrayGetSize(children).ToUInt64();if(count>512)return true;
+            for(var index=0;index<(int)count;index++)if(ClaimsBrowserTag(PageToolsNative.WKArrayGetItemAtIndex(children,(UIntPtr)index),depth+1))return true;
+            return false;
+        }finally{WK.WKRelease(children);}
+    }
 
     internal void DetachPageTools(EngineTab tab)
     {

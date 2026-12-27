@@ -13,9 +13,10 @@ public sealed partial class MainWindow
     private string? extensionInitializationError;
 
     // MV2 declares website patterns inside permissions; MV3 uses
-    // host_permissions. This is requested metadata, never an optional grant.
+    // host_permissions. Content scripts run on their own sites without either.
+    // This is requested metadata, never an optional grant.
     private static string[] RequestedExtensionWebsiteAccess(InstalledExtension entry)
-        =>entry.Permissions.Where(ExtensionManager.IsHostPermissionPattern).Concat(entry.HostPermissions??[]).Distinct(StringComparer.Ordinal).ToArray();
+        =>BroadestFirst(entry.Permissions.Where(ExtensionManager.IsHostPermissionPattern).Concat(entry.HostPermissions??[]).Concat(entry.ContentScripts.SelectMany(script=>script.Matches)));
 
     private async void ShowExtensions()
     {
@@ -96,20 +97,24 @@ public sealed partial class MainWindow
             foreach(var entry in matching.OrderBy(value=>value.Name,StringComparer.CurrentCultureIgnoreCase)){
                 var row=new StackPanel{Spacing=8};
                 var failure=manager.PackageFailureDescription(entry);
-                var name=Label(entry.Name);name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;name.FontSize=16;row.Children.Add(name);
+                var entryName=ExtensionDisplayName(entry.Name);var requestedHosts=RequestedExtensionWebsiteAccess(entry);
+                var name=Label(entryName);name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;name.FontSize=16;row.Children.Add(name);
                 row.Children.Add(Label($"Version {entry.Version} · "+(entry.Enabled?restartPending?"Enabled · changes pending":"Enabled":failure==ExtensionManager.LimitMessage?"Not running: size limit":failure==ExtensionManager.ReceiptMessage?"Not running: install record missing or damaged":failure==ExtensionManager.InstallStateMessage?"Not running: saved settings damaged":failure.Length!=0?"Files damaged or unreadable":entry.Unsupported.Length!=0?"Needs browser support":"Disabled")));
+                if(!manager.FromVerifiedStore(entry.Id) && failure.Length==0)row.Children.Add(Label("Not verified: installed from a file, not from Firefox Add-ons. Its name and ID are its own claims."));
                 if(entry.VersionWarning is {Length:>0} versionWarning)row.Children.Add(Label(versionWarning)); // Warning only (FF2b).
                 if(entry.ContentScripts.Any(script=>script.Matches.Any(pattern=>pattern.StartsWith("file:",StringComparison.Ordinal))))row.Children.Add(Label("Access to local file pages is off. This extension can run on its permitted websites."));
 
+                if(CoversAllWebsites(requestedHosts))row.Children.Add(Label("When enabled, it can access all websites."));
                 var (switchOn,canSwitch)=manager.EnableSwitch(entry);
                 var toggle=new ToggleSwitch{Header="Enabled",IsOn=switchOn,IsEnabled=!busy && canSwitch,OnContent="On",OffContent="Off"};
-                AutomationProperties.SetName(toggle,"Enable "+entry.Name);
+                AutomationProperties.SetName(toggle,"Enable "+entryName);
                 toggle.Toggled+=(_,_)=>{
                     if(!Visible() || busy)return;
                     // Turning off a package that does not run (damaged, or lacking browser
                     // support) changes no configuration: nothing to apply (A9).
-                    try{manager.SetEnabled(entry.Id,toggle.IsOn);configurationChanged|=toggle.IsOn || entry.Enabled;notice.Text=entry.Name+(toggle.IsOn?" enabled. Select Apply changes to activate the extension configuration.":entry.Enabled?" disabled. Select Apply changes to activate the extension configuration; open pages may still contain changes it already made.":" turned off. It was not running, so there is nothing to apply."+(failure.Length==0 && entry.Unsupported.Length!=0?" It cannot be turned on again until the browser supports its required features.":""));}
-                    catch(Exception error){notice.Text=error.Message;}
+                    try{manager.SetEnabled(entry.Id,toggle.IsOn);configurationChanged|=toggle.IsOn || entry.Enabled;notice.Text=entryName+(toggle.IsOn?" enabled. Select Apply changes to activate the extension configuration.":entry.Enabled?" disabled. Select Apply changes to activate the extension configuration; open pages may still contain changes it already made.":" turned off. It was not running, so there is nothing to apply."+(failure.Length==0 && entry.Unsupported.Length!=0?" It cannot be turned on again until the browser supports its required features.":""));}
+                    // Turning off works for this session even when it could not be saved.
+                    catch(Exception error){configurationChanged|=!toggle.IsOn && entry.Enabled;notice.Text=error.Message;}
                     Refresh();
                 };
                 row.Children.Add(toggle);
@@ -147,26 +152,26 @@ public sealed partial class MainWindow
                     try{
                         var result=manager.Uninstall(entry.Id,userInitiated:true);
                         configurationChanged|=entry.Enabled;
-                        notice.Text=result.CleanupWarning??entry.Name+" removed. Select Apply changes to activate the extension configuration.";
+                        notice.Text=result.CleanupWarning??entryName+" removed. Select Apply changes to activate the extension configuration.";
                         Refresh();
                         if(result.UninstallUrl!=null){requestedUninstallUrl=result.UninstallUrl;dialog.Hide();}
                     }catch(Exception error){notice.Text=error.Message;}
                 };
 
                 var details=new StackPanel{Spacing=8};
-                details.Children.Add(Label("Package ID: "+(entry.SourceId.Length==0?entry.Id:entry.SourceId)));
+                details.Children.Add(Label((manager.FromVerifiedStore(entry.Id)?"Package ID: ":"Package ID (not verified): ")+StoreReviewText(entry.SourceId.Length==0?entry.Id:entry.SourceId)));
                 var desktopPackageStatus=manager.NativeMessagingProvenanceDescription(entry.Id);
                 if(desktopPackageStatus.Length!=0)details.Children.Add(Label("Package verification for desktop access: "+desktopPackageStatus));
                 var apiPermissions=entry.Permissions.Where(value=>!ExtensionManager.IsHostPermissionPattern(value)).ToArray();
-                var requestedHosts=RequestedExtensionWebsiteAccess(entry);
-                details.Children.Add(Label("Requested permissions: "+(apiPermissions.Length==0?"None":string.Join(", ",apiPermissions))));
-                details.Children.Add(Label("Requested website access: "+(requestedHosts.Length==0?"None":string.Join(", ",requestedHosts))));
+                details.Children.Add(Label("Requested permissions: "+(apiPermissions.Length==0?"None":string.Join(", ",apiPermissions.Select(StoreReviewText)))));
+                details.Children.Add(Label("Requested website access: "+(requestedHosts.Length==0?"None":string.Join(", ",requestedHosts.Select(StoreHostText).Distinct()))));
                 if((entry.OptionalPermissions?.Length??0)+(entry.OptionalHostPermissions?.Length??0)>0){
-                    details.Children.Add(Label("Declared optional access: "+string.Join(", ",(entry.OptionalPermissions??[]).Concat(entry.OptionalHostPermissions??[]))));
+                    details.Children.Add(Label("Declared optional access: "+string.Join(", ",(entry.OptionalPermissions??[]).Concat(entry.OptionalHostPermissions??[]).Select(StoreReviewText))));
                     var optional=manager.GrantedOptionalPermissions(entry);
-                    details.Children.Add(Label("Granted optional access: "+(optional.Empty?"None":string.Join(", ",optional.Permissions.Concat(optional.Origins)))));
+                    details.Children.Add(Label("Granted optional access: "+(optional.Empty?"None":string.Join(", ",optional.Permissions.Concat(optional.Origins).Select(StoreReviewText)))));
                 }
                 details.Children.Add(Label($"Content-script declarations: {entry.ContentScripts.Length:N0}"));
+                if(entry.ContentScripts.Any(script=>script.World=="MAIN"))details.Children.Add(Label("Some of its scripts run together with the website's own scripts."));
                 if(entry.Background!=null)details.Children.Add(Label(entry.Background.Persistent?"Background page: persistent":"Background page: event driven"));
                 if(entry.Commands is {Count:>0}){
                     details.Children.Add(Label("Keyboard shortcuts"));
@@ -174,7 +179,7 @@ public sealed partial class MainWindow
                     catch{details.Children.Add(Label("Shortcut preferences could not be read. This extension’s shortcuts remain unassigned."));}
                     details.Children.Add(Label("Browser shortcuts and collisions may prevent a shortcut from being assigned."));
                 }
-                if(entry.Unsupported.Length!=0){details.Children.Add(Label("Unavailable required features"));foreach(var missing in entry.Unsupported)details.Children.Add(Label("• "+missing));}
+                if(entry.Unsupported.Length!=0){details.Children.Add(Label("Unavailable required features"));foreach(var missing in entry.Unsupported)details.Children.Add(Label("• "+StoreReviewText(missing)));}
                 row.Children.Add(new Expander{Header="Permissions and details",Content=details,HorizontalAlignment=HorizontalAlignment.Stretch});
                 list.Children.Add(new Border{Child=row,Padding=new Thickness(12),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),BorderBrush=new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray)});
             }
@@ -194,7 +199,7 @@ public sealed partial class MainWindow
                 // to this captured manager; post-await UI updates must still
                 // belong to the same profile and open dialog.
                 var result=await Task.Run(()=>manager.Install(source));
-                if(Visible())notice.Text=result.Name+" installed disabled. Review its permissions before enabling.";
+                if(Visible())notice.Text=ExtensionDisplayName(result.Name)+" installed disabled. Review its permissions before enabling.";
             }catch(Exception error){if(Visible())notice.Text=error.Message;}
             finally{busy=false;if(Visible())Refresh();}
         }

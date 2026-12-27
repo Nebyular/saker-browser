@@ -11,6 +11,9 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
 {
     private sealed record Endpoint(string Id,string PageId,string FrameId,string DocumentId,string Url,string Role,string Epoch,int TabId=-1,int WindowId=-1,int BrowserFrameId=-1,string AccessKind="",string GrantId="",string NavigationId="",string EffectiveUrl="",string RegistrationId="",bool RegisteredBound=false,NativeCreationIdentity? NativeCreation=null)
     {
+        // The web process's own frame number. Only commands sent back to the
+        // adapter use it; BrowserFrameId is the browser's number for the frame.
+        internal int RendererFrameId {get;init;}=-1;
         internal object Target=>new {id=Id,pageId=PageId,frameId=FrameId,documentId=DocumentId};
         // A fragment/history change updates metadata, not endpoint authority.
         public bool Equals(Endpoint? other)=>other!=null && Id==other.Id && PageId==other.PageId && FrameId==other.FrameId && DocumentId==other.DocumentId && Role==other.Role && Epoch==other.Epoch && TabId==other.TabId && WindowId==other.WindowId && BrowserFrameId==other.BrowserFrameId && NativeCreation?.AuthorityKey==other.NativeCreation?.AuthorityKey;
@@ -27,6 +30,8 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         internal EngineTab? Tab;
         internal Endpoint? Endpoint;
         internal TaskCompletionSource<Endpoint> Ready=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The readiness that already ran out of time. Nobody waits for it again.
+        internal Task<Endpoint>? Overdue;
     }
     private enum PendingDiagnosticOperation { Other,RuntimeSendMessage }
     private enum PendingFailure { Failed,NoReceiver,BackgroundTimeout,RemoteError,Timeout,AccessDenied,Disposed,NotSupported,InvalidArguments,InvalidData,InvalidJson,InvalidFormat,InvalidState,NotFound,IO,Cancelled,MatchTimeout,Unconfigured }
@@ -262,6 +267,90 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         return (0,0);
     }
     private static string Token()=>Guid.NewGuid().ToString("N");
+    // Tables shared by all extensions. Each caller's own share is checked before
+    // the total, so one extension or one website cannot shut out the others.
+    private const int MaximumPending=1024,PendingPerExtension=256,PendingPerTab=128,PendingPerDocument=64,PendingUntimed=32;
+    private const int MaximumPorts=1024,PortsPerExtension=384,PortsPerTab=128;
+    // Content documents stop below the total, which keeps room for extension pages.
+    private const int MaximumEndpoints=4096,ContentEndpoints=3584,ContentEndpointsPerExtension=2048,ContentEndpointsPerTab=1024,ContentEndpointsPerExtensionTab=384;
+    private const int FrameRequestsPerExtension=48;
+    private const long StorageBytesPerExtension=8*1024*1024,SessionBytesPerExtension=32*1024*1024,MaximumStorageBytes=128*1024*1024;
+    // untimed: the operation has no time limit, for example a question to the user.
+    private void RequirePendingSpace(Endpoint sender,bool untimed=false)
+    {
+        int own=0,tab=0,document=0,waiting=0;
+        foreach(var value in pending.Values){
+            if(value.Sender.Id!=sender.Id)continue;own++;
+            if(value.Expires==long.MaxValue)waiting++;
+            if(value.Sender.Role=="content" && value.Sender.TabId==sender.TabId)tab++;
+            if(value.Sender.DocumentId==sender.DocumentId)document++;
+        }
+        if(own>=PendingPerExtension || untimed && waiting>=PendingUntimed || sender.Role=="content" && (tab>=PendingPerTab || document>=PendingPerDocument))throw new InvalidOperationException("This extension has too many pending operations.");
+        if(pending.Count>=MaximumPending)throw new InvalidOperationException("Too many pending extension operations.");
+    }
+    private void RequirePortSpace(Endpoint sender)
+    {
+        if(ports.Values.Count(value=>value.Sender.Id==sender.Id)>=PortsPerExtension
+            || sender.Role=="content" && ports.Values.Count(value=>value.Sender.Id==sender.Id && value.Sender.Role=="content" && value.Sender.TabId==sender.TabId)>=PortsPerTab)throw new InvalidOperationException("This extension has too many open ports.");
+        if(ports.Count>=MaximumPorts)throw new InvalidOperationException("Too many extension ports.");
+    }
+    private void RequireEndpointSpace(Endpoint endpoint)
+    {
+        if(endpoint.Role=="content"){
+            // A web process that ended while its page moved to another one reports
+            // nothing. Its documents make room; one that is restored later asks again.
+            if(endpoints.Values.Count(value=>value.Role=="content" && value.TabId==endpoint.TabId && value.Id==endpoint.Id)>=ContentEndpointsPerExtensionTab || endpoints.Values.Count(value=>value.Role=="content" && value.TabId==endpoint.TabId)>=ContentEndpointsPerTab){
+                var old=endpoints.Values.Where(value=>value.Role=="content" && value.TabId==endpoint.TabId && !bridge.IsContentProcessCurrent(value.DocumentId)).ToArray();
+                foreach(var value in old)endpoints.Remove(value.DocumentId);
+                // Not here: this runs inside a synchronous native request.
+                if(old.Length!=0)dispatcher.TryEnqueue(()=>{if(!disposed)foreach(var value in old)if(!endpoints.ContainsKey(value.DocumentId))RemoveEndpoint(value);});
+            }
+            int all=0,own=0,tab=0,ownTab=0;
+            foreach(var value in endpoints.Values){
+                if(value.Role!="content")continue;all++;
+                if(value.Id==endpoint.Id)own++;
+                if(value.TabId==endpoint.TabId){tab++;if(value.Id==endpoint.Id)ownTab++;}
+            }
+            if(ownTab>=ContentEndpointsPerExtensionTab || tab>=ContentEndpointsPerTab)throw new InvalidOperationException("This tab has too many extension documents.");
+            if(own>=ContentEndpointsPerExtension || all>=ContentEndpoints)throw new InvalidOperationException("Too many extension documents.");
+        }
+        if(endpoints.Count>=MaximumEndpoints)throw new InvalidOperationException("Too many extension documents.");
+    }
+    // bytes: the exact size when it is known before the write (session storage).
+    // Otherwise one more change may cross the limit; each store has its own cap.
+    private void RequireStorageEventSpace(string id,long bytes=0)
+    {
+        var count=0;long own=0;
+        if(storageEvents.TryGetValue(id,out var queue)){count=queue.Count;foreach(var value in queue)own+=value.Bytes;}
+        if(count>=64 || (bytes==0?own>=StorageBytesPerExtension:own+bytes>SessionBytesPerExtension))throw new InvalidOperationException("This extension has too many storage events waiting; data was not changed.");
+        if(storageEventCount>=1024 || storageEventBytes+bytes>MaximumStorageBytes)throw new InvalidOperationException("The extension storage event queue is full; data was not changed.");
+    }
+    // Starts a background for an event it only observes. The task never fails, and
+    // one that did not become ready in time does not hold up later events.
+    private Task PassiveBackground(string id,int seconds)
+    {
+        Background background;try{background=EnsureBackground(id);}catch(Exception error){Log.Write("Extension event background unavailable: "+error.GetType().Name);return Task.CompletedTask;}
+        var ready=background.Ready.Task;if(ready.IsCompleted || ReferenceEquals(background.Overdue,ready))return Task.CompletedTask;
+        return Wait();
+        async Task Wait()
+        {
+            try{await ready.WaitAsync(TimeSpan.FromSeconds(seconds)).ConfigureAwait(false);}
+            catch(TimeoutException){background.Overdue=ready;Log.Write("Extension event background did not become ready.");}
+            catch{/* The background was retired. */}
+        }
+    }
+    // The browser's own number for a frame, the same one webRequest and
+    // webNavigation use. Web processes count frames separately, so their numbers
+    // can be equal for frames of different websites.
+    private int PublicFrameId(EngineTab tab,string nativeFrameId,bool main)=>host.NetworkFrameId(tab,nativeFrameId,main);
+    // A script result with the browser's frame number in place of the adapter's.
+    private static JsonElement WithFrameId(JsonElement result,int frame)
+    {
+        var fields=result.EnumerateObject().ToDictionary(value=>value.Name,value=>value.Value,StringComparer.Ordinal);
+        fields["browserFrameId"]=JsonSerializer.SerializeToElement(frame);return JsonSerializer.SerializeToElement(fields);
+    }
+    // Back to the adapter's number, for commands that select a frame.
+    private int RendererFrameId(EngineTab tab,int frame)=>frame==0?0:endpoints.Values.FirstOrDefault(value=>value.Role=="content" && value.TabId==tab.ExtensionTabId && value.BrowserFrameId==frame)?.RendererFrameId??frame;
     private Endpoint Authorize(JsonElement request)
     {
         var native=bridge.ValidateCreationRequest(request);
@@ -272,6 +361,13 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         if(endpoint.Role!="content" && !trusted)throw new UnauthorizedAccessException();
         var dynamic=endpoint.Role=="content" && endpoint.AccessKind=="dynamic";
         if(dynamic)AuthorizeInjection(endpoint);
+        if(endpoint.Role=="content") {
+            // The bridge proved the native frame and its main-frame state. The
+            // number in the request is only the web process's own count.
+            var main=endpoint.BrowserFrameId==0;var number=PublicFrameId(host.ExtensionRequestTarget(endpoint.TabId),native.TargetFrameId,main);
+            if(main?number!=0:number<=0)throw new UnauthorizedAccessException("The native frame identity differs.");
+            endpoint=endpoint with {RendererFrameId=endpoint.BrowserFrameId,BrowserFrameId=number};
+        }
         if(endpoint.Role=="content" && endpoint.RegistrationId!="" && endpoint.NavigationId!="" && endpoint.EffectiveUrl!="") {
             // Unregister stops future injection; it does not revoke a live
             // initialized context. Only an active native registration can bind
@@ -283,7 +379,8 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         }
         if(endpoint.AccessKind=="registered" && !endpoint.RegisteredBound)throw new UnauthorizedAccessException("The native registered content document is not authorized.");
         manager.Dispatch(endpoint.Id,endpoint.Url,"runtime.id",JsonSerializer.SerializeToElement<object?>(null),trusted,dynamic,dynamic || endpoint.RegisteredBound || native.Inherited?endpoint.EffectiveUrl:null,endpoint.RegisteredBound,native.Inherited,endpoint.TabId);
-        if(endpoints.Count>=4096 && !endpoints.ContainsKey(endpoint.DocumentId))throw new InvalidOperationException("Too many extension documents.");
+        if(!endpoints.ContainsKey(endpoint.DocumentId))RequireEndpointSpace(endpoint);
+        if(endpoint.Role=="content")bridge.BindContentDocument(endpoint.DocumentId,endpoint.Id);
         endpoints[endpoint.DocumentId]=endpoint;return endpoint;
     }
     private object? Local(Endpoint sender,string method,JsonElement args)
@@ -591,7 +688,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
             // Queue admission precedes publication, just as for local. The
             // helper constructs its detached exact diff before atomic commit;
             // there is no post-commit reread that can miss or invent a change.
-            if(mutates && (storageEventCount>=256 || storageEventBytes>=8*1024*1024 || storageEvents.TryGetValue(sender.Id,out var queuedSync) && queuedSync.Count>=64))throw new InvalidOperationException("Extension storage event queue is full.");
+            if(mutates)RequireStorageEventSpace(sender.Id);
             var result=manager.DispatchSync(sender.Id,sender.Url,method,args,sender.Role!="content",sender.AccessKind=="dynamic",sender.AccessKind=="dynamic" || sender.RegisteredBound || sender.NativeCreation?.Inherited==true?sender.EffectiveUrl:null,sender.RegisteredBound,sender.NativeCreation?.Inherited==true,sender.TabId);
             if(result.Notify)QueueStorageChange(storageOwner,result.Changes,"sync");
             return result.Result;
@@ -602,7 +699,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
             // Refuse new mutations before committing data when their ordered
             // notification queue is already full. One extra bounded storage
             // diff can cross the byte watermark; the manager caps each store.
-            if(mutates && (storageEventCount>=256 || storageEventBytes>=8*1024*1024 || storageEvents.TryGetValue(sender.Id,out var queued) && queued.Count>=64))throw new InvalidOperationException("Extension storage event queue is full.");
+            if(mutates)RequireStorageEventSpace(sender.Id);
             if(!mutates)return Local(sender,method,args);
             // The manager detaches changes from the same authorized candidate
             // before committing it. Never reread a committed store to infer its
@@ -742,13 +839,16 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
             if(disposed || !pending.ContainsKey(id) || !endpoints.ContainsKey(awaiting.Sender.DocumentId)){Route(awaiting.Route,RouteEvent.SenderGone,terminal:true);return;}
             foreach(var receiver in receivers)awaiting.Receivers.Add(receiver);
             RouteSelected(awaiting,receivers);
-            var nativeReceivers=external?0:DeliverLegacyFrameEvents(id,awaiting,message);
-            if(receivers.Length==0 && nativeReceivers==0){
+            // Frames are reserved now but sent last. A website controls them, so
+            // they must not delay or replace the extension's own pages.
+            var frames=external?[]:SelectLegacyFrameEvents(id,awaiting);
+            if(receivers.Length==0 && frames.Length==0){
                 // Only this native-selected empty recipient set is NoReceiver.
                 // Keep the rejection, sender exclusion and all authority checks.
                 Reply(id,null,RuntimeNoReceiverError,failure:PendingFailure.NoReceiver);return;
             }
-            foreach(var receiver in receivers){Touch(receiver.Id);Route(awaiting.Route,RouteEvent.LegacyAttempt,RoutingRole(receiver.Role));bridge.SendEvent(new {target=receiver.Target,type="runtime.message",external,requestId=id,message,sender=MessageSender(awaiting.Sender,external)});Route(awaiting.Route,RouteEvent.LegacySendReturnedUnobserved,RoutingRole(receiver.Role));}
+            foreach(var receiver in receivers){Touch(receiver.Id);Route(awaiting.Route,RouteEvent.LegacyAttempt,RoutingRole(receiver.Role));bridge.SendEvent(new {target=receiver.Target,type="runtime.message",external,requestId=id,message,sender=MessageSender(awaiting.Sender,external,receiver.Id)});Route(awaiting.Route,RouteEvent.LegacySendReturnedUnobserved,RoutingRole(receiver.Role));}
+            if(frames.Length!=0)DeliverLegacyFrameEvents(id,awaiting,frames,message);
             Schedule();
         }catch(Exception error){
             Route(awaiting.Route,RouteEvent.SelectionFailed);
@@ -767,7 +867,9 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
     }
     private void Reply(string id,object? response,string? error,bool responseUndefined=false,PendingFailure failure=PendingFailure.Failed,ExtensionStartupGateDiagnostics.Responder startupGateResponder=ExtensionStartupGateDiagnostics.Responder.None)
     {
+        // Callers are often the last catch of an async method, so nothing here may throw.
         if(!pending.Remove(id,out var awaiting))return;
+        if(error is {Length:>1024})error=error[..1024];
         RouteReply(awaiting,response,error!=null,responseUndefined,failure);
         startupGateDiagnostics.Settle(awaiting.StartupGate,response,error!=null,responseUndefined,failure is PendingFailure.Timeout or PendingFailure.BackgroundTimeout?ExtensionStartupGateDiagnostics.Outcome.Timeout:failure==PendingFailure.NoReceiver?ExtensionStartupGateDiagnostics.Outcome.NoReceiver:ExtensionStartupGateDiagnostics.Outcome.TransportError,startupGateResponder);
         legacyEventRecipients.Remove(id);
@@ -783,7 +885,13 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         var startupGate=ExtensionStartupGateDiagnostics.WireTag(awaiting.StartupGate);
         object replyEnvelope=startupGate==null?new {target=awaiting.Sender.Target,type="runtime.reply",requestId=id,response,error,responseUndefined}:new {target=awaiting.Sender.Target,type="runtime.reply",requestId=id,response,error,responseUndefined,startupGate};
         try{bridge.SendEvent(replyEnvelope);}
-        catch{startupGateDiagnostics.Delivery(awaiting.StartupGate,ExtensionStartupGateDiagnostics.Outcome.SendThrew);throw;}
+        catch(Exception failed){
+            startupGateDiagnostics.Delivery(awaiting.StartupGate,ExtensionStartupGateDiagnostics.Outcome.SendThrew);
+            Log.Write("Extension reply not delivered: "+failed.GetType().Name);
+            try{bridge.SendEvent(new {target=awaiting.Sender.Target,type="runtime.reply",requestId=id,response=(object?)null,error="The extension reply could not be delivered.",responseUndefined=false});}
+            catch(Exception second){Log.Write("Extension reply failure not delivered: "+second.GetType().Name);}
+            Schedule();return;
+        }
         startupGateDiagnostics.Delivery(awaiting.StartupGate,ExtensionStartupGateDiagnostics.Outcome.SendReturnedUnobserved);Route(awaiting.Route,RouteEvent.ReplySendReturnedUnobserved,terminal:true);Schedule();
     }
     private async void ConnectPort(string id)
@@ -794,7 +902,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
             var receivers=external?await ExternalReceivers(port.Sender,recipient!,"onConnectExternal"):portTargets.TryGetValue(id,out var target)?await ContentReceivers(port.Sender.Id,target):await RuntimeReceivers(port.Sender);
             if(disposed || !ports.ContainsKey(id) || !endpoints.ContainsKey(port.Sender.DocumentId))return;
             Log.Write("Extension port connected owner="+port.Sender.Id+" from="+port.Sender.Role+" receivers="+string.Join(',',receivers.Select(r=>r.Role)));
-            foreach(var receiver in receivers){Touch(receiver.Id);port.Receivers.Add(receiver);bridge.SendEvent(new {target=receiver.Target,type="runtime.connect",external,portId=id,name=port.Name,sender=MessageSender(port.Sender,external)});}
+            foreach(var receiver in receivers){Touch(receiver.Id);port.Receivers.Add(receiver);bridge.SendEvent(new {target=receiver.Target,type="runtime.connect",external,portId=id,name=port.Name,sender=MessageSender(port.Sender,external,receiver.Id)});}
             while(port.Buffered.TryDequeue(out var message))foreach(var receiver in port.Receivers)bridge.SendEvent(new {target=receiver.Target,type="port.message",portId=id,message});
             Schedule();
         }catch{if(!disposed)Disconnect(id,"No extension port receiver is available.");}
@@ -834,7 +942,9 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         if(ContextMenuNotification(name,data))return;
         if(InjectionNotification(name,data))return;
         if(name!="FluentExtensions.PageGone")return;var document=Text(data,"documentId");
-        if(endpoints.TryGetValue(document,out var source) && source.Role!="content" && !bridge.IsOwnedEndpointNotification(document))return;
+        // Only the page that holds the document may end it. The context-wide
+        // route does not say which web process sent a message.
+        if(!endpoints.TryGetValue(document,out var source) || !(source.Role=="content"?bridge.IsContentEndpointNotification(document):bridge.IsOwnedEndpointNotification(document)))return;
         if(endpoints.Remove(document,out var endpoint)) {
             RemoveEndpoint(endpoint);
             if(endpoint.Role=="background" && backgrounds.TryGetValue(endpoint.Id,out var background) && background.Endpoint==endpoint) {
@@ -869,6 +979,17 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
             Schedule();
         });
     }
+    // A web process that ended cannot report that its documents are gone, and a
+    // closed tab has none left. Not Queue: that drops work during a retirement.
+    private void RetireTabDocuments(EngineTab tab)
+    {
+        if(tab.IsExtensionHost || !tab.Closed && !tab.RendererTerminated)return;
+        var retired=endpoints.Values.Where(value=>value.Role=="content" && value.TabId==tab.ExtensionTabId).ToArray();
+        dispatcher.TryEnqueue(()=>{
+            if(disposed)return;WebRequestPageChanged(tab);
+            foreach(var endpoint in retired)if(endpoints.TryGetValue(endpoint.DocumentId,out var current) && current==endpoint){endpoints.Remove(endpoint.DocumentId);RemoveEndpoint(endpoint);}
+        });
+    }
     private void RemoveEndpoint(Endpoint endpoint)
     {
         RetireBackgroundSuspension(endpoint);
@@ -897,7 +1018,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         foreach(var id in ports.Where(pair=>pair.Value.Sender==endpoint || pair.Value.Receivers.Contains(endpoint)).Select(pair=>pair.Key).ToArray())Disconnect(id,initiator:endpoint);
         foreach(var pair in pending.ToArray()) {
             if(pair.Value.Sender==endpoint){startupGateDiagnostics.Abandon(pair.Value.StartupGate,ExtensionStartupGateDiagnostics.Outcome.SenderRetired);Route(pair.Value.Route,RouteEvent.SenderRetired,terminal:true);pending.Remove(pair.Key);externalMessages.Remove(pair.Key);}
-            else if(pair.Value.Receivers.Remove(endpoint)){Route(pair.Value.Route,RouteEvent.ReceiverRetired,RoutingRole(endpoint.Role));pair.Value.Declined.Remove(endpoint);if(pair.Value.Receivers.Count==0)Reply(pair.Key,null,"Extension receiver closed.");else if(pair.Value.Declined.Count==pair.Value.Receivers.Count)Reply(pair.Key,null,null,true);}
+            else if(pair.Value.Receivers.Remove(endpoint)){Route(pair.Value.Route,RouteEvent.ReceiverRetired,RoutingRole(endpoint.Role));pair.Value.Declined.Remove(endpoint);if(pair.Value.Receivers.Count==0 && !(legacyEventRecipients.TryGetValue(pair.Key,out var frames) && frames.Remaining>0))Reply(pair.Key,null,"Extension receiver closed.");else CompleteLegacyDeclines(pair.Key,pair.Value);}
         }
         Schedule();
     }
@@ -932,10 +1053,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
                 if(!bridge.IsCurrentCreationLease(next.Creation)){queue.Dequeue();storageEventCount--;storageEventBytes-=next.Bytes;continue;}
                 var extension=manager.Installed.SingleOrDefault(value=>value.Id==id && value.Enabled && value.Unsupported.Length==0);
                 if(extension==null || !ReferenceEquals(extension,next.Owner)){DropStorageChanges(id);break;}
-                if(extension.Background!=null) {
-                    try {var background=EnsureBackground(id);await background.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));}
-                    catch(Exception error){if(!disposed)Log.Write("Extension storage event background unavailable: "+error.GetType().Name);}
-                }
+                if(extension.Background!=null)await PassiveBackground(id,15);
                 if(disposed)break;
                 // Revocation may have dropped this queue while a background
                 // was starting. Never send/retry that stale event to a later
@@ -985,7 +1103,7 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
         scheduledDeadline=0;var now=Stopwatch.GetTimestamp();
         ExpireFramePorts(now);
         ExpireFrameMessages(now);
-        foreach(var pair in legacyEventRecipients.Where(pair=>pair.Value.Expires<=now).ToArray())Reply(pair.Key,null,"Extension message timed out.",failure:PendingFailure.Timeout);
+        foreach(var pair in legacyEventRecipients.Where(pair=>pair.Value.Expires<=now).ToArray())ExpireLegacyFrameRecipients(pair.Key);
         foreach(var pair in eventFrameMessages.Where(pair=>pair.Value.Expires<=now).ToArray())FinishEventFrameMessage(pair.Key,pair.Value,ExtensionFrameMessageReply.Failed("Extension message timed out."));
         CollectAlarms(now); // Selected work keeps its ready receiver out of the idle sweep.
         foreach(var operation in scriptOperations.Values.Where(operation=>operation.Expires<=now).ToArray())CancelInjection(operation,"Extension script timed out.");
@@ -1004,10 +1122,17 @@ internal sealed partial class ExtensionRuntimeCoordinator : IDisposable
     private void Changed()
     {
         Exception? first=null;
-        foreach(var step in new Action[]{RefreshStartupProtection,startupContracts.InvalidateAll,InvalidateFrameMessages,InvalidateEventFrameMessages,InvalidateFramePorts,InvalidateBackgroundFetches,InvalidateNativeMessaging,InvalidateWebRequests,InvalidateDnsRequests,InvalidateClipboardWrites,InvalidateDownloads,InvalidatePrivacy,InvalidateNotifications,InvalidateIdle,InvalidateMemoryStorage,InvalidateWebNavigation,InvalidateCommands,QueueOwnedTabInvalidation,()=>Queue(Reconcile)})
+        foreach(var step in new Action[]{RefreshStartupProtection,startupContracts.InvalidateAll,InvalidateFrameMessages,InvalidateEventFrameMessages,InvalidateFramePorts,InvalidateBackgroundFetches,InvalidateNativeMessaging,InvalidateWebRequests,InvalidateDnsRequests,InvalidateClipboardWrites,InvalidateDownloads,InvalidatePrivacy,InvalidateThemes,InvalidateNotifications,InvalidateIdle,InvalidateMemoryStorage,InvalidateWebNavigation,InvalidateCommands,QueueOwnedTabInvalidation,()=>Queue(Reconcile)})
             try{step();}catch(Exception error){Log.Write("Extension runtime invalidation: "+error.GetType().Name);first??=error;}
         if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
+    // Runs without a creation lease: it only takes a theme away. Reconcile stops
+    // early while a disabled extension's configuration is being retired.
+    private void InvalidateThemes()=>dispatcher.TryEnqueue(()=>{
+        if(disposed)return;
+        try{ReconcileThemes(manager.Installed.Where(value=>value.Enabled && value.Unsupported.Length==0 && !manager.IsOutOfService(value.Id)).ToDictionary(value=>value.Id));}
+        catch(Exception error){Log.Write("Extension theme revocation: "+error.GetType().Name);}
+    });
     internal bool ReconcileFailed {get;private set;}
     private bool backgroundStartFailed,restartOffered;
     // Pages wait for a blocker that has no background, and the last attempt to

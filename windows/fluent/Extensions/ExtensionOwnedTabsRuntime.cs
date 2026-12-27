@@ -70,7 +70,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
             Keys(args,"tabId","updateProperties");RequireOwnedActivation(sender.Id,target,Value(args,"updateProperties"));
         } else return false;
         if(ownedTabBrowser==null)throw new NotSupportedException("Owned browser tabs are unavailable.");
-        if(pending.Count>=1024 || ownedTabIntents.Count>=128)throw new InvalidOperationException("Too many extension tab operations.");
+        RequirePendingSpace(sender);
+        if(ownedTabIntents.Count>=128)throw new InvalidOperationException("Too many extension tab operations.");
         var owner=EnabledExtension(sender.Id);var lease=sender.NativeCreation?.CreationLease??throw new UnauthorizedAccessException();
         if(!bridge.IsCurrentCreationLease(lease))throw new UnauthorizedAccessException("The native creation configuration is no longer current.");
         var request=Token();var expires=Stopwatch.GetTimestamp()+IdleTicks;

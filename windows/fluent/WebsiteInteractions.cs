@@ -31,7 +31,7 @@ public sealed partial class MainWindow
     }
     private EngineTab? CreateWebsitePage(EngineTab opener,IntPtr configuration,IntPtr action,IntPtr features)
     {
-        if(closing || windowCloseRequested || activeScriptRequest!=null || host==null || opener.Closed || opener.IsExtensionHost)return null;
+        if(closing || windowCloseRequested || appDialogActive || activeScriptRequest!=null || host==null || opener.Closed || opener.IsExtensionHost)return null;
         if(SessionTabBatchActive || BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit)return null;
         // The pinned navigation-action C API has no modifier getter. Current
         // Win32 key state is a best-effort modifier hint; ordinary requested
@@ -39,9 +39,11 @@ public sealed partial class MainWindow
         var control=(NativeWindow.GetKeyState(0x11)&0x8000)!=0;
         var middle=(NativeWindow.GetKeyState(0x04)&0x8000)!=0;
         var shift=(NativeWindow.GetKeyState(0x10)&0x8000)!=0;
-        var foreground=!(control || middle) || shift;
+        // Never in front of the tab whose file picker is open.
+        var foreground=(!(control || middle) || shift) && !FileExchangeOverlayActive;
         var previous=SelectedTab;
         var tab=host.CreateRelatedTab(configuration);
+        tab.OpenerSite=WebKitHost.SourceOrigin(action)??WebKitHost.SiteOf(opener.Committed);
         try {
             switchingTab=true;selectionGeneration++;
             var item=new TabViewItem {Header=tab.Title,IsClosable=true,Tag=tab};
@@ -87,6 +89,8 @@ public sealed partial class MainWindow
             if(!request.Tab.Closed)EngineChanged(request.Tab);
         }
         PumpScriptDialogs();
+        downloadPermissionRequests.RemoveAll(request=>request.IsCompleted);
+        if(NextDownloadPermission!=null && DownloadApplicationUiIdle)PumpDownloadApplications();
     }
     private async void PumpScriptDialogs()
     {
@@ -133,8 +137,12 @@ public sealed partial class MainWindow
         content.Children.Add(new ScrollViewer {MaxHeight=260,Content=new TextBlock {Text=message,TextWrapping=TextWrapping.Wrap}});
         TextBox? prompt=null;
         if(request.Kind==ScriptDialogKind.Prompt) {
-            prompt=new TextBox {Text=request.DefaultText,PlaceholderText="Your response"};
+            prompt=new TextBox {MaxLength=ScriptDialogRequest.InputLimit,Text=request.DefaultText,PlaceholderText="Your response"};
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(prompt,"Your response");content.Children.Add(prompt);
+        }
+        CheckBox? stop=null;
+        if(!beforeUnload && request.Tab.DialogCount>1){
+            stop=new CheckBox {Content="Don't let this page show more messages"};content.Children.Add(stop);
         }
         var dialog=new ContentDialog {
             XamlRoot=RootGrid.XamlRoot,Content=content,
@@ -145,6 +153,10 @@ public sealed partial class MainWindow
         };
         activeScriptDialog=dialog;
         var result=await dialog.ShowAsync();
+        if(stop?.IsChecked==true && !request.IsCompleted){
+            request.Tab.DialogsBlocked=true;
+            foreach(var other in dialogQueue.Where(value=>value.Tab==request.Tab && value.Kind!=ScriptDialogKind.BeforeUnload && !value.IsCompleted).ToArray())other.Complete(false);
+        }
         return new(result==ContentDialogResult.Primary,result==ContentDialogResult.Primary ? prompt?.Text : null);
     }
     private void WindowClosingRequested(AppWindow sender,AppWindowClosingEventArgs args)
@@ -205,13 +217,35 @@ public sealed partial class MainWindow
             active.Complete(false);activeScriptDialog?.Hide();
         }
         foreach(var request in dialogQueue.Where(value=>value.Tab==tab && !value.IsCompleted && value.Kind!=ScriptDialogKind.BeforeUnload).ToArray())request.Complete(false);
-        try {if(host.TryClose(tab))CommitCloseTab(tab);}
+        try {if(host.TryClose(tab))CommitCloseTab(tab);else WatchTabClose(tab,tab.CloseAttempt);}
         catch(Exception error){Log.Write("Close request failed: "+error.GetType().Name);CancelCloseTab(tab);}
     }
+    // A page that keeps its process busy never answers the close request.
+    private ContentDialog? closePrompt;
+    private EngineTab? closePromptTab;
+    private async void WatchTabClose(EngineTab tab,long attempt)
+    {
+        bool Waiting()=>!closing && !tab.Closed && pendingCloses.Contains(tab) && tab.CloseAttempt==attempt;
+        try{
+            while(true){
+                await Task.Delay(TimeSpan.FromSeconds(5));
+                if(!Waiting())return;
+                if(HasPendingDialog(tab) || appDialogActive || activeScriptRequest!=null || menuIsOpen || FileExchangeOverlayActive)continue;
+                var title=DisplayText.Clean(tab.Title,80);
+                var dialog=new ContentDialog{Title="This page isn't answering",Content=new TextBlock{Text=(title.Length!=0?title:"The page")+" doesn't respond to closing. Changes you made on it may not be saved.",TextWrapping=TextWrapping.Wrap},
+                    PrimaryButtonText="Close anyway",CloseButtonText="Wait",DefaultButton=ContentDialogButton.Close};
+                closePrompt=dialog;closePromptTab=tab;
+                ContentDialogResult result;
+                try{result=await ShowAppDialogAsync(dialog);}finally{closePrompt=null;closePromptTab=null;}
+                if(result==ContentDialogResult.Primary && Waiting()){CommitCloseTab(tab);return;}
+            }
+        }catch(Exception error){Log.Write("Close prompt: "+error.GetType().Name);}
+    }
+    private void HideClosePrompt(EngineTab tab){if(closePromptTab==tab)closePrompt?.Hide();}
     private void CancelCloseTab(EngineTab tab)
     {
         if(!pendingCloses.Remove(tab))return;
-        NotifyExtensionTabCloseCancelled(tab.ExtensionTabId);
+        HideClosePrompt(tab);NotifyExtensionTabCloseCancelled(tab.ExtensionTabId);
         bulkCloseQueue.Clear();bulkCloseReturnTab=null;
         windowCloseRequested=false;
         CancelPendingBrowserRestart();
@@ -271,7 +305,7 @@ public sealed partial class MainWindow
     {
         if(TryCommitOwnedExtensionTabClose(tab))return;
         if(closing || host==null || tab.Closed || !items.TryGetValue(tab,out var item))return;
-        pendingCloses.Remove(tab);
+        pendingCloses.Remove(tab);HideClosePrompt(tab);
         var index=BrowserTabs.TabItems.IndexOf(item);var selected=SelectedTab==tab;
         // Only accepted closure enters recovery. A failed snapshot must not make
         // a crashed renderer impossible to close; teardown still owns the view.

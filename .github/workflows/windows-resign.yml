@@ -6,6 +6,11 @@
 # within 30 days, or a swap needs finishing, job "resign" (protected environment
 # "release-signing", needs the maintainer's approval) re-signs that release's own
 # manifest: same version, tag, MSI, ZIP, notes and compatibility, new dates only.
+# It signs only the tags and manifests that "check" showed for approval.
+#
+# Fail closed: a tag above the newest authentic manifest of its channel (its own
+# manifest is missing or damaged) stops this workflow on both channels until a
+# person has looked. The older release is never signed again in its place.
 #
 # Conflict rule: the client compares the authenticated manifests listed for one
 # channel and version in a single check, and counts a release only with exactly
@@ -49,6 +54,7 @@ jobs:
     outputs:
       due: ${{ steps.status.outputs.due }}
       recover: ${{ steps.status.outputs.recover }}
+      manifests: ${{ steps.status.outputs.manifests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,11 +73,25 @@ jobs:
           $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" status
           if ($LASTEXITCODE) { exit 1 }
           $status = ($json -join "`n") | ConvertFrom-Json
-          $due = @(foreach ($channel in 'release', 'development') { $newest = $status.$channel; if ($newest -and $newest.daysLeft -lt 30) { $newest.tag } })
+          $rows = @(foreach ($channel in 'release', 'development') { $newest = $status.$channel; if ($newest -and $newest.daysLeft -lt 30) { $newest } })
+          $due = @($rows | ForEach-Object tag)
           $releases = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json | ForEach-Object { $_ }
-          $recover = @($releases | Where-Object { -not $_.draft -and ($_.assets.name -ccontains 'Saker-update-x64.json.new' -or $_.assets.name -ccontains 'Saker-update-x64.json.old') } | ForEach-Object tag_name)
-          "due=$($due -join ' ')`nrecover=$($recover -join ' ')" >> $env:GITHUB_OUTPUT
-          "Due for re-signing: $(if ($due) { $due -join ', ' } else { 'none' }). Half-finished swaps: $(if ($recover) { $recover -join ', ' } else { 'none' })." >> $env:GITHUB_STEP_SUMMARY
+          $recover = @($releases | Where-Object { -not $_.draft -and $_.tag_name -cmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$' -and ($_.assets.name -ccontains 'Saker-update-x64.json.new' -or $_.assets.name -ccontains 'Saker-update-x64.json.old') } | ForEach-Object tag_name)
+          $manifests = @($rows | ForEach-Object { "$($_.tag)=$($_.manifestSha256)" })
+          "due=$($due -join ' ')`nrecover=$($recover -join ' ')`nmanifests=$($manifests -join ' ')" >> $env:GITHUB_OUTPUT
+          $blocked = @($status.blocked | Where-Object { $_ })
+          @(
+            "Due for re-signing: $(if ($due) { $due -join ', ' } else { 'none' }). Half-finished swaps: $(if ($recover) { $recover -join ', ' } else { 'none' })."
+            if ($rows) {
+              '', 'Approving signs exactly these manifests again, for 120 more days:'
+              '', '| Tag | Expires | MSI SHA-256 | Present manifest SHA-256 |', '| --- | --- | --- | --- |'
+              $rows | ForEach-Object { "| $($_.tag) | $($_.expiresUtc) | ``$($_.msiSha256)`` | ``$($_.manifestSha256)`` |" }
+            }
+            if ($blocked) { '', "**Newer versions without an authentic manifest: $($blocked -join ', ').** Nothing older on their channel is re-signed." }
+          ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          # A half-finished swap can be the reason, and recovery may repair it. Anything else needs a person.
+          $unexplained = @($blocked | Where-Object { $recover -cnotcontains $_ })
+          if ($unexplained) { throw "$($unexplained -join ', ') has no authentic manifest. Check the release by hand; nothing was signed." }
 
   resign:
     needs: check
@@ -142,17 +162,25 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ needs.check.outputs.manifests }}
         run: |
           . "$env:RUNNER_TEMP/swap.ps1"
-          # Chosen again after recovery, so a rerun after a failed swap targets the same newest release.
-          $status = ((& $signer status) -join "`n") | ConvertFrom-Json
+          # Read again after recovery, which can finish a release that was due. Nothing outside the approved list is signed.
+          $approved = @{}
+          foreach ($entry in $env:APPROVED -split ' ' | Where-Object { $_ }) { $name, $digest = $entry -split '=', 2; $approved[$name] = $digest }
+          $json = & $signer status
           if ($LASTEXITCODE) { exit 1 }
+          $status = ($json -join "`n") | ConvertFrom-Json
+          $blocked = @($status.blocked | Where-Object { $_ })
+          if ($blocked) { throw "$($blocked -join ', ') has no authentic manifest. Check the release by hand; nothing was signed." }
           $due = @(foreach ($channel in 'release', 'development') { $newest = $status.$channel; if ($newest -and $newest.daysLeft -lt 30) { $newest.tag } })
           foreach ($tag in $due) {
+            if (-not $approved.ContainsKey($tag)) { throw "$tag is due but was not part of this approval. Run the workflow again; nothing was signed." }
             if ($tag -notmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$') { throw "Unexpected tag $tag." }
             $current = @(Get-Asset (Get-Release $tag) $manifest)
             if ($current.Count -ne 1) { throw "$tag must hold exactly one manifest." }
             Save-Asset $current[0] "$env:RUNNER_TEMP/old-$tag.json"
+            if ((Get-FileHash "$env:RUNNER_TEMP/old-$tag.json" -Algorithm SHA256).Hash.ToLowerInvariant() -cne $approved[$tag]) { throw "The manifest of $tag changed after approval. Run the workflow again; nothing was signed." }
           }
           "tags=$($due -join ' ')" >> $env:GITHUB_OUTPUT
       - name: Re-sign and verify
@@ -162,12 +190,16 @@ jobs:
         env:
           SAKER_UPDATE_SIGNING_KEY: ${{ secrets.SAKER_UPDATE_SIGNING_KEY }} # read and cleared by the signer; never printed
           TAGS: ${{ steps.targets.outputs.tags }}
+          APPROVED: ${{ needs.check.outputs.manifests }}
         # The signer is the only process started here; it clears the key from its own copy
         # of the environment. Nothing in this step reads or prints the key.
         run: |
           foreach ($tag in $env:TAGS -split ' ') {
             if ($tag -notmatch '^(dev-)?v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}$') { throw "Unexpected tag $tag." }
-            & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" resign --tag $tag --manifest "$env:RUNNER_TEMP/old-$tag.json" --expiry-days 120 --key env --output "$env:RUNNER_TEMP/out-$tag"
+            $digest = @($env:APPROVED -split ' ' | Where-Object { $_.StartsWith("$tag=") })
+            if ($digest.Count -ne 1) { throw "$tag was not approved." }
+            $digest = $digest[0].Substring($tag.Length + 1)
+            & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" resign --tag $tag --manifest "$env:RUNNER_TEMP/old-$tag.json" --manifest-sha256 $digest --expiry-days 120 --key env --output "$env:RUNNER_TEMP/out-$tag"
             if ($LASTEXITCODE) { exit 1 }
           }
       - name: Swap the manifests in place

@@ -33,12 +33,15 @@ internal sealed partial class WebKitHost
             tab.Error=message+Environment.NewLine+problem;changed(tab);
         }catch(Exception error){Log.Write("Certificate explanation: "+error.GetType().Name);}
     }
+    // Checks a certificate without fetching anything from addresses written in it.
+    private static SslClientAuthenticationOptions QuietTls()=>new(){CertificateChainPolicy=new X509ChainPolicy{DisableCertificateDownloads=true,RevocationMode=X509RevocationMode.NoCheck}};
     private static async Task<string?> CertificateProblemAsync(Uri url)
     {
         string? problem=null;
-        using var handler=new HttpClientHandler{UseCookies=false,AllowAutoRedirect=false,UseDefaultCredentials=false};
-        handler.ServerCertificateCustomValidationCallback=(_,certificate,chain,errors)=>{
-            problem=DescribeCertificate(certificate,chain?.ChainStatus.Aggregate(X509ChainStatusFlags.NoError,(all,value)=>all|value.Status)??X509ChainStatusFlags.NoError,errors,url.IdnHost,DateTime.Now);
+        using var handler=new SocketsHttpHandler{UseCookies=false,AllowAutoRedirect=false,Credentials=null};
+        handler.SslOptions=QuietTls();
+        handler.SslOptions.RemoteCertificateValidationCallback=(_,certificate,chain,errors)=>{
+            problem=DescribeCertificate(certificate as X509Certificate2,chain?.ChainStatus.Aggregate(X509ChainStatusFlags.NoError,(all,value)=>all|value.Status)??X509ChainStatusFlags.NoError,errors,url.IdnHost,DateTime.Now);
             return false;
         };
         using var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(30)};

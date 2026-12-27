@@ -27,7 +27,7 @@ internal static class GitHubUpdateProtocol
     internal static JsonDocument Document(byte[] bytes,int limit)
     {
         Need(bytes.Length is >0&&bytes.Length<=limit,"Update metadata exceeds its limit.");
-        _=new UTF8Encoding(false,true).GetString(bytes);
+        try{_=new UTF8Encoding(false,true).GetString(bytes);}catch(DecoderFallbackException){throw new InvalidDataException("Update metadata is not valid UTF-8.");}
         var document=JsonDocument.Parse(bytes,new(){MaxDepth=16});
         try{
             void Check(JsonElement node){

@@ -140,14 +140,16 @@ internal sealed partial class ExtensionManager
     internal void ReplaceOptionalPermissions(InstalledExtension owner,ExtensionPermissionSet selected)
     {
         ExtensionPermissionSet added,removed;Exception? refused=null;
-        lock(gate){CheckOptionalOwner(owner);_ = PrepareOptionalRequest(owner,JsonSerializer.SerializeToElement(selected.Wire));var held=OptionalGrants(owner);
+        lock(gate){CheckOptionalOwner(owner);var held=OptionalGrants(owner);
             var permissions=selected.Permissions.Distinct(StringComparer.Ordinal).ToArray();var origins=selected.Origins.Select(OriginPattern).Distinct(StringComparer.Ordinal).ToArray();
             if(permissions.Length>256 || origins.Length>256)throw new ArgumentException("Too many optional permissions.");
             added=new(permissions.Except(held.Permissions,StringComparer.Ordinal).ToArray(),origins.Except(held.Origins,StringComparer.Ordinal).ToArray());
             removed=new(held.Permissions.Except(permissions,StringComparer.Ordinal).ToArray(),held.Origins.Except(origins,StringComparer.Ordinal).ToArray());
             if(added.Empty && removed.Empty)return;
             if(!removed.Empty)SaveOptionalGrants(owner,held.Permissions.Except(removed.Permissions,StringComparer.Ordinal).ToArray(),held.Origins.Except(removed.Origins,StringComparer.Ordinal).ToArray(),added:false);
-            if(!added.Empty)try{SaveOptionalGrants(owner,permissions,origins,added:true);}catch(Exception error) when(!removed.Empty){refused=error;}
+            // Only the added access is checked, so that nothing about the access
+            // already held can stop a removal.
+            if(!added.Empty)try{_=PrepareOptionalRequest(owner,JsonSerializer.SerializeToElement(added.Wire));SaveOptionalGrants(owner,permissions,origins,added:true);}catch(Exception error) when(!removed.Empty){refused=error;}
         }
         if(!removed.Empty)OptionalPermissionsChanged?.Invoke(owner,removed,false);
         // The dialog shows this text: say that the removal itself was saved (H4).

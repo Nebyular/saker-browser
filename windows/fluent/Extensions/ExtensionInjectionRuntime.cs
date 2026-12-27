@@ -25,6 +25,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         internal readonly InstalledExtension Owner=owner;
         internal readonly bool Legacy=legacy,Style=style,RemoveStyle=removeStyle;
         internal readonly Dictionary<string,ScriptFrame> Frames=[];
+        // Frames whose own process asked for, and got, leave to run this script.
+        internal readonly HashSet<string> Admitted=new(StringComparer.Ordinal);
         internal readonly EngineTab Tab=tab;
         internal readonly IntPtr Page=tab.Page;
         internal readonly long Generation=tab.DocumentGeneration,Expires=Stopwatch.GetTimestamp()+IdleTicks;
@@ -75,7 +77,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(scriptOperations.Count>=128)throw new InvalidOperationException("Too many extension scripts are pending.");
         var operation=new ScriptOperation(Token(),request,sender,EnabledExtension(sender.Id),target,legacy);scriptOperations.Add(operation.Token,operation);Schedule();
         try {
-            var selection=new Dictionary<string,object?>{{"allFrames",allFrames},{"matchAboutBlank",about}};if(!allFrames)selection["frameIds"]=frameIds??[0];
+            var selection=new Dictionary<string,object?>{{"allFrames",allFrames},{"matchAboutBlank",about}};if(!allFrames)selection["frameIds"]=(frameIds??[0]).Select(value=>RendererFrameId(target,value)).ToArray();
             bridge.SendToPage(operation.Page,"FluentExtensions.InspectFrames",new {operationId=operation.Token,id=sender.Id,selection});
             var snapshot=await operation.Snapshot.Task;
             if(!Current(operation) || !pending.ContainsKey(request))throw new OperationCanceledException("The script target changed.");
@@ -86,11 +88,14 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var targets=new List<ScriptFrame>();var seen=new HashSet<string>();var numbers=new HashSet<int>();
             foreach(var value in frameList.EnumerateArray()) {
                 var item=new ScriptFrame(Text(value,"frameId"),Text(value,"navigationId"),Integer(value,"browserFrameId",-1),Text(value,"url"),Text(value,"effectiveUrl"),NativeCreationIdentity.Decimal(value,"nativeFrameId"),NativeCreationIdentity.RequiredString(value,"nativeDocumentId",128),NativeCreationIdentity.Decimal(value,"nativeGeneration"));
-                if(item.FrameId=="" || item.NavigationId=="" || item.BrowserFrameId<0 || item.EffectiveUrl=="" || !seen.Add(item.FrameId) || !numbers.Add(item.BrowserFrameId) || !allFrames && !(frameIds??[0]).Contains(item.BrowserFrameId))throw new InvalidDataException("Invalid native frame identity.");
-                if(!manager.HasHostPermission(sender.Id,item.EffectiveUrl,target.ExtensionTabId))throw new UnauthorizedAccessException("The extension has no host permission for a selected frame.");
+                if(item.FrameId=="" || item.NavigationId=="" || item.BrowserFrameId<0 || item.EffectiveUrl=="" || !seen.Add(item.FrameId) || !numbers.Add(item.BrowserFrameId) || !allFrames && !(frameIds??[0]).Contains(PublicFrameId(target,item.NativeFrameId,item.BrowserFrameId==0)))throw new InvalidDataException("Invalid native frame identity.");
+                // As in Firefox, a call for all frames runs where the extension has access.
+                if(!manager.HasHostPermission(sender.Id,item.EffectiveUrl,target.ExtensionTabId)){if(allFrames)continue;throw new UnauthorizedAccessException("The extension has no host permission for a selected frame.");}
+                RequireCommittedMainFrame(sender.Id,target,item.BrowserFrameId,item.EffectiveUrl);
                 targets.Add(item);
                 operation.Frames.Add(item.FrameId,item);
             }
+            if(targets.Count==0)throw new UnauthorizedAccessException("The extension has no host permission for any frame.");
             if(!allFrames && targets.Count!=(frameIds??[0]).Length)throw new InvalidDataException("Incomplete native frame selection.");
             // One stable grant per native tab page preserves existing world
             // bindings, ports and timers across later injections. Script result
@@ -109,11 +114,22 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var wire=new List<JsonElement>();var returned=new HashSet<string>();
             foreach(var value in results.EnumerateArray()) {
                 var frameId=Text(value,"frameId");var number=Integer(value,"browserFrameId",-1);
-                if(!returned.Add(frameId) || !targets.Any(target=>target.FrameId==frameId && target.BrowserFrameId==number) || (Boolean(value,"undefinedMarker")==true)==value.TryGetProperty("value",out _))throw new InvalidDataException("Invalid native script result.");
-                wire.Add(value.Clone());
+                if(!returned.Add(frameId) || !targets.Any(target=>target.FrameId==frameId && target.BrowserFrameId==number) || !operation.Admitted.Contains(frameId) || (Boolean(value,"undefinedMarker")==true)==value.TryGetProperty("value",out _))throw new InvalidDataException("Invalid native script result.");
+                wire.Add(WithFrameId(value,PublicFrameId(target,targets.First(item=>item.FrameId==frameId).NativeFrameId,number==0)));
             }
             return wire.ToArray();
         } finally {scriptOperations.Remove(operation.Token);Touch(sender.Id,parentApi:true);Schedule();}
+    }
+    // The page's process reports the frame addresses. For the main frame the
+    // browser knows the real one, so the two must agree before any extension
+    // source is sent. A subframe's address can only come from its process.
+    private void RequireCommittedMainFrame(string id,EngineTab target,int browserFrameId,string effectiveUrl)
+    {
+        if(browserFrameId!=0)return;
+        var committed=target.Committed;
+        // These documents take their origin from the page that opened them.
+        if(committed.Length==0 || committed.StartsWith("about:",StringComparison.OrdinalIgnoreCase) || committed.StartsWith("blob:",StringComparison.OrdinalIgnoreCase))return;
+        if(!manager.HasHostPermission(id,committed,target.ExtensionTabId) || !SameOrigin(effectiveUrl,committed))throw new UnauthorizedAccessException("The page changed or is not available to this extension.");
     }
     private bool InjectionNotification(string name,JsonElement data)
     {
@@ -177,7 +193,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         manager.RequireScriptApiAccess(operation.Id,operation.Legacy);
         if(operation.Style)manager.RequireStyleAccess(operation.Id,operation.RemoveStyle);
         if(!manager.HasHostPermission(operation.Id,native.EffectiveUrl,operation.Tab.ExtensionTabId))throw new UnauthorizedAccessException("The script execution website grant changed.");
-        frame.NativeAuthorityKey=native.AuthorityKey;
+        RequireCommittedMainFrame(operation.Id,operation.Tab,frame.BrowserFrameId,native.EffectiveUrl);
+        frame.NativeAuthorityKey=native.AuthorityKey;operation.Admitted.Add(frame.FrameId);
     }
     private void RemoveInjectionEndpoint(Endpoint endpoint)
     {

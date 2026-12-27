@@ -11,14 +11,45 @@ public sealed partial class MainWindow
     private bool appDialogActive,restoringProfile;
     private ContentDialog? appDialog;
     private readonly Dictionary<EngineTab,(string Url,long Generation,Guid Visit)> recordedVisits=[];
+    private readonly Dictionary<EngineTab,(DateTimeOffset Start,int Count)> visitRates=[];
+    private const int VisitsPerMinute=30;
+    // One history entry per document for changes after '#', and a limit on how
+    // many entries one tab can add: a page can change its address in a loop.
+    private bool ReuseVisit(EngineTab tab,(string Url,long Generation,Guid Visit) previous)
+    {
+        static string Document(string url){var end=url.IndexOf('#');return end<0?url:url[..end];}
+        if(previous.Generation==tab.DocumentGeneration && Document(previous.Url)==Document(tab.Committed))return true;
+        var now=DateTimeOffset.UtcNow;
+        var rate=visitRates.TryGetValue(tab,out var saved) && now-saved.Start<TimeSpan.FromMinutes(1)?saved:(now,0);
+        visitRates[tab]=(rate.Item1,rate.Item2+1);
+        return rate.Item2>=VisitsPerMinute;
+    }
     private readonly Dictionary<EngineTab,double> restoreZoom=[];
 
     // One XAML dialog at a time, also shared by files/library/settings. Native
     // HWND content is suppressed for the complete overlay lifetime.
-    private async Task<ContentDialogResult> ShowAppDialogAsync(ContentDialog dialog,bool allowExtensionTabCreationWait=true)
+    // consentDelay: for a prompt that a page or extension can make appear. Its
+    // answers other than Close stay disabled for a moment after it opens and
+    // after the window becomes active, so a click meant for the page cannot
+    // land on them.
+    private static readonly TimeSpan ConsentDelay=TimeSpan.FromMilliseconds(800);
+    private void DelayConsent(ContentDialog dialog)
+    {
+        var primary=dialog.IsPrimaryButtonEnabled;var secondary=dialog.IsSecondaryButtonEnabled;var waiting=false;
+        var wait=DispatcherQueue.CreateTimer();wait.Interval=ConsentDelay;wait.IsRepeating=false;
+        void Hold(){
+            if(!waiting){primary=dialog.IsPrimaryButtonEnabled;secondary=dialog.IsSecondaryButtonEnabled;waiting=true;}
+            dialog.IsPrimaryButtonEnabled=false;dialog.IsSecondaryButtonEnabled=false;wait.Stop();wait.Start();
+        }
+        wait.Tick+=(_,_)=>{waiting=false;dialog.IsPrimaryButtonEnabled=primary;dialog.IsSecondaryButtonEnabled=secondary;};
+        void WindowActivated(object sender,WindowActivatedEventArgs args){if(args.WindowActivationState!=WindowActivationState.Deactivated)Hold();}
+        Hold();dialog.Opened+=(_,_)=>{Hold();Activated+=WindowActivated;};
+        dialog.Closed+=(_,_)=>{wait.Stop();Activated-=WindowActivated;};
+    }
+    private async Task<ContentDialogResult> ShowAppDialogAsync(ContentDialog dialog,bool allowExtensionTabCreationWait=true,bool consentDelay=false)
     {
         if(closing || appDialogActive || activeScriptRequest!=null)return ContentDialogResult.None;
-        appDialogActive=true;appDialog=dialog;appDialogAllowsExtensionTabCreationWait=allowExtensionTabCreationWait;dialog.XamlRoot=RootGrid.XamlRoot;UpdateOverlaySuppression();
+        appDialogActive=true;appDialog=dialog;appDialogAllowsExtensionTabCreationWait=allowExtensionTabCreationWait;dialog.XamlRoot=RootGrid.XamlRoot;UpdateOverlaySuppression();if(consentDelay)DelayConsent(dialog);
         try {return await dialog.ShowAsync();}
         finally {appDialog=null;appDialogActive=false;appDialogAllowsExtensionTabCreationWait=false;UpdateOverlaySuppression();if(!closing){QueueMaintenance();PumpScriptDialogs();if(SelectedTab is {} tab)QueueSelectedFocus(tab);DispatcherQueue.TryEnqueue(MaybeShowPasswordManagerOnboarding);DispatcherQueue.TryEnqueue(TryOpenPasswordManagerInstall);DrainDeferredExtensionTabCreations();PumpDownloadApplications();PumpWebsitePermissions();}}
     }
@@ -28,7 +59,8 @@ public sealed partial class MainWindow
         if(!tab.Loading && tab.Error=="" && !tab.Stopped && !tab.FileDownloadNavigation) {
             if(restoreZoom.Remove(tab,out var zoom))host?.SetZoom(tab,zoom);
             if(!recordedVisits.TryGetValue(tab,out var previous) || previous.Url!=tab.Committed || previous.Generation!=tab.DocumentGeneration) {
-                var visit=profile.AddVisit(tab.Committed,tab.Title);
+                Guid? reused=previous.Visit!=Guid.Empty && ReuseVisit(tab,previous)?previous.Visit:null;
+                var visit=profile.AddVisit(tab.Committed,tab.Title,reused);
                 if(visit!=null)recordedVisits[tab]=(tab.Committed,tab.DocumentGeneration,visit.Id);
             } else profile.UpdateVisitTitle(previous.Visit,tab.Title);
         }
@@ -110,6 +142,14 @@ public sealed partial class MainWindow
         }finally{restoringProfile=false;}
         ApplySelectedLogicalTab();SaveSessionSnapshot();PublishExtensionTabState();
         if(plan.RequestedTabRejected)StatusText.Text="Your saved 500 tabs were preserved. Close a tab before opening the requested address.";
+        if(profile?.RecoveryNotice is {} notice)ShowProfileNotice(notice);
+    }
+    private async void ShowProfileNotice(string notice)
+    {
+        try{
+            while(!closing && appDialogActive)await Task.Delay(500);
+            if(!closing)await ShowAppDialogAsync(new ContentDialog{Title="Problem with your profile",Content=notice,CloseButtonText="OK",DefaultButton=ContentDialogButton.Close});
+        }catch(Exception error){Log.Write("Profile notice: "+error.GetType().Name);}
     }
     private void EnsureRestoredTabLoaded(EngineTab tab)
     {
@@ -249,13 +289,19 @@ public sealed partial class MainWindow
             else if(manageRequested){await ShowSearchEnginesAsync(owner);if(!closing&&ReferenceEquals(profile,owner))ShowSettings();}
         }
     }
+    private void ClearHistoryRecords(ProfileStore owner)
+    {
+        owner.ClearHistory();recordedVisits.Clear();PruneSiteIcons(owner);
+        foreach(var record in closedTabs)record.Snapshot.Dispose();
+        closedTabs.Clear();ReopenMenuItem.IsEnabled=false;UpdateTabRecoveryMenuState();Log.RemoveOld();
+    }
     private async void ShowClearHistory()
     {
         if(profile==null || closing)return;var owner=profile;
-        var dialog=new ContentDialog{Title="Clear browsing history?",Content="Remove saved page visits from this profile. Bookmarks, website cookies and downloaded files are retained.",PrimaryButtonText="Clear history",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+        var dialog=new ContentDialog{Title="Clear browsing history?",Content="Remove saved page visits and recently closed tabs from this profile. Imported sessions, bookmarks, website cookies and downloaded files are retained.",PrimaryButtonText="Clear history",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
         if(await ShowAppDialogAsync(dialog)!=ContentDialogResult.Primary || closing || !ReferenceEquals(profile,owner))return;
         try{
-            owner.ClearHistory();PruneSiteIcons(owner);StatusText.Text="Clearing browsing history…";
+            ClearHistoryRecords(owner);StatusText.Text="Clearing browsing history…";
             await owner.FlushAsync();
             if(!closing && ReferenceEquals(profile,owner))StatusText.Text="Browsing history cleared.";
         }catch(Exception error){if(!closing && ReferenceEquals(profile,owner))StatusText.Text="History clearing is not complete: "+error.Message;}
@@ -271,24 +317,33 @@ public sealed partial class MainWindow
         var body=Form();body.Children.Add(Label("Clear selected categories for all sites and all time in this profile. Reload open pages afterward. Bookmarks and downloaded files are retained."));
         var history=new CheckBox{Content="Browsing history",IsChecked=true};
         var downloadEntries=new CheckBox{Content="Downloads list (the files are kept)",IsChecked=true};
+        var sessions=new CheckBox{Content="Imported sessions"};
+        var importedDownloads=new CheckBox{Content="Imported download history"};
+        var updateBackups=new CheckBox{Content="Profile copies made by updates (returning to the Release version may then start with an empty profile)"};
         var cookies=new CheckBox{Content="Cookies (sign out of websites)"};
         var storage=new CheckBox{Content="Website storage and service workers"};
         var cache=new CheckBox{Content="Cached pages and resources"};
         var addresses=new CheckBox{Content="Saved addresses and contact details"};
         var formValues=new CheckBox{Content="Saved form values",IsChecked=false};
-        body.Children.Add(history);body.Children.Add(downloadEntries);body.Children.Add(cookies);body.Children.Add(storage);body.Children.Add(cache);body.Children.Add(addresses);body.Children.Add(formValues);
+        body.Children.Add(history);body.Children.Add(downloadEntries);body.Children.Add(sessions);body.Children.Add(importedDownloads);body.Children.Add(updateBackups);body.Children.Add(cookies);body.Children.Add(storage);body.Children.Add(cache);body.Children.Add(addresses);body.Children.Add(formValues);
         if(await ShowAppDialogAsync(new ContentDialog{Title="Clear browsing data",Content=body,PrimaryButtonText="Clear selected",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close})!=ContentDialogResult.Primary)return;
         if(closing || !ReferenceEquals(profile,owner) || !ReferenceEquals(host,engine))return;
         try {
-            if(history.IsChecked==true){owner.ClearHistory();PruneSiteIcons(owner);}
+            if(history.IsChecked==true)ClearHistoryRecords(owner);
+            if(sessions.IsChecked==true)owner.ClearImportedSessions();
+            if(importedDownloads.IsChecked==true)owner.ClearDownloadHistory();
             if(downloadEntries.IsChecked==true)engine.RemoveFinishedDownloads();
             if(addresses.IsChecked==true || formValues.IsChecked==true)await owner.ClearSecureDataAsync(false,false,addresses.IsChecked==true,formValues.IsChecked==true);
-            await owner.FlushAsync();if(closing || !ReferenceEquals(host,engine))return;
+            // Website data is cleared even if the profile could not be saved.
+            Exception? unsaved=null;try{await owner.FlushAsync();}catch(Exception error){unsaved=error;}
+            if(closing || !ReferenceEquals(host,engine))return;
             WebsiteDataCategory categories=0;
             if(cookies.IsChecked==true)categories|=WebsiteDataCategory.Cookies;
             if(storage.IsChecked==true)categories|=WebsiteDataCategory.LocalStorage|WebsiteDataCategory.IndexedDB|WebsiteDataCategory.CacheStorage|WebsiteDataCategory.ServiceWorkers;
             if(cache.IsChecked==true)categories|=WebsiteDataCategory.NetworkCache|WebsiteDataCategory.MemoryCache;
             if(categories!=0)await ProfileWebsiteData.ClearAsync(engine.WebsiteDataStore,categories);
+            if(updateBackups.IsChecked==true)await RemoveSakerProfileBackupsAsync(owner.DirectoryPath);
+            if(unsaved!=null)throw unsaved;
             if(!closing)StatusText.Text="Selected browsing data cleared. Reload open pages to use the cleared state.";
         }catch(Exception error){if(!closing)StatusText.Text="Some browsing data could not be cleared: "+error.Message;}
     }

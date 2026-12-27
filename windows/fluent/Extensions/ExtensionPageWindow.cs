@@ -42,6 +42,7 @@ internal sealed class ExtensionPageWindow : Window
     internal ExtensionPageWindow(WebKitHost host,IntPtr owner,string id,string name,string url,string prefix,string epoch,string role,Action onClosed,
         ExtensionPagePurpose? purpose=null,int logicalTabId=-1,int windowId=-1,int? width=null,int? height=null,Action<ExtensionPageWindow>? beforeNavigate=null)
     {
+        name=DisplayText.Clean(name);if(name.Length==0)name="Extension";
         this.host=host;this.onClosed=onClosed;extensionName=name;extensionId=id;ownerWindow=owner;
         Purpose=purpose??(role=="popup"?ExtensionPagePurpose.ActionPopup:ExtensionPagePurpose.ManifestOptions);
         var actionWidget=Purpose==ExtensionPagePurpose.ActionPopup;

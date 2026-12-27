@@ -62,7 +62,7 @@ public sealed partial class MainWindow
             switch(command.Action){
                 case DownloadToolbarAction.Copy:
                     if(item.Url.Length==0)return;
-                    var content=new DataPackage();content.SetText(item.Url);Clipboard.SetContent(content);Clipboard.Flush();
+                    PageClipboard.SetText(item.Url,keep:true);
                     StatusText.Text="Download link copied.";DownloadsButton.Focus(FocusState.Programmatic);return;
                 case DownloadToolbarAction.Retry:
                     if(!command.Owner.CanRetryDownload(item))return;

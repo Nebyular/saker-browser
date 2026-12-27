@@ -44,8 +44,10 @@ internal sealed partial class WebKitHost
     private WebsitePermissionStore? websitePermissions;
     private readonly HashSet<WebsitePermissionRequest> websitePermissionRequests=[];
     private readonly Dictionary<ulong,WebsiteNotificationView> websiteNotifications=[];
-    private readonly HashSet<(EngineTab Tab,long Generation,string Origin,WebsiteCapability Capability)> websiteGrantedDocuments=[];
-    private readonly HashSet<(EngineTab Tab,long Generation)> websiteRevokedLocationDocuments=[];
+    private readonly HashSet<(EngineTab Tab,string Origin,WebsiteCapability Capability)> websiteGrantedDocuments=[];
+    // Both sets describe the document a tab shows. That document stays alive until
+    // another one commits, so a navigation that only starts must not clear them.
+    private readonly HashSet<EngineTab> websiteRevokedLocationDocuments=[];
     private bool websiteLocationRequested;
     private IntPtr websiteNotificationManager,websiteLocationManager;
     private WebsitePermissionNative.NotificationShow? websiteShow;
@@ -117,7 +119,7 @@ internal sealed partial class WebKitHost
             var current=!disposed && !tab.Closed && !tab.RendererTerminated && !tab.IsExtensionHost && tab.Page==page && Selected==tab && !tab.Loading && !tab.CloseNegotiationPending && origin!=null && WebsitePermissionStore.IsSecureOrigin(origin) && origin==WebsitePermissionStore.OriginFromUrl(tab.Committed) && (frame==IntPtr.Zero || frame==PageToolsNative.WKPageGetMainFrame(page));
             if(!current || websitePermissions?.Available!=true || websitePermissionRequests.Count+websiteMediaRequests.Count>=16){DenyWebsitePermission(listener,capability);return;}
             var decision=websitePermissions.Get(origin!,capability);
-            request=new WebsitePermissionRequest(tab,capability,origin!,listener,(value,allowed)=>{websitePermissionRequests.Remove(value);if(allowed)websiteGrantedDocuments.Add((value.Tab,value.Generation,value.Origin,value.Capability));});websitePermissionRequests.Add(request);
+            request=new WebsitePermissionRequest(tab,capability,origin!,listener,(value,allowed)=>{websitePermissionRequests.Remove(value);if(allowed)websiteGrantedDocuments.Add((value.Tab,value.Origin,value.Capability));});websitePermissionRequests.Add(request);
             if(decision!=WebsitePermissionDecision.Ask){request.Complete(decision==WebsitePermissionDecision.Allow);return;}
             if(tab.WebsitePromptCount++>=3 || WebsitePermissionRequested==null){request.Complete(false);return;}
             WebsitePermissionRequested(request);ExpireWebsitePermission(request);
@@ -131,7 +133,7 @@ internal sealed partial class WebKitHost
     {
         foreach(var request in websitePermissionRequests.Where(value=>value.Origin==origin && value.Capability==capability).ToArray())request.Complete(false);
         if(capability==WebsiteCapability.Location){
-            foreach(var grant in websiteGrantedDocuments.Where(value=>value.Origin==origin && value.Capability==capability).ToArray()){websiteRevokedLocationDocuments.Add((grant.Tab,grant.Generation));websiteGrantedDocuments.Remove(grant);}
+            foreach(var grant in websiteGrantedDocuments.Where(value=>value.Origin==origin && value.Capability==capability).ToArray()){websiteRevokedLocationDocuments.Add(grant.Tab);websiteGrantedDocuments.Remove(grant);}
             // The pin has no Windows per-document revoke API. Stop the shared
             // sensor and fail closed until every revoked document navigates or
             // closes, preventing another site's restart from reviving its watch.
@@ -151,11 +153,16 @@ internal sealed partial class WebKitHost
         try {
             var tab=tabs.FirstOrDefault(value=>!value.Closed && !value.IsExtensionHost && value.Page==page);
             var origin=WebsitePermissionStore.NormalizeOrigin(WK.TakeString(WK.WKSecurityOriginCopyToString(WebsitePermissionNative.WKNotificationGetSecurityOrigin(notification))));
-            if(disposed || tab==null || origin==null || origin!=WebsitePermissionStore.OriginFromUrl(tab.Committed) || (websitePermissions?.Get(origin,WebsiteCapability.Notifications)!=WebsitePermissionDecision.Allow && !websiteGrantedDocuments.Contains((tab,tab.DocumentGeneration,origin,WebsiteCapability.Notifications))) || WebsitePermissionNative.WKNotificationGetIsPersistent(notification) || websiteNotifications.Count>=16 || WebsiteNotificationShown==null){CloseNativeWebsiteNotification(WebsitePermissionNative.WKNotificationGetID(notification));return;}
+            if(disposed || tab==null || origin==null || origin!=WebsitePermissionStore.OriginFromUrl(tab.Committed) || !WebsiteNotificationAllowed(tab,origin) || WebsitePermissionNative.WKNotificationGetIsPersistent(notification) || websiteNotifications.Count>=16 || WebsiteNotificationShown==null){CloseNativeWebsiteNotification(WebsitePermissionNative.WKNotificationGetID(notification));return;}
             var id=WebsitePermissionNative.WKNotificationGetID(notification);var row=new WebsiteNotificationView(id,tab,tab.DocumentGeneration,origin,LimitNotificationText(WK.TakeString(WebsitePermissionNative.WKNotificationCopyTitle(notification)),160),LimitNotificationText(WK.TakeString(WebsitePermissionNative.WKNotificationCopyBody(notification)),2048));
             websiteNotifications[id]=row;WebsiteNotificationShown(row);WebsitePermissionNative.WKNotificationManagerProviderDidShowNotification(websiteNotificationManager,id);
         }catch(Exception error){Log.Write("Website notification callback: "+error.GetType().Name);}
     }
+    // A saved Block wins over an earlier one-time permission.
+    private bool WebsiteNotificationAllowed(EngineTab tab,string origin)=>websitePermissions?.Get(origin,WebsiteCapability.Notifications) switch{
+        WebsitePermissionDecision.Allow=>true,
+        WebsitePermissionDecision.Ask=>websiteGrantedDocuments.Contains((tab,origin,WebsiteCapability.Notifications)),
+        _=>false};
     private static string LimitNotificationText(string text,int max)=>text.Length>max?text[..max]:text;
     internal void ClickWebsiteNotification(ulong id)
     {if(websiteNotifications.TryGetValue(id,out var row) && !row.Tab.Closed && row.Tab.DocumentGeneration==row.Generation){WebsitePermissionNative.WKNotificationManagerProviderDidClickNotification(websiteNotificationManager,id);RemoveWebsiteNotification(id,true);}}
@@ -192,8 +199,14 @@ internal sealed partial class WebKitHost
     {
         CancelWebsiteMediaPermissions(tab);
         tab.WebsitePromptCount=0;foreach(var request in websitePermissionRequests.Where(value=>value.Tab==tab).ToArray())request.Complete(false);foreach(var row in websiteNotifications.Values.Where(value=>value.Tab==tab).ToArray())RemoveWebsiteNotification(row.Id,true);
+        if(tab.Closed || tab.RendererTerminated)ForgetWebsiteDocument(tab);
+    }
+    // Only when the tab's document is gone: another committed, its process ended
+    // or the tab closed.
+    private void ForgetWebsiteDocument(EngineTab tab)
+    {
         websiteGrantedDocuments.RemoveWhere(value=>value.Tab==tab);
-        var unblocked=websiteRevokedLocationDocuments.RemoveWhere(value=>value.Tab==tab)>0;
+        var unblocked=websiteRevokedLocationDocuments.Remove(tab);
         if(unblocked && websiteRevokedLocationDocuments.Count==0 && websiteLocationRequested && !disposed)StartWebsiteLocation();
     }
     private void DisposeWebsitePermissions()

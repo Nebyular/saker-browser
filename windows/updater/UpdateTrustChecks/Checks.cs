@@ -190,6 +190,13 @@ Need(ignored!=null&&ignored.Notes=="A","an unknown-key manifest is ignored, not 
 var untrustedBackup=await Discover(legacy,["0.2.0","0.2.0"],[Envelope(Payload(notes:"A"),primary),Envelope(Payload(notes:"B"),backup)]);
 Need(untrustedBackup!=null&&untrustedBackup.Notes=="A","under schema 2 a backup-signed manifest is unauthenticated and ignored");
 
+// An unsigned manifest that is not UTF-8, or a release with an overlong tag, cannot stop the check.
+Reject("manifest that is not UTF-8",()=>Verify(two,[0xff,0xfe,0x00]));
+var badBytes=await Discover(two,["0.3.0","0.2.0"],[[0xff],Envelope(Payload(),primary)]);
+Need(badBytes!=null&&badBytes.Version==new Version(0,2,0),"a manifest that is not UTF-8 is ignored beside an authentic release");
+var longTag=await Discover(two,["0.3.0"+new string('0',80),"0.2.0"],[Envelope(Payload(),primary)]);
+Need(longTag!=null&&longTag.Version==new Version(0,2,0),"a release with an overlong tag is ignored");
+
 // TK5: a lost primary can be replaced only if a backup is already trusted. Warn, do not fail,
 // until the maintainer supplies the backup public key.
 if(!branch.Keys.Any(k=>k.Role=="backup"))Console.WriteLine("WARNING: "+args[0]+" trusts no backup key; a lost primary would strand installations.");

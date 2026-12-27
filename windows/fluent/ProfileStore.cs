@@ -83,7 +83,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     private Dictionary<Guid,long> downloadHistoryRedactions=[];
     private SearchEngineSnapshot searchEngines=new(Array.Empty<CustomSearchEngineRecord>());
     private Dictionary<Guid,long> searchEngineRedactions=[];
-    private long clearBackupDownloadsRevision;
+    private long clearBackupDownloadsRevision,clearBackupSessionsRevision;
     private long revision,persistedRevision;
     private readonly Dictionary<Guid,long> historyRedactions=[];
     private long clearBackupHistoryRevision;
@@ -132,6 +132,8 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             // independently overwriting each other's application metadata.
             var ownership=new FileStream(Path.Combine(directory,"profile.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.Asynchronous);
             try {
+            // Copies of the whole profile that an interrupted save left behind.
+            try{ProfileRecoveryFiles.RemoveInterruptedSaves(directory);}catch(Exception error) when(error is IOException or UnauthorizedAccessException){Log.Write("Interrupted profile saves were not removed: "+error.Message);}
             var file=Path.Combine(directory,"profile.json");ProfileDocument? document=null;string? notice=null;
             if(File.Exists(file)){
                 try {document=await ReadDocument(file);}
@@ -139,13 +141,14 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                 catch(Exception error) when(error is JsonException or InvalidDataException){
                     var backup=file+".corrupt-"+DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfff",System.Globalization.CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N")+".json";
                     File.Move(file,backup);
-                    notice="The damaged profile was preserved as "+Path.GetFileName(backup)+". ";
+                    notice="Saker could not read your profile. The old file was kept as "+Path.GetFileName(backup)+". ";
                     if(File.Exists(file+".bak")){
-                        try {document=await ReadDocument(file+".bak");notice+="The previous valid snapshot was recovered.";}
+                        try {document=await ReadDocument(file+".bak");notice+="Your previous saved copy was opened instead.";}
                         catch(UnsupportedProfileVersionException){throw;}
-                        catch(Exception backupError) when(backupError is JsonException or InvalidDataException){notice+="The backup was also invalid; a fresh profile was opened.";}
-                    }else notice+="A fresh profile was opened.";
+                        catch(Exception backupError) when(backupError is JsonException or InvalidDataException){notice+="The saved copy could not be read either, so an empty profile was opened. Clearing browsing data deletes the old file.";}
+                    }else notice+="An empty profile was opened. Clearing browsing data deletes the old file.";
                 }
+                if(notice==null && document is {LeftOut:>0})notice=document.LeftOut==1?"One saved address was damaged and has been left out of your profile.":$"{document.LeftOut:N0} saved addresses were damaged and have been left out of your profile.";
             }
             // A future schema is never renamed, overwritten or silently reset.
             var profileId=document is {ProfileId:var storedId} && storedId!=Guid.Empty ? storedId : Guid.NewGuid();
@@ -161,7 +164,9 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     }
     private static async Task<ProfileDocument> ReadDocument(string file)
     {
-        if(new FileInfo(file).Length>64*1024*1024)throw new InvalidDataException("Profile exceeds the supported 64 MiB limit");
+        // Saker 0.1.2 could write more than it accepted back. Read such a profile:
+        // its history is shortened before the next save.
+        if(new FileInfo(file).Length>4*ProfileByteLimit)throw new InvalidDataException("Profile exceeds the supported size limit");
         await using var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
         using var json=await JsonDocument.ParseAsync(input);
         var root=json.RootElement;
@@ -197,16 +202,24 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         if(version>=6 && !root.TryGetProperty("downloadHistory",out _))throw new UnsupportedProfileVersionException("Profile download history section is missing; this file was not changed");
         if(version<6 && (result.DownloadHistory==null || result.DownloadHistory.Count!=0))throw new UnsupportedProfileVersionException("Profile version does not match download history; this file was not changed");
         result.DownloadHistory=DownloadHistoryStore.CopyRecords(result.DownloadHistory).ToList();
+        // One address that this version does not accept must not cost the user the
+        // whole profile. Leave out only that entry.
+        result.LeftOut+=result.ReadingList?.RemoveAll(value=>value!=null && value.Url!=null && !TryUrl(value.Url,false,out _))??0;
         if(result.ReadingList==null || result.ReadingList.Count>50000 || result.ReadingList.Any(value=>value==null || value.Id==Guid.Empty || !ValidReadingList(value.Title,value.Url,value.Source) || !ValidReadingDates(value.AddedUtc,value.ModifiedUtc,value.LastReadUtc)) || result.ReadingList.Select(value=>value.Id).Distinct().Count()!=result.ReadingList.Count || result.ReadingList.Select(value=>value.Url).Distinct(StringComparer.Ordinal).Count()!=result.ReadingList.Count)throw new InvalidDataException("Invalid reading list records");
         if(version<3){if(result.SecureData?.Length>0 || result.ExtensionInventory?.Count>0)throw new VaultDataException("Profile version does not match imported data sections; this file was not changed");result.ProfileId=Guid.Empty;result.SecureData=[];result.ExtensionInventory=[];}
         if(result.SecureData==null || result.SecureData.Length>20*1024*1024 || result.ExtensionInventory==null || result.ExtensionInventory.Count>2000 || result.ExtensionInventory.Any(value=>value==null || value.Id==Guid.Empty || !ValidInventory(value.Browser,value.SourceProfile,value.SourceIdentifier,value.Name,value.Version,value.Developer,value.Marketplace)) || result.ExtensionInventory.Select(value=>value.Id).Distinct().Count()!=result.ExtensionInventory.Count)throw new InvalidDataException("Invalid imported data sections");
         if(result.Settings==null || result.Bookmarks==null || result.History==null || result.Folders==null || result.Session?.Tabs==null)throw new InvalidDataException("Profile sections are missing");
         ValidateSettings(result.Settings,new SearchEngineSnapshot(result.SearchEngines));
         if(version==1 && result.Settings.HistoryRetentionDays==0)throw new InvalidDataException("Schema1 history retention must be positive");
+        result.LeftOut+=result.Bookmarks.RemoveAll(value=>value!=null && !TryUrl(value.Url,true,out _));
+        result.LeftOut+=result.History.RemoveAll(value=>value!=null && !TryUrl(value.Url,false,out _));
+        if(result.Session.Tabs.Any(value=>value!=null && !TryUrl(value.Url,true,out _)))
+            result.Session=result.Session with {Tabs=result.Session.Tabs.Select(value=>value==null || TryUrl(value.Url,true,out _)?value!:value with {Url=SessionUrl(value.Url),BrowserFileIntentUrl=null}).ToArray()};
+        var folderNames=new HashSet<string>(result.Folders.Where(value=>value!=null),StringComparer.OrdinalIgnoreCase);
         if(result.Bookmarks.Count>50000 || result.History.Count>200000 || result.Folders.Count>10000 || result.Session.Tabs.Count>500)throw new InvalidDataException("Profile record limit exceeded");
         if(result.Bookmarks.Any(value=>value==null || value.Id==Guid.Empty || !TryUrl(value.Url,true,out _) || value.Title==null || value.Folder==null) || result.Bookmarks.Select(value=>value.Id).Distinct().Count()!=result.Bookmarks.Count)throw new InvalidDataException("Invalid bookmark records");
         if(result.History.Any(value=>value==null || value.Id==Guid.Empty || !TryUrl(value.Url,false,out _) || value.Title==null) || result.History.Select(value=>value.Id).Distinct().Count()!=result.History.Count)throw new InvalidDataException("Invalid history records");
-        if(result.Folders.Any(value=>string.IsNullOrWhiteSpace(value) || value.Length>512 || value.Any(char.IsControl)) || result.Bookmarks.Any(value=>value.Folder!="" && !result.Folders.Contains(value.Folder,StringComparer.OrdinalIgnoreCase)) || result.Session.Tabs.Any(value=>value==null || !TryUrl(value.Url,true,out _) || value.Title==null || !double.IsFinite(value.Zoom) || value.Zoom<0.25 || value.Zoom>5 || value.BrowserFileIntentUrl!=null && BrowserFileNavigation.IntentFor(value.Url,value.BrowserFileIntentUrl)==null) || result.Session.SelectedIndex<0 || result.Session.SelectedIndex>=Math.Max(1,result.Session.Tabs.Count))throw new InvalidDataException("Invalid folder or session records");
+        if(result.Folders.Any(value=>string.IsNullOrWhiteSpace(value) || value.Length>512 || value.Any(char.IsControl)) || result.Bookmarks.Any(value=>value.Folder!="" && !folderNames.Contains(value.Folder)) || result.Session.Tabs.Any(value=>value==null || !TryUrl(value.Url,true,out _) || value.Title==null || !double.IsFinite(value.Zoom) || value.Zoom<0.25 || value.Zoom>5 || value.BrowserFileIntentUrl!=null && BrowserFileNavigation.IntentFor(value.Url,value.BrowserFileIntentUrl)==null) || result.Session.SelectedIndex<0 || result.Session.SelectedIndex>=Math.Max(1,result.Session.Tabs.Count))throw new InvalidDataException("Invalid folder or session records");
         return result;
     }
 
@@ -259,12 +272,19 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     }
     internal HistoryRecord? AddVisit(string url,string title,Guid? visitId=null)
     {
-        if(!TryUrl(url,false,out var normalized))return null;
+        // Very long addresses only serve to fill the profile.
+        if(!TryUrl(url,false,out var normalized) || normalized.Length>8192)return null;
         HistoryRecord record;
-        lock(gate){EnsureOpen();var id=visitId??Guid.NewGuid();if(id==Guid.Empty)throw new ArgumentException("Visit ID must not be empty");var existing=history.FindIndex(value=>value.Id==id);record=existing>=0 ? history[existing] with {Title=Text(title,4096),Url=normalized} : new(id,normalized,Text(title,4096),DateTimeOffset.UtcNow);if(existing>=0)history[existing]=record;else history.Add(record);PruneHistory();MarkDirty();}
+        lock(gate){EnsureOpen();var id=visitId??Guid.NewGuid();if(id==Guid.Empty)throw new ArgumentException("Visit ID must not be empty");var existing=visitId==null ? -1 : history.FindLastIndex(value=>value.Id==id);record=existing>=0 ? history[existing] with {Title=Text(title,4096),Url=normalized} : new(id,normalized,Text(title,4096),DateTimeOffset.UtcNow);
+            historyBytes+=HistoryCost(record)-(existing>=0 ? HistoryCost(history[existing]) : 0);
+            if(existing>=0)history[existing]=record;else history.Add(record);
+            // A page can add visits quickly. Age only needs a look now and then;
+            // the count and size limits are exact.
+            if(history.Count>200000 || historyBytes>HistoryByteLimit || DateTimeOffset.UtcNow-historyPruned>TimeSpan.FromMinutes(1))PruneHistory();
+            MarkDirty();}
         Changed?.Invoke();return record;
     }
-    internal bool UpdateVisitTitle(Guid id,string title)=>Mutate(()=>{var index=history.FindIndex(value=>value.Id==id);if(index<0)return false;var updated=Text(title,4096);if(history[index].Title==updated)return false;history[index]=history[index] with {Title=updated};return true;});
+    internal bool UpdateVisitTitle(Guid id,string title)=>Mutate(()=>{var index=history.FindLastIndex(value=>value.Id==id);if(index<0)return false;var updated=Text(title,4096);if(history[index].Title==updated)return false;var renamed=history[index] with {Title=updated};historyBytes+=HistoryCost(renamed)-HistoryCost(history[index]);history[index]=renamed;return true;});
     internal IReadOnlyList<HistoryRecord> QueryHistory(string query)=>History.Where(value=>Match(query,value.Title,value.Url)).ToArray();
     internal bool DeleteVisit(Guid id)
     {
@@ -276,7 +296,12 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         }
         if(removed)Changed?.Invoke();return removed;
     }
-    internal void ClearHistory()=>Mutate(()=>{history.Clear();clearBackupHistoryRevision=revision+1;return true;});
+    internal void ClearImportedSessions()
+    {
+        lock(gate){EnsureOpen();if(importedSessions.Bundles.Count!=0)importedSessions=new(Array.Empty<ImportedSessionBundleRecord>());clearBackupSessionsRevision=revision+1;MarkDirty();}
+        NotifySessionCommitted();
+    }
+    internal void ClearHistory()=>Mutate(()=>{history.Clear();historyBytes=0;clearBackupHistoryRevision=revision+1;return true;});
     internal void UpdateSettings(BrowserSettings value,BrowserSettings expected,SearchEngineSnapshot expectedSearchEngines)
     {
         // A dialog may only replace the exact immutable settings it reviewed.
@@ -288,10 +313,10 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     internal void SaveSession(IEnumerable<SessionTab> tabs,int selectedIndex)
     {
         var saved=tabs.Select(value=>{
-            if(!TryUrl(value.Url,true,out var url))throw new ArgumentException("Invalid session URL");
+            var url=SessionUrl(value.Url);
             if(!double.IsFinite(value.Zoom) || value.Zoom<0.25 || value.Zoom>5)throw new ArgumentException("Invalid session zoom");
             if(value.BrowserFileIntentUrl!=null && BrowserFileNavigation.IntentFor(value.Url,value.BrowserFileIntentUrl)==null)throw new ArgumentException("The saved file intent differs from its tab.");
-            return value with {Url=url,Title=Text(value.Title,4096),BrowserFileIntentUrl=value.BrowserFileIntentUrl!=null?url:null};
+            return value with {Url=url,Title=Text(value.Title,4096),BrowserFileIntentUrl=value.BrowserFileIntentUrl!=null && url!="about:blank"?url:null};
         }).Take(501).ToArray();
         if(saved.Length>500)throw new ArgumentException("Session tab limit reached");
         var selection=saved.Length==0 ? 0 : Math.Clamp(selectedIndex,0,saved.Length-1);
@@ -341,13 +366,35 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     {bool changed;lock(gate){EnsureOpen();changed=action();if(changed)MarkDirty();}if(changed)Changed?.Invoke();return changed;}
     private void MarkDirty(){revision++;writes.Writer.TryWrite(true);}
     private void EnsureOpen(){if(stopping)throw new ObjectDisposedException(nameof(ProfileStore));}
+    // Websites choose the addresses and titles in history, so it has a size limit
+    // as well as a count. It stays well below the profile's own limit, which
+    // also has to hold saved passwords and bookmarks.
+    private const long ProfileByteLimit=64L*1024*1024,HistoryByteLimit=48L*1024*1024;
+    private long historyBytes;
+    private DateTimeOffset historyPruned;
+    private static long HistoryCost(HistoryRecord value)=>180+JsonCost(value.Url)+JsonCost(value.Title);
+    // An upper bound: the profile's JSON writes some characters as \uXXXX.
+    private static long JsonCost(string value){long size=0;foreach(var c in value)size+=char.IsAsciiLetterOrDigit(c) || c is ' ' or '/' or ':' or '.' or '-' or '_' or '?' or '=' or '%' or '#' or ',' or ';'?1:6;return size;}
     private bool PruneHistory()
     {
+        historyPruned=DateTimeOffset.UtcNow;
         var cutoff=settings.HistoryRetentionDays==0 ? DateTimeOffset.MinValue : DateTimeOffset.UtcNow.AddDays(-settings.HistoryRetentionDays);
         var expired=history.Where(value=>value.VisitedUtc<cutoff).Select(value=>value.Id).ToArray();
         foreach(var id in expired)historyRedactions[id]=revision+1;
         var removed=history.RemoveAll(value=>value.VisitedUtc<cutoff);
-        if(history.Count>200000){history.Sort((left,right)=>right.VisitedUtc.CompareTo(left.VisitedUtc));foreach(var item in history.Skip(200000))historyRedactions[item.Id]=revision+1;history.RemoveRange(200000,history.Count-200000);removed++;}return removed!=0;
+        if(history.Count>200000){history.Sort((left,right)=>right.VisitedUtc.CompareTo(left.VisitedUtc));foreach(var item in history.Skip(200000))historyRedactions[item.Id]=revision+1;history.RemoveRange(200000,history.Count-200000);removed++;}
+        historyBytes=history.Sum(HistoryCost);
+        // Go some way below the limit, so that this does not run for each visit.
+        if(historyBytes>HistoryByteLimit && DropOldestHistory(HistoryByteLimit/10*9))removed++;
+        return removed!=0;
+    }
+    private bool DropOldestHistory(long budget)
+    {
+        history.Sort((left,right)=>right.VisitedUtc.CompareTo(left.VisitedUtc));
+        long size=0;var keep=0;while(keep<history.Count && (size+=HistoryCost(history[keep]))<=budget)keep++;
+        if(keep==history.Count)return false;
+        foreach(var item in history.Skip(keep))historyRedactions[item.Id]=revision+1;
+        history.RemoveRange(keep,history.Count-keep);historyBytes=history.Sum(HistoryCost);return true;
     }
     private static void ValidateSettings(BrowserSettings value,SearchEngineSnapshot engines)
     {
@@ -358,7 +405,21 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     {
         result="";if(value==null || value.Length>32768 || !Uri.TryCreate(value,UriKind.Absolute,out var uri) || uri.UserInfo!="")return false;
         if(uri.Scheme is not ("http" or "https" or "file") && !(allowBlank && uri.AbsoluteUri=="about:blank"))return false;
-        result=uri.AbsoluteUri;return true;
+        // Escaping makes an address longer. The stored form must pass this same
+        // check again when the profile is read.
+        var canonical=uri.AbsoluteUri;if(canonical.Length>32768)return false;
+        result=canonical;return true;
+    }
+    // A page can have an address that is too long to save. Keep its tab with the
+    // longest leading part that still is an address of the same site.
+    private static string SessionUrl(string? value)
+    {
+        if(TryUrl(value,true,out var url))return url;
+        if(Uri.TryCreate(value,UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https"){
+            if(uri.UserInfo!="")uri=new UriBuilder(uri){UserName="",Password=""}.Uri;
+            if(TryUrl(uri.AbsoluteUri,false,out url) || TryUrl(uri.GetLeftPart(UriPartial.Path),false,out url) || TryUrl(uri.GetLeftPart(UriPartial.Authority)+"/",false,out url))return url;
+        }
+        return "about:blank";
     }
     private static string Text(string? value,int maximum)=>value==null ? "" : value.Length>maximum ? value[..maximum] : value;
     private static string Folder(string? value){value=(value??"").Trim();if(value.Length>512 || value.Any(char.IsControl))throw new ArgumentException("Invalid folder name");return value;}
@@ -456,7 +517,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             // Every collection/settings allocation and the exact JSON preflight
             // precedes publication. Only references change under this gate: an
             // allocation failure cannot leave a cleared, half-repopulated union.
-            if(changed){bookmarks=nextBookmarks;history=nextHistory;folders=nextFolders;extensionInventory=nextInventory;readingList=nextReadingList;secureVault=nextVault;importedSessions=nextSessionArchive;downloadHistory=downloadMerge.Snapshot;searchEngines=searchMerge.Snapshot;settings=nextSettings;MarkDirty();}
+            if(changed){bookmarks=nextBookmarks;history=nextHistory;historyBytes=history.Sum(HistoryCost);folders=nextFolders;extensionInventory=nextInventory;readingList=nextReadingList;secureVault=nextVault;importedSessions=nextSessionArchive;downloadHistory=downloadMerge.Snapshot;searchEngines=searchMerge.Snapshot;settings=nextSettings;MarkDirty();}
         }
         if(changed)NotifySessionCommitted();return result;
     }
@@ -560,11 +621,11 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             while(writes.Reader.TryRead(out _)){}
             // Coalesce bursts of commit/title/session changes without UI IO.
             await Task.Delay(250).ConfigureAwait(false);while(writes.Reader.TryRead(out _)){}
-            ProfileDocument snapshot;long target;HashSet<Guid> redactIds,redactDownloads,redactEngines;bool clearBackup,redactVault,clearDownloads;
-            lock(gate){target=revision;if(target<=persistedRevision)continue;snapshot=new(){ProfileId=profileId,SecureData=secureVault.ExportEncryptedBlob(),ExtensionInventory=extensionInventory.ToList(),ReadingList=readingList.ToList(),ImportedSessionBundles=importedSessions.Bundles.ToList(),DownloadHistory=downloadHistory.Records.ToList(),SearchEngines=searchEngines.Records.ToList(),Settings=settings,Bookmarks=bookmarks.ToList(),History=history.ToList(),Folders=folders.ToList(),Session=session with {Tabs=session.Tabs.ToArray()}};redactIds=historyRedactions.Keys.ToHashSet();clearBackup=clearBackupHistoryRevision!=0;redactVault=clearBackupVaultRevision!=0;redactDownloads=downloadHistoryRedactions.Keys.ToHashSet();clearDownloads=clearBackupDownloadsRevision!=0;redactEngines=searchEngineRedactions.Keys.ToHashSet();}
+            ProfileDocument snapshot;long target;HashSet<Guid> redactIds,redactDownloads,redactEngines;bool clearBackup,redactVault,clearDownloads,clearSessions;
+            lock(gate){target=revision;if(target<=persistedRevision)continue;snapshot=new(){ProfileId=profileId,SecureData=secureVault.ExportEncryptedBlob(),ExtensionInventory=extensionInventory.ToList(),ReadingList=readingList.ToList(),ImportedSessionBundles=importedSessions.Bundles.ToList(),DownloadHistory=downloadHistory.Records.ToList(),SearchEngines=searchEngines.Records.ToList(),Settings=settings,Bookmarks=bookmarks.ToList(),History=history.ToList(),Folders=folders.ToList(),Session=session with {Tabs=session.Tabs.ToArray()}};redactIds=historyRedactions.Keys.ToHashSet();clearBackup=clearBackupHistoryRevision!=0;redactVault=clearBackupVaultRevision!=0;redactDownloads=downloadHistoryRedactions.Keys.ToHashSet();clearDownloads=clearBackupDownloadsRevision!=0;clearSessions=clearBackupSessionsRevision!=0;redactEngines=searchEngineRedactions.Keys.ToHashSet();}
             Exception? failure=null;
             try {
-                if(clearBackup || redactIds.Count!=0 || redactVault || clearDownloads || redactDownloads.Count!=0 || redactEngines.Count!=0){
+                if(clearBackup || clearSessions || redactIds.Count!=0 || redactVault || clearDownloads || redactDownloads.Count!=0 || redactEngines.Count!=0){
                     // Damaged snapshots can contain arbitrary intact sensitive
                     // bytes. Do not parse them to decide what is safe to retain.
                     // Purge only our exact owned filenames and surface failure
@@ -573,7 +634,11 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                     // Redact the recovery copy BEFORE committing the cleared
                     // primary. Normal File.Replace backup rotation would retain
                     // deleted visits and could resurrect them after corruption.
-                    var previous=File.Exists(path) ? await ReadDocument(path).ConfigureAwait(false) : File.Exists(path+".bak") ? await ReadDocument(path+".bak").ConfigureAwait(false) : null;
+                    ProfileDocument? previous=null;
+                    try{previous=File.Exists(path) ? await ReadDocument(path).ConfigureAwait(false) : File.Exists(path+".bak") ? await ReadDocument(path+".bak").ConfigureAwait(false) : null;}
+                    // An old file that cannot be read must not block the user's
+                    // deletion: remove the recovery copy and save the new state.
+                    catch(Exception error) when(error is JsonException or InvalidDataException or UnsupportedProfileVersionException or VaultDataException){File.Delete(path+".bak");}
                     // First persistence has no recovery snapshot to redact.
                     // Never alias the new primary here: clearing that alias
                     // would silently erase a successfully committed first vault.
@@ -581,16 +646,29 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                         previous.History.RemoveAll(value=>clearBackup || redactIds.Contains(value.Id));
                         previous.DownloadHistory.RemoveAll(value=>clearDownloads || redactDownloads.Contains(value.Id));
                         previous.SearchEngines.RemoveAll(value=>redactEngines.Contains(value.Id));
+                        if(clearSessions)previous.ImportedSessionBundles=[];
                         if(previous.Settings.CustomSearchEngineId is {} selected&&!previous.SearchEngines.Any(e=>e.Id==selected))previous.Settings=previous.Settings with{SearchProvider="None",CustomSearchEngineId=null};
                         // Redact every secure kind in the old recovery vault.
                         // Surviving current records remain in the new primary.
                         if(redactVault)previous.SecureData=[];
-                        await WriteSnapshot(previous,path+".bak",null).ConfigureAwait(false);
+                        await SaveSnapshot(previous,path+".bak",null,false).ConfigureAwait(false);
                     }
-                    await WriteSnapshot(snapshot,path,null).ConfigureAwait(false);
-                }else await WriteSnapshot(snapshot,path,path+".bak").ConfigureAwait(false);
+                    await SaveSnapshot(snapshot,path,null,true).ConfigureAwait(false);
+                }else await SaveSnapshot(snapshot,path,path+".bak",true).ConfigureAwait(false);
             }catch(Exception error){failure=error;}
-            lock(gate){LastWriteError=failure?.Message;if(failure==null){persistedRevision=target;foreach(var id in historyRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())historyRedactions.Remove(id);foreach(var id in downloadHistoryRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())downloadHistoryRedactions.Remove(id);foreach(var id in searchEngineRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())searchEngineRedactions.Remove(id);if(clearBackupHistoryRevision<=target)clearBackupHistoryRevision=0;if(clearBackupVaultRevision<=target)clearBackupVaultRevision=0;if(clearBackupDownloadsRevision<=target)clearBackupDownloadsRevision=0;}for(var index=flushes.Count-1;index>=0;index--)if(flushes[index].Revision<=target){if(failure==null)flushes[index].Completion.TrySetResult();else flushes[index].Completion.TrySetException(failure);flushes.RemoveAt(index);}}
+            lock(gate){LastWriteError=failure?.Message;if(failure==null){persistedRevision=target;foreach(var id in historyRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())historyRedactions.Remove(id);foreach(var id in downloadHistoryRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())downloadHistoryRedactions.Remove(id);foreach(var id in searchEngineRedactions.Where(pair=>pair.Value<=target).Select(pair=>pair.Key).ToArray())searchEngineRedactions.Remove(id);if(clearBackupHistoryRevision<=target)clearBackupHistoryRevision=0;if(clearBackupVaultRevision<=target)clearBackupVaultRevision=0;if(clearBackupDownloadsRevision<=target)clearBackupDownloadsRevision=0;if(clearBackupSessionsRevision<=target)clearBackupSessionsRevision=0;}for(var index=flushes.Count-1;index>=0;index--)if(flushes[index].Revision<=target){if(failure==null)flushes[index].Completion.TrySetResult();else flushes[index].Completion.TrySetException(failure);flushes.RemoveAt(index);}}
+        }
+    }
+    // The reader refuses a file above the limit, so never replace the profile
+    // with one. History is what grows without the user, so shorten that.
+    private async Task SaveSnapshot(ProfileDocument snapshot,string destination,string? backup,bool current)
+    {
+        while(true){
+            try{await WriteSnapshot(snapshot,destination,backup).ConfigureAwait(false);return;}
+            catch(ProfileTooLargeException) when(snapshot.History.Count!=0){
+                snapshot.History=snapshot.History.OrderByDescending(value=>value.VisitedUtc).Take(snapshot.History.Count/2).ToList();
+                if(current)lock(gate){var kept=snapshot.History.Select(value=>value.Id).ToHashSet();var oldest=snapshot.History.Count==0?DateTimeOffset.MaxValue:snapshot.History[^1].VisitedUtc;history.RemoveAll(value=>value.VisitedUtc<oldest && !kept.Contains(value.Id));historyBytes=history.Sum(HistoryCost);}
+            }
         }
     }
     private static async Task WriteSnapshot(ProfileDocument snapshot,string destination,string? backup)
@@ -601,6 +679,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             await using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,FileOptions.Asynchronous|FileOptions.WriteThrough)){
                 await JsonSerializer.SerializeAsync(output,snapshot,JsonOptions).ConfigureAwait(false);
                 await output.FlushAsync().ConfigureAwait(false);output.Flush(true);
+                if(output.Length>ProfileByteLimit)throw new ProfileTooLargeException();
             }
             if(File.Exists(destination))File.Replace(temporary,destination,backup,true);else File.Move(temporary,destination);
         }finally {if(File.Exists(temporary))File.Delete(temporary);}
@@ -618,8 +697,9 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         var values=Bookmarks;var names=Folders;
         var html=new StringBuilder("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>\n<DL><p>\n");
         void Append(IEnumerable<BookmarkRecord> list){foreach(var value in list)html.Append("<DT><A HREF=\"").Append(WebUtility.HtmlEncode(value.Url)).Append("\">").Append(WebUtility.HtmlEncode(value.Title)).Append("</A>\n");}
-        Append(values.Where(value=>value.Folder==""));
-        foreach(var folder in names){html.Append("<DT><H3>").Append(WebUtility.HtmlEncode(folder)).Append("</H3>\n<DL><p>\n");Append(values.Where(value=>StringComparer.OrdinalIgnoreCase.Equals(value.Folder,folder)));html.Append("</DL><p>\n");}
+        var byFolder=values.ToLookup(value=>value.Folder,StringComparer.OrdinalIgnoreCase);
+        Append(byFolder[""]);
+        foreach(var folder in names){html.Append("<DT><H3>").Append(WebUtility.HtmlEncode(folder)).Append("</H3>\n<DL><p>\n");Append(byFolder[folder]);html.Append("</DL><p>\n");}
         html.Append("</DL><p>\n");
         await Task.Run(async()=>{
             await using var output=new FileStream(Path.GetFullPath(file),overwrite ? FileMode.Create : FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true);
@@ -674,6 +754,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     }
     private sealed class ProfileDocument
     {
+        [System.Text.Json.Serialization.JsonIgnore] public int LeftOut {get;set;}
         public int SchemaVersion {get;set;}=ProfileStore.SchemaVersion;
         public Guid ProfileId {get;set;}
         public byte[] SecureData {get;set;}=[];
@@ -688,5 +769,6 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         public List<string> Folders {get;set;}=[];
         public SavedSessionRecord Session {get;set;}=new([],0,DateTimeOffset.MinValue);
     }
+    private sealed class ProfileTooLargeException():IOException("The profile is too large to save. Remove some imported data and try again.");
     private sealed class UnsupportedProfileVersionException(string message):IOException(message);
 }

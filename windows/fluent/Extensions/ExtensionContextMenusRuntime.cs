@@ -71,12 +71,23 @@ internal sealed partial class ExtensionRuntimeCoordinator
     internal IReadOnlyList<ExtensionMenuGroup> MenuViews(EngineTab tab,ExtensionMenuContext context)
     {
         if(disposed || browser==null || !host.SupportsExtensionContextMenus || tab.IsExtensionHost || tab.Closed || tab.Page==IntPtr.Zero || context.TabId!=tab.ExtensionTabId || context.WindowId!=1)return [];
+        // The page's own process reports these addresses; the browser knows the real one.
+        var address=MenuPageUrl(tab);if(!SameOrigin(context.PageUrl,address) || context.BrowserFrameId==0 && !SameOrigin(context.FrameUrl,address))return [];
         var result=new List<ExtensionMenuGroup>();var work=250_000;
         // Only cached immutable registries are consulted inside the native UI
         // callback. No tab snapshot/audio query, IPC or background wake occurs.
-        foreach(var package in manager.Installed){if(!menuOwners.TryGetValue(package.Id,out var owner) || !CurrentMenuOwner(owner))continue;var items=owner.Registry.Build(context,ref work);if(items.Count!=0)result.Add(new(package,owner.Registry.Revision,items));}
+        foreach(var package in manager.Installed){if(!menuOwners.TryGetValue(package.Id,out var owner) || !CurrentMenuOwner(owner))continue;
+            // Each extension has its own share: one over it loses only its own items.
+            var share=Math.Min(work,100_000);var left=share;
+            try{var items=owner.Registry.Build(context,ref left);if(items.Count!=0)result.Add(new(package,owner.Registry.Revision,items));}
+            catch(NotSupportedException error){Log.Write("Extension menu skipped: "+error.GetType().Name);}
+            work-=share-left;
+        }
         return result.AsReadOnly();
     }
+    private static string MenuPageUrl(EngineTab tab)=>tab.Committed.Length==0?"about:blank":tab.Committed;
+    private static bool SameOrigin(string reported,string actual)=>reported==actual || Uri.TryCreate(reported,UriKind.Absolute,out var first) && Uri.TryCreate(actual,UriKind.Absolute,out var second)
+        && first.Scheme==second.Scheme && first.Authority.Equals(second.Authority,StringComparison.OrdinalIgnoreCase);
     private bool CurrentMenuWork(MenuClickWork work)=>!disposed && !work.Cancelled && menuClicks.TryGetValue(work.Token,out var current) && ReferenceEquals(current,work) && CurrentMenuOwner(work.Owner)
         && !work.Tab.Closed && !work.Tab.IsExtensionHost && !work.Tab.RendererTerminated && work.Tab.Error=="" && !work.Tab.CloseNegotiationPending && !work.Tab.ResourceDiscardPending && work.Tab.DeferredRestoreUrl==null
         && work.Tab.Page==work.Selection.Page && work.Tab.Page!=IntPtr.Zero && work.Tab.DocumentGeneration==work.Selection.DocumentGeneration && work.Tab.ExtensionTabId==work.Selection.Context.TabId && host.ExtensionContextMenuSequence==work.Selection.MenuSequence;
@@ -125,9 +136,9 @@ internal sealed partial class ExtensionRuntimeCoordinator
         }catch(Exception error){if(!disposed)Log.Write("Extension menu click not delivered: "+error.GetType().Name);}
         finally{menuClicks.Remove(work.Token);if(!disposed && !work.NativeConsumed && !work.Tab.Closed && work.Tab.Page==work.Selection.Page)CancelMenuToken(work.Tab,work.Selection.Context.Token);Schedule();}
     }
-    private static object MenuClickInfo(MenuClickWork work)
+    private object MenuClickInfo(MenuClickWork work)
     {
-        var context=work.Selection.Context;var info=new Dictionary<string,object?>{{"menuItemId",work.Click.Item.Id.Value},{"frameId",context.BrowserFrameId},{"pageUrl",context.PageUrl},{"editable",context.Editable},{"modifiers",work.Selection.Modifiers.ToArray()}};
+        var context=work.Selection.Context;var info=new Dictionary<string,object?>{{"menuItemId",work.Click.Item.Id.Value},{"frameId",context.BrowserFrameId==0?0:endpoints.Values.FirstOrDefault(value=>value.Role=="content" && value.TabId==context.TabId && value.FrameId==context.FrameId)?.BrowserFrameId??context.BrowserFrameId},{"pageUrl",MenuPageUrl(work.Tab)},{"editable",context.Editable},{"modifiers",work.Selection.Modifiers.ToArray()}};
         if(work.Click.Item.ParentId is {} parent)info["parentMenuItemId"]=parent.Value;
         if(context.BrowserFrameId>0)info["frameUrl"]=context.FrameUrl;
         if(context.LinkUrl!=""){info["linkUrl"]=context.LinkUrl;info["linkText"]=context.LinkText;}

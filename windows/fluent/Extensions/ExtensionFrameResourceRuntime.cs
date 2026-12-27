@@ -53,6 +53,9 @@ internal sealed class ExtensionFrameResourceRuntime : IDisposable
     private readonly SemaphoreSlim reads=new(4,4);
     private long revision;
     private bool disposed;
+    // As for the public scheme: the extension that owns the file can refuse
+    // it before anything is read. Set by the host.
+    internal Func<ExtensionResourceAccess,CancellationToken,Task<bool>>? AccessReview;
     private readonly TaskCompletionSource drained=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Drained=>drained.Task;
     private ExtensionFrameResourceRuntime(ExtensionManager manager,ExtensionFrameResourceNative native,ExtensionResourceSchemeNative transport)
@@ -179,8 +182,23 @@ internal sealed class ExtensionFrameResourceRuntime : IDisposable
             var operation=new Pending(id,page,owner,path,facts.Method,kind==2 || page.PrivateRootOwner!=null,Volatile.Read(ref revision),kind);pending.Add(id,operation);
             ExtensionFrameFlowDiagnostics.Mark(ExtensionFrameFlowDiagnostics.Stage.ResourceAdmission,operation.PrivateResource?ExtensionFrameFlowDiagnostics.Result.PrivateRead:ExtensionFrameFlowDiagnostics.Result.PublicRead,privateRoot,kind);
             operation.Timeout=operation.Cancellation.Token.Register(()=>dispatcher.TryEnqueue(()=>Cancel(operation,true)));
-            _=ReadAsync(operation);
+            // A website opening a declared page in a frame is reviewed; an
+            // extension's own pages and their resources are not.
+            if(kind==1 && page.PrivateRootOwner==null && AccessReview is {} review){
+                var address=ExtensionResourceSchemeRuntime.ReviewUrl(ExtensionResourceSchemeRuntime.OriginScheme+"://"+owner.Package.Id+"/",path,facts.URL);
+                if(!dispatcher.TryEnqueue(()=>ReviewAndRead(operation,review,address))){Cancel(operation,true);Finish(operation,[],false);}
+            }else _=ReadAsync(operation);
         }catch{ExtensionFrameFlowDiagnostics.Mark(ExtensionFrameFlowDiagnostics.Stage.ResourceAdmission,ExtensionFrameFlowDiagnostics.Result.Rejected,privateRoot,kind);try{transport.Abort(id);}catch{/* Callback boundary; native owns task retirement. */}}
+    }
+    private async void ReviewAndRead(Pending operation,Func<ExtensionResourceAccess,CancellationToken,Task<bool>> review,string address)
+    {
+        var allowed=false;
+        try{
+            allowed=Current(operation) && await review(new(operation.Page.Handle,operation.Owner.Package.Id,null,new(address,operation.Method,"","","0",false),"sub_frame"),operation.Cancellation.Token) && Current(operation);
+        }catch(Exception error){Log.Write("Extension frame review: "+error.GetType().Name);}
+        if(allowed){_=ReadAsync(operation);return;}
+        ExtensionFrameFlowDiagnostics.Mark(ExtensionFrameFlowDiagnostics.Stage.ResourceAdmission,ExtensionFrameFlowDiagnostics.Result.Rejected,false,operation.DiagnosticKind);
+        try{Cancel(operation,true);}finally{Finish(operation,[],false);}
     }
     private bool Current(Pending operation)=>operation.Active && !operation.Cancellation.IsCancellationRequested && operation.Revision==Volatile.Read(ref revision)
         && pending.TryGetValue(operation.Id,out var actual) && ReferenceEquals(actual,operation) && operation.Page.Active && operation.Page.CallerCurrent()

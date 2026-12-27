@@ -43,7 +43,7 @@ internal sealed partial class ExtensionManager
         RegistrationKeys(description,"id","matches","excludeMatches","includeGlobs","excludeGlobs","allFrames","matchAboutBlank","matchOriginAsFallback","runAt","js","css","cssOrigin","world","persistAcrossSessions");
         var id=ScriptingId(description);var matches=RegistrationStrings(description,"matches",required:true);
         var excludes=RegistrationStrings(description,"excludeMatches");var includeGlobs=RegistrationStrings(description,"includeGlobs");var excludeGlobs=RegistrationStrings(description,"excludeGlobs");
-        foreach(var pattern in matches.Concat(excludes))if(!ValidPattern(pattern))throw new ArgumentException("Invalid registered HTTP(S) match pattern.");
+        foreach(var pattern in matches.Concat(excludes))if(!DeclaredPattern(pattern))throw new ArgumentException("Invalid registered HTTP(S) match pattern.");
         var js=RegistrationStrings(description,"js");var css=RegistrationStrings(description,"css");
         if(js.Length+css.Length==0 || js.Length>32 || css.Length>32)throw new ArgumentException("Register one to 32 JavaScript or CSS files.");
         var world=description.TryGetProperty("world",out _)?RegistrationText(description,"world",32):"ISOLATED";
@@ -95,20 +95,24 @@ internal sealed partial class ExtensionManager
             var rows=JsonSerializer.Deserialize<JsonElement[]>(RetryShared(()=>File.ReadAllText(path),4))??[];
             if(rows.Length>256)throw new InvalidDataException("Too many persisted content scripts.");
             var bytes=contentScriptRegistrations.Values.Sum(value=>value.Bytes);
+            // Rows over an extension's share (an older Saker had no shares) load
+            // last, so that they cannot take the room of other extensions.
+            var overShare=new List<((string Owner,string Id) Key,StoredScriptingRegistration Row,ScriptingRegistration Registration,int Size)>();
             foreach(var element in rows){
                 (string Owner,string Id) key=default;StoredScriptingRegistration? row=null;var described=false;
                 try{
                     row=element.Deserialize<StoredScriptingRegistration>();
                     if(row?.Owner==null || !IsId(row.Owner) || !installed.Any(value=>value.Id==row.Owner))continue;
-                    if(row.Description.ValueKind!=JsonValueKind.Object)throw new ArgumentException("Expected registration properties.");key=(row.Owner,ScriptingId(row.Description));var registration=ParseScriptingRegistration(row.Owner,row.Description,described:()=>described=true);if(scriptingRegistrations.ContainsKey(key))throw new InvalidDataException("Duplicate persisted script ID.");
-                    var size=registrationUtf8.GetByteCount(JsonSerializer.Serialize(registration.Script));
+                    if(row.Description.ValueKind!=JsonValueKind.Object)throw new ArgumentException("Expected registration properties.");key=(row.Owner,ScriptingId(row.Description));var registration=ParseScriptingRegistration(row.Owner,row.Description,described:()=>described=true);if(scriptingRegistrations.ContainsKey(key) || overShare.Any(value=>value.Key==key))throw new InvalidDataException("Duplicate persisted script ID.");
+                    var size=RegisteredBytes(registration.Script);
+                    if(overShare.Any(value=>value.Key.Owner==key.Owner) || OwnerRegisteredBytes(key.Owner,scriptingRegistrations.Values)+size>MaximumOwnerRegisteredBytes){overShare.Add((key,row,registration,size));continue;}
                     if(bytes+size>MaximumRegisteredBytes || ContentScriptCount(row.Owner)>=64){unreadScriptingRows.TryAdd(key,row);Log.Write("Extension scripting registration kept but not loaded: limit reached");continue;}
                     scriptingRegistrations.Add(key,registration);bytes+=size;
                 }
                 catch(Exception error) when(PackageFailure(error)){
                     // A valid row whose files did not read is kept. Any other
                     // row is dropped, after a copy (SaveScriptingRegistrations).
-                    var kept=described && row!=null && !scriptingRegistrations.ContainsKey(key);
+                    var kept=described && row!=null && !scriptingRegistrations.ContainsKey(key) && !overShare.Any(value=>value.Key==key);
                     if(kept)unreadScriptingRows.TryAdd(key,row!);else scriptingRegistrationsInvalid=true;
                     // A running package must not keep running without a saved
                     // script it cannot read, as for its manifest scripts (A8):
@@ -120,6 +124,10 @@ internal sealed partial class ExtensionManager
                     if(kept)lockedScriptingOwners.Add(row!.Owner);
                     Log.Write("Skipped invalid extension scripting registration: "+error.GetType().Name);
                 }
+            }
+            foreach(var (key,row,registration,size) in overShare){
+                if(bytes+size>MaximumRegisteredBytes || ContentScriptCount(key.Owner)>=64){unreadScriptingRows.TryAdd(key,row);Log.Write("Extension scripting registration kept but not loaded: limit reached");continue;}
+                scriptingRegistrations.Add(key,registration);bytes+=size;
             }
         }catch(Exception error) when(error is FileNotFoundException or DirectoryNotFoundException){}
         catch(Exception error) when(PackageFailure(error)){scriptingRegistrations.Clear();unreadScriptingRows.Clear();if(error is IOException or UnauthorizedAccessException)scriptingRegistrationsUnreadable=true;else scriptingRegistrationsInvalid=true;Log.Write("Extension scripting registrations unavailable: "+error.GetType().Name);}
@@ -134,8 +142,19 @@ internal sealed partial class ExtensionManager
         =>scriptingRegistrations.Keys.Union(unreadScriptingRows.Keys).Count(key=>key.Owner==owner)+installed.Single(value=>value.Id==owner).ContentScripts.Length+contentScriptRegistrations.Values.Count(value=>value.ExtensionId==owner);
     // Only the owner being changed is held to its own limit: kept rows of one
     // package must not stop another from registering.
-    private void CheckScriptingRegistrationQuota(string owner)
+    private const int MaximumOwnerMetadataBytes=256*1024;
+    private int OwnerMetadataBytes(string owner,IReadOnlyDictionary<(string Owner,string Id),ScriptingRegistration> scripting)
+        =>registrationUtf8.GetByteCount(JsonSerializer.Serialize(scripting.Values.Where(value=>value.Owner==owner && Persistent(value)).Select(value=>new StoredScriptingRegistration(value.Owner,value.Description))
+            .Concat(unreadScriptingRows.Where(pair=>pair.Key.Owner==owner && !scripting.ContainsKey(pair.Key)).Select(pair=>pair.Value)).ToArray()));
+    private void CheckScriptingRegistrationQuota(string owner,IReadOnlyDictionary<(string Owner,string Id),ScriptingRegistration> before)
     {
+        // Its own shares first, so that one extension cannot use up what all
+        // extensions share. Saved rows of an older Saker may be over a share:
+        // they can change, but not grow.
+        var own=OwnerRegisteredBytes(owner,scriptingRegistrations.Values);
+        if(own>MaximumOwnerRegisteredBytes && own>OwnerRegisteredBytes(owner,before.Values))throw new InvalidOperationException("Registered content-script data of this extension exceeds 3 MiB.");
+        var metadata=OwnerMetadataBytes(owner,scriptingRegistrations);
+        if(metadata>MaximumOwnerMetadataBytes && metadata>OwnerMetadataBytes(owner,before))throw new InvalidOperationException("Saved content-script registrations of this extension exceed 256 KiB.");
         if(scriptingRegistrations.Keys.Union(unreadScriptingRows.Keys).Count()>256 || ContentScriptCount(owner)>64)throw new InvalidOperationException("Content-script registration quota reached.");
         var bytes=scriptingRegistrations.Values.Sum(value=>registrationUtf8.GetByteCount(JsonSerializer.Serialize(value.Script)));
         if(bytes+contentScriptRegistrations.Values.Sum(value=>value.Bytes)>MaximumRegisteredBytes)throw new InvalidOperationException("Registered content-script data exceeds 8 MiB.");
@@ -187,7 +206,7 @@ internal sealed partial class ExtensionManager
             }
             try{
                 foreach(var registration in batch)scriptingRegistrations[(owner,ScriptingId(registration.Description))]=registration;
-                CheckScriptingRegistrationQuota(owner);BuildConfiguration(owner,publish:false);
+                CheckScriptingRegistrationQuota(owner,before);BuildConfiguration(owner,publish:false);
                 if(batch.Any(value=>{var key=(owner,ScriptingId(value.Description));return Persistent(value) || before.TryGetValue(key,out var old) && Persistent(old) || unreadScriptingRows.ContainsKey(key);}))SaveScriptingRegistrations();
             }catch{scriptingRegistrations.Clear();foreach(var pair in before)scriptingRegistrations.Add(pair.Key,pair.Value);throw;}
         }

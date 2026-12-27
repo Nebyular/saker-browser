@@ -22,9 +22,10 @@ internal sealed class SiteIconStore
         directory=Path.Combine(profileDirectory,"SiteIcons");
         try{Directory.CreateDirectory(directory);}catch(Exception error){Log.Write("Site icon folder: "+error.GetType().Name);directory=null;}
     }
-    // "host" or "host:port"; null for addresses that are not websites.
+    // With the scheme: an http page can be anyone's, and must not set the icon of
+    // the https site. For example "https://host" or "http://host:port"; null for addresses that are not websites.
     internal static string? Key(string? address)=>Uri.TryCreate(address,UriKind.Absolute,out var url) && url.Scheme is "http" or "https" && url.IdnHost.Length!=0
-        ?url.IdnHost.ToLowerInvariant()+(url.IsDefaultPort?"":":"+url.Port):null;
+        ?url.Scheme+"://"+url.IdnHost.ToLowerInvariant()+(url.IsDefaultPort?"":":"+url.Port):null;
     private static string FileName(string key)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant()+".rgba";
     private string? FileFor(string key)=>directory==null?null:Path.Combine(directory,FileName(key));
 

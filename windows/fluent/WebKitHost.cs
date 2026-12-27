@@ -16,6 +16,8 @@ internal sealed partial class EngineTab
     // Only offscreen views have a GDI backing store to present after repaint.
     internal bool UsesOffscreenRendering;
     internal bool Closed,Loading,Stopped,Editing;
+    // Created for a page's own window.open or link, so that page can write into it.
+    internal bool OpenedByPage {get;init;}
     internal string Title="New tab",Committed="",Pending="",Draft="",Error="",FailedUrl="";
     internal WK.NavigationChanged? Started,CommittedCallback,Finished;
     internal WK.NavigationFailed? Failed;
@@ -115,13 +117,17 @@ internal sealed partial class WebKitHost : IDisposable
     }
     internal bool NativeContentSuppressed {
         get=>nativeContentSuppressed;
-        set {if(disposed)return;nativeContentSuppressed=value;UpdateVisibility();}
+        set {if(disposed)return;nativeContentSuppressed=value;UpdateVisibility();OverlayChanged?.Invoke();}
     }
+    internal Action? OverlayChanged;
+    // Top-level windows of extension pages, which Windows keeps above the main window.
+    internal IntPtr[] ExtensionWindowHandles()=>tabs.Where(tab=>!tab.Closed && tab.ExtensionSurfaceParent!=IntPtr.Zero).Select(tab=>NativeWindow.GetParent(tab.ExtensionSurfaceParent)).Where(handle=>handle!=IntPtr.Zero && handle!=window).Distinct().ToArray();
     internal const double MinZoom=0.25,MaxZoom=5.0;
     private const uint MaximumFindMatches=10000;
     internal WebKitHost(IntPtr window,string runtime,Action<EngineTab> stateChanged,ExtensionManager? extensions=null,string? profileDirectory=null,ExtensionFrameProductionOptions? privateFrames=null,ExtensionRootPolicyOptions? originalPolicies=null)
     {
         extensionWebsiteDataRoot=profileDirectory==null?null:Path.Combine(Path.GetFullPath(profileDirectory),"ExtensionWebsiteData");
+        if(extensionWebsiteDataRoot!=null)extensions?.RemoveOrphanedWebsiteData(extensionWebsiteDataRoot);
         changed=tab=> {ChromeNotificationCount++;try {stateChanged(tab);}finally {ActivityChanged?.Invoke();}};subclass=NativeMessage;chromeMenuSubclass=ChromeMenuMessage;this.window=window;
         if(!resolverInstalled) {
             nativeDirectory=Path.GetFullPath(runtime);
@@ -205,7 +211,7 @@ internal sealed partial class WebKitHost : IDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var previousFocus=select ? IntPtr.Zero : NativeWindow.GetFocus();
         if(privateFamily!=null && (!extensionPage || suppliedConfiguration!=IntPtr.Zero || privateFamily.Store!=extensionStore))throw new UnauthorizedAccessException("Invalid private view family.");
-        var tab=new EngineTab {Id=checked(++nextId),IsExtensionHost=extensionPage,ExtensionSurfaceParent=surfaceParent,ExtensionPurpose=extensionPurpose,ExtensionWindowId=extensionPage?extensionWindowId:1,
+        var tab=new EngineTab {Id=checked(++nextId),IsExtensionHost=extensionPage,OpenedByPage=suppliedConfiguration!=IntPtr.Zero && !extensionPage,ExtensionSurfaceParent=surfaceParent,ExtensionPurpose=extensionPurpose,ExtensionWindowId=extensionPage?extensionWindowId:1,
             PrivateViewOwner=privateFamily?.Owner,PrivateViewLease=privateFamily?.Lease,PrivateViewStore=privateFamily?.Store??IntPtr.Zero,PrivateViewRole=privateFamily?.Role,ExtensionOwnerId=privateFamily?.Owner.Id};
         // An owned browser popup/tab consumes an explicit reserved logical ID;
         // other privileged pages remain outside ordinary tab registration.
@@ -272,8 +278,9 @@ internal sealed partial class WebKitHost : IDisposable
         // A page the engine could not retire may not get a document (OF3): a commit
         // that arrives after the refusal is stopped and not shown (nor reported to
         // extensions, OF7). The engine has made the document anyway, so the tab is
-        // closed (queued, OF3 option c).
-        tab.CommittedCallback=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n) || tab.Stopped)return;if(Unretired(tab)){WK.WKPageStopLoading(tab.Page);Log.Write("Commit refused for a page that could not be retired tab="+tab.Id);QueueRefusedTabClose(tab);changed(tab);return;}tab.Committed=WK.CommittedUrl(p);ApplyDarkPage(tab);tab.UpgradedFrom=null;tab.Pending=tab.Committed;tab.Title=Fallback(tab.Committed);AttachDOMFullscreen(tab);Log.Write("Commit tab="+tab.Id+" url="+SafeUrl(tab.Committed));changed(tab);});
+        // closed (queued, OF3 option c). A commit after Stop still changed the page,
+        // so the shown address must change too.
+        tab.CommittedCallback=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n))return;if(Unretired(tab)){WK.WKPageStopLoading(tab.Page);Log.Write("Commit refused for a page that could not be retired tab="+tab.Id);QueueRefusedTabClose(tab);changed(tab);return;}ReadCommittedUrl(tab,p);ForgetWebsiteDocument(tab);ApplyDarkPage(tab);tab.UpgradedFrom=null;tab.Pending=tab.Committed;tab.Title=Fallback(tab.Committed);AttachDOMFullscreen(tab);Log.Write("Commit tab="+tab.Id);changed(tab);});
         tab.Finished=(p,n,u,i)=>Safe(tab,()=> {if(Stale(tab,n) || tab.RendererTerminated)return;if(Unretired(tab)){changed(tab);return;}tab.Loading=false;AttachDOMFullscreen(tab);changed(tab);});
         tab.Failed=(p,n,e,u,i)=>Safe(tab,()=> {
             if(Stale(tab,n) || tab.RendererTerminated)return;
@@ -284,10 +291,10 @@ internal sealed partial class WebKitHost : IDisposable
             if((tab.FileDownloadNavigation || tab.PolicyNavigationIgnored) && WK.WKErrorGetErrorCode(e)==102){tab.Pending=tab.Committed;tab.Error="";changed(tab);return;}
             if(tab.Stopped) {changed(tab);return;}
             tab.FailedUrl=tab.Pending;var domain=WK.TakeString(WK.WKErrorCopyDomain(e));var code=WK.WKErrorGetErrorCode(e);tab.Error=LoadErrorText(domain,code,tab.FailedUrl,WK.TakeString(WK.WKErrorCopyLocalizedDescription(e)));ExplainFailedUpgrade(tab);ExplainCertificate(tab,domain,code);
-            Log.Write("Navigation failed tab="+tab.Id+" "+tab.Error);changed(tab);
+            Log.Write("Navigation failed tab="+tab.Id+" code="+code);changed(tab);
         });
         // The refused document of an unretired page changes no tab state (OF10).
-        tab.SameDocument=(p,n,t,u,i)=>Safe(tab,()=> {if(Unretired(tab))return;tab.Committed=WK.CommittedUrl(p);changed(tab);});
+        tab.SameDocument=(p,n,t,u,i)=>Safe(tab,()=> {if(Unretired(tab))return;ReadCommittedUrl(tab,p);changed(tab);});
         tab.Terminated=(p,reason,i)=>Safe(tab,()=>{ClosePictureInPicture(tab);RetireTabPresentation(tab);RendererEnded(tab,p,reason);});
         var ptr=new IntPtr[22];ptr[3]=Marshal.GetFunctionPointerForDelegate(tab.Started);ptr[5]=Marshal.GetFunctionPointerForDelegate(tab.Failed);ptr[6]=Marshal.GetFunctionPointerForDelegate(tab.CommittedCallback);ptr[7]=Marshal.GetFunctionPointerForDelegate(tab.Finished);ptr[8]=ptr[5];ptr[11]=Marshal.GetFunctionPointerForDelegate(tab.SameDocument);ptr[21]=Marshal.GetFunctionPointerForDelegate(tab.Terminated);
         AttachExtensionWebNavigation(tab,ptr);
@@ -314,6 +321,16 @@ internal sealed partial class WebKitHost : IDisposable
         AttachStateClient(tab);
         AttachPageTools(tab);
         AttachBrowserInputPickers(tab);
+    }
+    // When the new address cannot be read, never keep the previous site's address.
+    private static void ReadCommittedUrl(EngineTab tab,IntPtr page)
+    {
+        tab.Committed="";
+        try{tab.Committed=WK.CommittedUrl(page);}
+        catch(Exception error){
+            Log.Write("Committed address unavailable tab="+tab.Id+" "+error.GetType().Name);
+            tab.Stopped=true;tab.Loading=false;tab.FailedUrl="";tab.Error="Saker could not read this page's address, so the page is not shown.";WK.WKPageStopLoading(tab.Page);
+        }
     }
     private void AttachNavigationFailureDiagnostics(EngineTab tab,IntPtr[] callbacks)
     {
@@ -462,7 +479,7 @@ internal sealed partial class WebKitHost : IDisposable
                 // Pinned WKPage.cpp copies SessionState and invokes restoration
                 // with navigate=true. No initial blank URL load races this call.
                 Restore(state);changed(tab);
-                Log.Write("Restoring native session tab="+tab.Id+" url="+SafeUrl(snapshot.Url));
+                Log.Write("Restoring native session tab="+tab.Id);
             }
             return tab;
         } catch {CloseTab(tab);throw;}
@@ -500,12 +517,13 @@ internal sealed partial class WebKitHost : IDisposable
                 }
             }else WK.WKPageLoadURL(tab.Page,url);
         }finally {WK.WKRelease(url);}
-        Log.Write("Navigate "+SafeUrl(uri.AbsoluteUri)+" tab="+tab.Id);changed(tab);
+        Log.Write("Navigate tab="+tab.Id);changed(tab);
     }
     internal void Select(EngineTab tab) {
         if(!tab.IsMainBrowserSurface)throw new InvalidOperationException("Extension pages have independent surfaces.");
         ExitDOMFullscreenForSelection(tab);
-        if(Selected is {} oldSelection && oldSelection!=tab)CancelBrowserInputPickerRequests(oldSelection);
+        // A sign-in prompt must not stay open over another tab's address.
+        if(Selected is {} oldSelection && oldSelection!=tab){CancelBrowserInputPickerRequests(oldSelection);CancelAuthenticationRequests(oldSelection);}
         if(Selected is {} previous && previous!=tab && NativeWindow.GetFocus()==WK.WKViewGetWindow(previous.View))WK.SetFocus(window);
         Selected=tab;UpdateVisibility();
         foreach(var item in tabs.Where(item=>item.ExtensionSurfaceParent==IntPtr.Zero))WK.ShowWindow(WK.WKViewGetWindow(item.View),item==tab ? 5 : 0);

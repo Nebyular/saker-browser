@@ -23,7 +23,7 @@ $commands=@(
     '@echo off',
     "call `"$dev`" -arch=x64 -host_arch=x64",
     'if errorlevel 1 exit /b %errorlevel%',
-    "cl.exe /nologo /std:c++20 /EHsc /W4 /WX /O2 /MT /LD /DUNICODE /D_UNICODE `"$source`" /Fo`"$OutputDirectory\ExtensionAdapter.obj`" /link /OUT:`"$binary`" /IMPLIB:`"$OutputDirectory\FluentExtensionAdapter.lib`" /DYNAMICBASE /NXCOMPAT /GUARD:CF winhttp.lib",
+    "cl.exe /nologo /std:c++20 /EHsc /W4 /WX /O2 /MT /LD /DUNICODE /D_UNICODE `"$source`" /Fo`"$OutputDirectory\ExtensionAdapter.obj`" /link /OUT:`"$binary`" /IMPLIB:`"$OutputDirectory\FluentExtensionAdapter.lib`" /DYNAMICBASE /NXCOMPAT /GUARD:CF winhttp.lib bcrypt.lib",
     'exit /b %errorlevel%'
 )
 [IO.File]::WriteAllLines($batch,$commands,[Text.Encoding]::ASCII)

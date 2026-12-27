@@ -64,12 +64,19 @@ try
         case "status":
         {
             Complete();
-            var (releases, _) = await ReleaseSigner.ReadRepositoryAsync(CancellationToken.None);
+            var (releases, tags) = await ReleaseSigner.ReadRepositoryAsync(CancellationToken.None);
             var authentic = ReleaseSigner.Authentic(shipped, releases);
-            object? Newest(string channel) => authentic.Where(row => row.Key.Channel == channel).OrderByDescending(row => row.Key.Version)
-                .Select(row => new { tag = row.Value.Tag, version = row.Key.Version.ToString(3), keyId = row.Value.KeyId, expiresUtc = row.Value.ExpiresUtc.ToString("o", CultureInfo.InvariantCulture),
-                    daysLeft = Math.Floor((row.Value.ExpiresUtc - DateTimeOffset.UtcNow).TotalDays) }).FirstOrDefault();
-            Print(new { release = Newest("release"), development = Newest("development") });
+            // blocked: tags above the newest authentic manifest of their channel. Such a channel has no newest release to re-sign.
+            var blocked = new List<string>();
+            object? Newest(string channel)
+            {
+                var newest = authentic.Where(row => row.Key.Channel == channel).OrderByDescending(row => row.Key.Version).Select(row => row.Value).FirstOrDefault();
+                var above = ReleaseSigner.Above(channel, newest?.Version, releases, tags);
+                blocked.AddRange(above);
+                return newest == null || above.Length > 0 ? null : new { tag = newest.Tag, version = newest.Version.ToString(3), keyId = newest.KeyId, expiresUtc = newest.ExpiresUtc.ToString("o", CultureInfo.InvariantCulture),
+                    daysLeft = Math.Floor((newest.ExpiresUtc - DateTimeOffset.UtcNow).TotalDays), msiSha256 = newest.Msi.Sha256, manifestSha256 = Convert.ToHexStringLower(SHA256.HashData(newest.Envelope)) };
+            }
+            Print(new { release = Newest("release"), development = Newest("development"), blocked });
             break;
         }
         case "verify":
@@ -100,7 +107,8 @@ try
         {
             // No key. Derives and checks everything a reviewer approves before signing.
             using var msi = new HeldArtifact(Take("msi")); using var legacy = new HeldArtifact(Take("legacy"));
-            var version = Optional("version"); Complete();
+            var version = Optional("version"); var notesFile = Optional("notes-file"); Complete();
+            if (notesFile != null) ReleaseSigner.Notes(File.ReadAllBytes(notesFile)); // refuses notes that signing would refuse
             var (stage, tool) = BundleDigests(legacy);
             var productVersion = SakerMsi.Property(msi.Path, "ProductVersion");
             SakerMsi.CheckIdentity(msi, GitHubUpdateProtocol.Version3(version ?? productVersion));
@@ -168,9 +176,12 @@ try
         {
             // Same tag, same signed release, fresh dates: one manifest per release, so the client's conflict rule never sees two.
             var tag = Take("tag"); var manifestFile = Take("manifest"); var expiry = Int(Take("expiry-days"));
-            var keySource = Take("key"); var dpapiStore = Optional("dpapi-store");
+            var keySource = Take("key"); var dpapiStore = Optional("dpapi-store"); var approved = Optional("manifest-sha256");
             var output = FreshDirectory(Take("output")); Complete();
             var old = File.ReadAllBytes(manifestFile);
+            GitHubUpdateProtocol.Need(approved == null || GitHubUpdateProtocol.Digest(approved) == Convert.ToHexStringLower(SHA256.HashData(old)), "The manifest of " + tag + " differs from the approved one. Nothing was signed.");
+            var (releases, tags) = await ReleaseSigner.ReadRepositoryAsync(CancellationToken.None);
+            ReleaseSigner.RequireNewest(tag, releases, tags);
             byte[] fresh; GitHubUpdateKey signer; var now = DateTimeOffset.UtcNow;
             using (var key = KeySource.Load(keySource, dpapiStore))
             {

@@ -29,7 +29,8 @@ public sealed partial class MainWindow : Window
         RootGrid.LayoutUpdated += (_,_) => UpdateBounds();
         // Synchronous draft capture keeps deferred programmatic TextChanged
         // events from turning a navigation/download repaint into a user edit.
-        AddressBox.TextChanging += (_,_) => { if(!switchingTab && !updatingAddress && (addressOwner ?? SelectedTab) is {IsExtensionHost:false} tab) {tab.Editing=true;tab.Draft=AddressBox.Text;} };
+        AddressBox.TextChanging += (_,_) => { if(!switchingTab && !updatingAddress && (addressOwner ?? SelectedTab) is {IsExtensionHost:false} tab) {tab.Editing=AddressBox.Text!=DisplayUrl(tab);tab.Draft=AddressBox.Text;} };
+        AddressBox.SizeChanged += (_,_) => { if(!closing && SelectedTab is {Closed:false} tab)RefreshAddress(tab); };
 
         // Ctrl+Tab is consumed once in the tunnelling route, before controls can
         // interpret it as focus traversal or invoke their own tab accelerator.
@@ -117,7 +118,7 @@ public sealed partial class MainWindow : Window
         // native HWND. A later selection/close invalidates this queued intent.
         DispatcherQueue.TryEnqueue(()=>{
             if(closing || tab.Closed || SelectedTab!=tab || host==null || activeScriptRequest!=null || menuIsOpen)return;
-            if(tab.Editing || tab.Error!="")FocusAddress(false);else if(tab.FindOpen)FindBox.Focus(FocusState.Programmatic);else host.FocusContent();
+            if(tab.Editing || tab.Error!="" || startPageVisible && !tab.FindOpen)FocusAddress(false);else if(tab.FindOpen)FindBox.Focus(FocusState.Programmatic);else host.FocusContent();
         });
     }
     private void EngineChanged(EngineTab tab)
@@ -135,13 +136,37 @@ public sealed partial class MainWindow : Window
         // Pending is navigation intent, not the identity of the still-visible
         // document. An ordinary page can initiate and stall that navigation.
         // Explicit address editing remains a separate Draft path below.
-        return BrowserAddressDisplay.ForCommittedDocument(tab.Committed,tab.Error!="",tab.FailedUrl);
+        // Another page can write into a window it opened before anything loads there.
+        return IsOpenedBlankPage(tab)?"about:blank":BrowserAddressDisplay.ForCommittedDocument(tab.Committed,tab.Error!="",tab.FailedUrl);
+    }
+    private static bool IsOpenedBlankPage(EngineTab tab)=>tab.OpenedByPage && tab.Error=="" && tab.Committed is "" or "about:blank" && (tab.Loading || tab.Committed=="" && tab.Pending!="");
+    private (string Address,double Width,string Shown) fittedAddress=("",-1,"");
+    private string FitAddress(string address)
+    {
+        var width=AddressBox.ActualWidth-AddressBox.Padding.Left-AddressBox.Padding.Right-4;
+        if(width<=0 || address.Length==0)return address;
+        if(fittedAddress.Address==address && fittedAddress.Width==width)return fittedAddress.Shown;
+        var ruler=new TextBlock{FontFamily=AddressBox.FontFamily,FontSize=AddressBox.FontSize,FontWeight=AddressBox.FontWeight};
+        var shown=BrowserAddressDisplay.FitHost(address,text=>{ruler.Text=text;ruler.Measure(new Windows.Foundation.Size(double.PositiveInfinity,double.PositiveInfinity));return ruler.DesiredSize.Width<=width;});
+        fittedAddress=(address,width,shown);return shown;
+    }
+    // Only text the user typed (Draft) may replace the address of the page. The
+    // complete address is shown while the box has focus, a fitted one otherwise.
+    private void RefreshAddress(EngineTab tab)
+    {
+        var value=IsOwnedBrowserTab(tab)?OwnedExtensionTabLabel(tab):tab.Editing?tab.Draft:DisplayUrl(tab);
+        if(!tab.IsExtensionHost && !tab.Editing && addressOwner!=tab)value=IsOpenedBlankPage(tab)?"about:blank — opened by another page":FitAddress(value);
+        var previous=updatingAddress;updatingAddress=true;
+        try{
+            AddressBox.IsReadOnly=tab.IsExtensionHost;if(AddressBox.Text==value)return;
+            var all=addressOwner==tab && AddressBox.Text.Length!=0 && AddressBox.SelectionLength==AddressBox.Text.Length;
+            AddressBox.Text=value;if(all)AddressBox.SelectAll();
+        }finally{updatingAddress=previous;}
     }
     private void RefreshChrome(EngineTab tab)
     {
         if(host==null || tab.Closed)return;
-        updatingAddress=true;
-        try {var value=IsOwnedBrowserTab(tab)?OwnedExtensionTabLabel(tab):tab.Editing ? tab.Draft : DisplayUrl(tab);AddressBox.IsReadOnly=tab.IsExtensionHost;if(AddressBox.Text!=value)AddressBox.Text=value;}finally{updatingAddress=false;}
+        RefreshAddress(tab);
         BackButton.IsEnabled=!tab.IsExtensionHost && WK.WKPageCanGoBack(tab.Page);ForwardButton.IsEnabled=!tab.IsExtensionHost && WK.WKPageCanGoForward(tab.Page);
         ReloadButton.IsEnabled=!tab.IsExtensionHost;ReloadIcon.Glyph=tab.Loading ? "\uE71A" : "\uE72C";
         var name=tab.Loading ? "Stop loading (Esc)" : "Reload (Ctrl+R)";
@@ -149,7 +174,7 @@ public sealed partial class MainWindow : Window
         LoadingBar.Visibility=tab.Loading ? Visibility.Visible : Visibility.Collapsed;
         if(tab.Loading)LoadingBar.Value=Math.Clamp(WK.WKPageGetEstimatedProgress(tab.Page)*100,0,100);
         ErrorBar.Title=tab.RendererTerminated ? "Page renderer stopped" : tab.InsecureFallback!=null ? "Secure connection not available" : "Can't open this page";RetryButton.Content=tab.RendererTerminated ? "Reload page" : tab.InsecureFallback!=null ? "Continue to HTTP site" : "Retry";
-        RetryButton.IsEnabled=!tab.IsExtensionHost;
+        RetryButton.IsEnabled=!tab.IsExtensionHost && (tab.RendererTerminated || tab.InsecureFallback!=null || !IsFileAddress(tab.FailedUrl) || HasFileIntent(tab));
         ErrorBar.Message=tab.Error=="" ? "" : tab.IsExtensionHost?OwnedExtensionTabLabel(tab)+Environment.NewLine+"This extension page could not be loaded. Close it and open the extension again.":DisplayUrl(tab)+Environment.NewLine+tab.Error;ErrorBar.IsOpen=tab.Error!="";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ErrorBar,ErrorBar.Title+". "+ErrorBar.Message);
         StatusText.Text=tab.IsExtensionHost && tab.Error!=""?"Extension page unavailable — close it and open the extension again":refusedPageTabs.Contains(tab)?RefusedPageText:tab.RendererTerminated ? "Page renderer stopped — reload this page" : host.IsUnretiredTab(tab) && !host.IsWaitingForExtensionProtection(tab) ? (host.ExtensionRestartNeeded ? "Restart Saker to load pages in this tab" : ExtensionChangesHoldText) : tab.Error!="" ? "Page failed to load — retry or edit the address" : host.IsWaitingForExtensionProtection(tab) ? WaitingText(host) : tab.Loading ? "Loading…" : tab.Stopped ? "Stopped" : extensionNotice.Length!=0 ? extensionNotice : "Ready";
@@ -158,9 +183,13 @@ public sealed partial class MainWindow : Window
     private void BackClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Back(tab);}
     private void ForwardClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.Forward(tab);}
     private void ReloadClicked(object sender,RoutedEventArgs args) {if(SelectedTab is {IsExtensionHost:false} tab)host?.ReloadStop(tab);}
-    private void RetryClicked(object sender,RoutedEventArgs args) {if(SelectedTab is not {IsExtensionHost:false} tab)return;if(tab.InsecureFallback!=null && !tab.RendererTerminated)host?.OpenInsecureFallback(tab);else host?.Navigate(tab,tab.FailedUrl,browserFileIntent:true);}
+    private void RetryClicked(object sender,RoutedEventArgs args) {if(SelectedTab is not {IsExtensionHost:false} tab)return;if(tab.InsecureFallback!=null && !tab.RendererTerminated)host?.OpenInsecureFallback(tab);else if(tab.RendererTerminated && IsFileAddress(tab.Committed))host?.ReloadStop(tab);else host?.Navigate(tab,tab.FailedUrl,browserFileIntent:HasFileIntent(tab));}
+    // Retry keeps the permission of the failed load. A file link that a page
+    // supplied was refused, and Retry must not turn it into the user's choice.
+    private static bool HasFileIntent(EngineTab tab)=>BrowserFileNavigation.IntentFor(tab.FailedUrl,tab.BrowserFileIntentUrl)!=null;
+    private static bool IsFileAddress(string address)=>Uri.TryCreate(address,UriKind.Absolute,out var uri) && uri.IsFile;
     private void EditAddressClicked(object sender,RoutedEventArgs args)=>FocusAddress();
-    private void FocusAddress(bool selectAll=true){addressOwner=SelectedTab;AddressBox.Focus(FocusState.Programmatic);if(addressOwner is {IsExtensionHost:false} tab){tab.Editing=true;tab.Draft=AddressBox.Text;}if(selectAll)AddressBox.SelectAll();}
+    private void FocusAddress(bool selectAll=true){addressOwner=SelectedTab;AddressBox.Focus(FocusState.Programmatic);if(addressOwner is {Closed:false} tab)RefreshAddress(tab);if(selectAll)AddressBox.SelectAll();}
     private void AddressKeyDown(object sender,KeyRoutedEventArgs args)
     {
         if(SelectedTab is not {} tab || host==null)return;
@@ -169,7 +198,7 @@ public sealed partial class MainWindow : Window
         else if(args.Key==VirtualKey.Enter){if(TryResolveAddress(AddressBox.Text,out var address,out var error)){host.Navigate(tab,address,browserFileIntent:true);if(tab.Error=="")host.FocusContent();}else{StatusText.Text=error;Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StatusText,error);}args.Handled=true;}
         else if(args.Key==VirtualKey.Escape){tab.Editing=false;RefreshChrome(tab);AddressBox.SelectAll();args.Handled=true;}
     }
-    private void AddressGotFocus(object sender,RoutedEventArgs args) {if(switchingTab)return;addressOwner=SelectedTab;if(addressOwner is {IsExtensionHost:false} tab){tab.Editing=true;tab.Draft=AddressBox.Text;}}
+    private void AddressGotFocus(object sender,RoutedEventArgs args) {if(switchingTab)return;addressOwner=SelectedTab;if(addressOwner is {Closed:false} tab)RefreshAddress(tab);}
     private void AddressLostFocus(object sender,RoutedEventArgs args)
     {
         // Selection/focus event ordering varies between pointer and Ctrl+Tab.
@@ -178,7 +207,7 @@ public sealed partial class MainWindow : Window
         var generation=selectionGeneration;
         DispatcherQueue.TryEnqueue(()=>{
             if(closing || generation!=selectionGeneration || owner.Closed || addressOwner==owner)return;
-            if(SelectedTab==owner){owner.Editing=false;RefreshChrome(owner);}
+            if(SelectedTab==owner){owner.Editing=false;RefreshChrome(owner);AddressBox.Select(0,0);}
             // A background tab retains its already captured draft for selection.
         });
     }
@@ -206,6 +235,7 @@ public sealed partial class MainWindow : Window
                 originalPolicies:PrivateWindowSettings.Active?null:new ExtensionRootPolicyOptions(reviewedBackend,DeclarativeHeaders:true));
             using(StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.FeatureAttachment)){
             host.ActivityChanged=QueueMaintenance;
+            host.OverlayChanged=UpdateExtensionWindowVisibility;
             host.AttachExtensionBrowser(this);
             host.AttachExtensionPermissions(ReviewExtensionPermissionsAsync);
             host.AttachExtensionOwnedTabs(this);

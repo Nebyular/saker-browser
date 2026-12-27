@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     private async void ShowSiteInformation()
     {
         if(closing || host==null || SelectedTab is not {Closed:false,IsExtensionHost:false} tab || tab.Page==IntPtr.Zero)return;
-        var generation=tab.DocumentGeneration;var owner=host;var body=Form();
+        var owner=host;var body=Form();
         var origin=WebsitePermissionStore.OriginFromUrl(tab.Committed);
         body.Children.Add(Label(origin??(Uri.TryCreate(tab.Committed,UriKind.Absolute,out var local)&&local.Scheme=="file"?"Local file":"This page has no ordinary website origin.")));
         try {
@@ -50,9 +50,11 @@ public sealed partial class MainWindow
                 row.Children.Add(Label(capability==WebsiteCapability.Notifications?"Shown inside this browser while the site is open. Background push is not supported.":"Uses Windows location only after a site request is allowed. Windows privacy settings still apply."));
                 var reset=new Button{Content="Reset to ask",IsEnabled=store?.Available==true};
                 reset.Click+=async(_,_)=>{
-                    if(closing || !ReferenceEquals(host,owner) || tab.Closed || tab.DocumentGeneration!=generation || SelectedTab!=tab)return;
+                    // The permission belongs to the site shown here. Whatever the page
+                    // does meanwhile must not stop the user from taking it back.
+                    if(closing || !ReferenceEquals(host,owner))return;
                     reset.IsEnabled=false;
-                    try{await store!.SetAsync(origin,capability,WebsitePermissionDecision.Ask,()=>!closing && ReferenceEquals(host,owner) && !tab.Closed && tab.DocumentGeneration==generation);if(!closing && ReferenceEquals(host,owner)){owner.ResetWebsitePermission(origin,capability);label.Text=CapabilityTitle(capability)+": Ask";if(capability==WebsiteCapability.Location)row.Children.Add(Label("Location updates stopped. Reload this site to apply the changed permission."));}}
+                    try{await store!.SetAsync(origin,capability,WebsitePermissionDecision.Ask,()=>!closing && ReferenceEquals(host,owner));if(!closing && ReferenceEquals(host,owner)){owner.ResetWebsitePermission(origin,capability);label.Text=CapabilityTitle(capability)+": Ask";if(capability==WebsiteCapability.Location)row.Children.Add(Label("Location updates stopped. Reload this site to apply the changed permission."));}}
                     catch(Exception error){row.Children.Add(Label("The permission could not be saved. Try again."));Log.Write("Website permission reset: "+error.GetType().Name);}
                     finally{reset.IsEnabled=!closing && store?.Available==true;}
                 };

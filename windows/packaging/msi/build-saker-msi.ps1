@@ -128,11 +128,10 @@ foreach($file in $orderedFiles){
  LinkComponent $component
  # Use actual PE versions when present and MSI hashes for unversioned files.
  # Major upgrades remove the old product inside the install transaction.
- $fileVersion=$null;$fileLanguage=$null
- if([IO.Path]::GetExtension($file.Source)-in@('.exe','.dll')){
-  $fileVersion=$context.Installer.FileVersion($file.Source,0);$fileLanguage=$context.Installer.FileVersion($file.Source,1)
-  if([string]::IsNullOrEmpty($fileVersion)){$fileVersion=$null};if([string]::IsNullOrEmpty($fileLanguage)){$fileLanguage=$null}
- }
+ # Ask for every file: .mui files have versions too. If the table leaves one out, Windows Installer
+ # takes the installed file for a newer one, skips it and then removes it with the old product.
+ $fileVersion=$context.Installer.FileVersion($file.Source,0);$fileLanguage=$context.Installer.FileVersion($file.Source,1)
+ if([string]::IsNullOrEmpty($fileVersion)){$fileVersion=$null};if([string]::IsNullOrEmpty($fileLanguage)){$fileLanguage=$null}
  Add-MsiAuthorRow $context 'File' @($fileId,$component,('F'+$index.ToString('D7')+'|'+$name),[int]$file.Bytes,$fileVersion,$fileLanguage,512,$index)
  Add-MsiAuthorRow $context 'MsiLockPermissionsEx' @(('P_'+$fileId),$fileId,'File',(Get-SakerProtectedObjectSecurityDescriptor $file.Path $false $true),$null)
  if($null-eq$fileVersion){

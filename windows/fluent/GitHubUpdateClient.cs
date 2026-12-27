@@ -51,8 +51,8 @@ internal sealed class GitHubUpdateClient : IDisposable
             GitHubUpdateProtocol.Need(document.RootElement.ValueKind==JsonValueKind.Array&&document.RootElement.GetArrayLength()<=100,"Invalid release listing.");
             foreach(var release in document.RootElement.EnumerateArray()){
                 if(release.GetProperty("draft").GetBoolean())continue;
-                string tag=GitHubUpdateProtocol.Text(release,"tag_name",64);
-                if(!tag.StartsWith(channel=="development"?"dev-v":"v",StringComparison.Ordinal))continue;
+                // An overlong tag is not one of ours; it must not stop the check.
+                if(release.GetProperty("tag_name").GetString() is not {Length:<=64} tag||!tag.StartsWith(channel=="development"?"dev-v":"v",StringComparison.Ordinal))continue;
                 var assets=release.GetProperty("assets");if(assets.ValueKind!=JsonValueKind.Array||assets.GetArrayLength()>100)continue;
                 var manifests=assets.EnumerateArray().Where(a=>a.GetProperty("name").GetString()==GitHubUpdateProtocol.ManifestAsset&&a.GetProperty("state").GetString()=="uploaded").ToArray();
                 if(manifests.Length!=1)continue;
@@ -66,7 +66,7 @@ internal sealed class GitHubUpdateClient : IDisposable
                         if(matching[0].TryGetProperty("digest",out var digest)&&digest.ValueKind==JsonValueKind.String)GitHubUpdateProtocol.Need(digest.GetString()=="sha256:"+file.Sha256,"GitHub asset digest differs from signed metadata.");
                     }
                     candidate=verified;
-                }catch(Exception error) when(error is InvalidDataException or CryptographicException or JsonException or FormatException or InvalidOperationException or OverflowException){
+                }catch(Exception error) when(error is InvalidDataException or CryptographicException or JsonException or FormatException or InvalidOperationException or OverflowException or KeyNotFoundException or ArgumentException){
                     // An unrelated malformed/unauthenticated candidate cannot
                     // displace an authenticated release. Network/cancellation
                     // failures still stop the check rather than imply success.

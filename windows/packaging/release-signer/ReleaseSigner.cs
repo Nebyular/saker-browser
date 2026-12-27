@@ -92,6 +92,32 @@ internal static class ReleaseSigner
         return authentic;
     }
 
+    // The version in a Saker Windows tag, or null for any other tag.
+    private static Version? TagVersion(string channel, string tag)
+    {
+        try
+        {
+            if (ChannelOf(tag) != channel) return null;
+            var version = GitHubUpdateProtocol.Version3(tag[(channel == "release" ? 1 : 5)..]);
+            return Tag(channel, version) == tag ? version : null;
+        }
+        catch (InvalidDataException) { return null; }
+    }
+
+    // Tags on a channel above a version (null: any), signed or not. An older release must not be
+    // signed again while one of these exists: a removed or damaged manifest would otherwise make
+    // the release before it look like the newest.
+    internal static string[] Above(string channel, Version? version, IEnumerable<ListedRelease> releases, IEnumerable<string> tags) =>
+        [.. releases.Select(release => release.Tag).Concat(tags).Distinct(StringComparer.Ordinal).Where(tag => TagVersion(channel, tag) is { } found && (version == null || found > version)).Order(StringComparer.Ordinal)];
+
+    internal static void RequireNewest(string tag, IEnumerable<ListedRelease> releases, IEnumerable<string> tags)
+    {
+        var channel = ChannelOf(tag);
+        var version = TagVersion(channel, tag) ?? throw new InvalidDataException("Not a Saker Windows tag: " + tag);
+        var above = Above(channel, version, releases, tags);
+        GitHubUpdateProtocol.Need(above.Length == 0, tag + " is not the newest version on its channel; " + string.Join(", ", above) + " exists. Check that release by hand. Nothing was signed.");
+    }
+
     // build: the digests being signed. When that exact build is already authentic at the
     // highest version on some channels (a "both" run that stopped half-way), the plan
     // completes the remaining channels at that version instead of refusing it.
