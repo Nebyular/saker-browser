@@ -416,7 +416,13 @@ internal sealed partial class ExtensionRuntimeCoordinator
             }
             var method=Text(metadata,"method");if(method.Length is <1 or >64 || method.Any(value=>!char.IsAsciiLetterOrDigit(value) && !"!#$%&'*+-.^_`|~".Contains(value)))throw new ArgumentException("Invalid native HTTP method.");
             diagnosticCategory="document-principal";
-            var document=Text(metadata,"documentUrl");var principal=ReadLegacyWebRequestPrincipal(metadata,document);
+            var document=Text(metadata,"documentUrl");string around;
+            // A frame that starts in its own process doesn't know the page
+            // around it. The browser's frame tree does.
+            var principal=(EffectiveUrl:"",InitialMainNavigation:false);
+            if(subframe && Text(metadata,"documentPrincipalState")=="unavailable" && Text(metadata,"effectiveDocumentUrl").Length==0 && WebKitHost.IsBlankDocument(document)
+                && (around=host.BlankFramePrincipal(tab,WebRequestDecimal(data,"nativeFrameId"))).Length!=0){principal.EffectiveUrl=around;document="";}
+            else principal=ReadLegacyWebRequestPrincipal(metadata,document);
             var requestId=Text(metadata,"requestId");if(requestId.Length is <1 or >128 || requestId.Any(char.IsControl))requestId=task;
             diagnosticCategory="frame-attestation";
             var frame=Integer(data,"browserFrameId",-1);var parent=Integer(data,"parentFrameId",-1);if(frame<0 || parent< -1)throw new ArgumentException("Invalid native request frame identity.");

@@ -14,7 +14,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         internal readonly NativeCreationLease? Creation=request.Creation;
         internal readonly long Revision=request.Revision;
         internal Uri Url=request.Url;
-        internal string DocumentUrl=request.DocumentUrl;
+        internal string DocumentUrl=request.EffectiveDocumentUrl;
         internal long LastSeen=Stopwatch.GetTimestamp();
         internal bool CanAttach=true,Completed;
     }
@@ -55,7 +55,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 foreach(var filter in responseFilters.Values.Where(value=>ReferenceEquals(value.Request,existing)).ToArray())FailResponseFilter(filter,"The response request changed.",true);
                 responseRequests.Remove(request.RequestId);
             }else{
-                existing.Url=request.Url;existing.DocumentUrl=request.DocumentUrl;existing.LastSeen=Stopwatch.GetTimestamp();
+                existing.Url=request.Url;existing.DocumentUrl=request.EffectiveDocumentUrl;existing.LastSeen=Stopwatch.GetTimestamp();
                 if(request.EventName=="onHeadersReceived")existing.CanAttach=request.Paused && !request.NativeResumed;
                 if(request.EventName is "onResponseStarted" or "onBeforeRedirect")existing.CanAttach=false;
                 if(request.EventName is "onCompleted" or "onErrorOccurred"){existing.CanAttach=false;existing.Completed=true;}

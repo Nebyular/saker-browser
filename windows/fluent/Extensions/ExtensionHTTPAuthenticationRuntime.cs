@@ -25,13 +25,15 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var parentText=Text(data,"nativeParentFrameId");var parent=main?-1:host.NetworkFrameId(tab,parentText=="0"?"0":WebRequestDecimal(data,"nativeParentFrameId"),false);
             if(frame<0 || !main && parent<0)throw new InvalidDataException();
             var document=Text(detail,"documentUrl");var type=Text(detail,"type");if(!WebRequestTypes.Contains(type))type="other";
+            var principal="";
             if(main && frame==0 && type=="main_frame" && (document is "" or "about:blank") && host.IsInitialMainResource(tab,nativeFrame,url))document="";
+            else if(!main && WebKitHost.IsBlankDocument(document) && (principal=host.BlankFramePrincipal(tab,nativeFrame)).Length!=0)document="";
             else if(!Uri.TryCreate(document,UriKind.Absolute,out var documentUrl) || documentUrl.Scheme is not ("http" or "https") || documentUrl.UserInfo.Length!=0 || document.Any(char.IsControl))throw new InvalidDataException();
             var challenger=Value(detail,"challenger");
             if(Text(challenger,"host").Length is <1 or >253 || Integer(challenger,"port",0) is <1 or >65535 || Text(detail,"realm").Length>8192)throw new InvalidDataException();
             var label=Text(data,"requestId");if(label.Length is <1 or >256 || label.Any(char.IsControl))throw new InvalidDataException();
             var operation=new WebRequestIntercept(task,"auth:"+epoch,tab,url,method,type,label,document,frame,parent,Volatile.Read(ref webRequestRevision),bridge.CaptureCreationLease()){
-                EventName="onAuthRequired",HTTPAuthentication=true,HTTPAuthGeneration=tab.DocumentGeneration,Metadata=detail.Clone(),NetworkEpoch=epoch,InitialMainNavigation=document.Length==0,
+                EventName="onAuthRequired",HTTPAuthentication=true,HTTPAuthGeneration=tab.DocumentGeneration,Metadata=detail.Clone(),NetworkEpoch=epoch,EffectiveDocumentUrl=principal.Length!=0?principal:document,InitialMainNavigation=main && document.Length==0,
                 ResponseHeaders=detail.TryGetProperty("responseHeaders",out var headers)?ExtensionWebRequestHeaders.Read(headers):[]
             };
             if(!WebRequestSpace(tab) || webRequestIntercepts.ContainsKey(operation.Key)){operation.Cancellation.Dispose();Fallback();return;}

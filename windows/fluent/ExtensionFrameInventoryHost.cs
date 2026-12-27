@@ -64,6 +64,29 @@ internal sealed partial class WebKitHost
         return result;
     }
 
+    // The address that decides access for a child frame whose own document is
+    // still blank: the nearest ancestor with a website address. It comes from
+    // the browser's own frame tree, never from the page's process. Empty: refuse.
+    internal string BlankFramePrincipal(EngineTab tab,string nativeFrameId)
+    {
+        if(disposed || tab.Closed || tab.RendererTerminated || tab.IsExtensionHost || tab.Page==IntPtr.Zero || !SupportsExtensionFrameInventory)return "";
+        try{
+            var text=WK.TakeString(FrameInventoryNative.WKPageCopyBrowserFrameInventoryV1(tab.Page));if(text.Length is <1 or >1024*1024)return "";
+            using var parsed=JsonDocument.Parse(text,new JsonDocumentOptions{MaxDepth=16});var root=parsed.RootElement;
+            if(root.GetProperty("version").GetInt32()!=1 || !root.GetProperty("complete").GetBoolean())return "";
+            var frames=root.GetProperty("frames").EnumerateArray().ToDictionary(item=>item.GetProperty("nativeFrameId").GetString()??"",item=>(Parent:item.GetProperty("nativeParentFrameId").GetString()??"",Url:item.GetProperty("url").GetString()??""),StringComparer.Ordinal);
+            var id=nativeFrameId;
+            for(var depth=0;depth<=128;depth++){
+                if(!frames.TryGetValue(id,out var frame) || frame.Parent is "" or "0" || !frames.TryGetValue(frame.Parent,out var parent))return "";
+                if(Uri.TryCreate(parent.Url,UriKind.Absolute,out var url) && url.Scheme is "http" or "https")return url.UserInfo.Length==0 && !parent.Url.Any(char.IsControl)?parent.Url:"";
+                if(!IsBlankDocument(parent.Url))return "";
+                id=frame.Parent;
+            }
+        }catch(Exception error) when(error is JsonException or KeyNotFoundException or InvalidOperationException or ArgumentException or FormatException){}
+        return "";
+    }
+    internal static bool IsBlankDocument(string address)=>address.Split('?','#')[0] is "" or "about:blank" or "about:srcdoc";
+
     private static class FrameInventoryNative
     {
         [DllImport("WebKit2.dll",CallingConvention=CallingConvention.Cdecl)]internal static extern IntPtr WKPageCopyBrowserFrameInventoryV1(IntPtr page);

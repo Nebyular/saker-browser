@@ -53,10 +53,14 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // Require the UI main frame's provisional destination as well as
             // its native frame/Net binding: resource type is a scheduling hint.
             // Retain metadata but disclose no invented committed document URL.
+            var principal="";
             if(main && frame==0 && type=="main_frame" && (document is "" or "about:blank") && host.IsInitialMainResource(tab,nativeFrameId,url))document="";
+            // An embedded frame is blank until its first page arrives. The page
+            // around it decides access; extensions are told no document address.
+            else if(!main && WebKitHost.IsBlankDocument(document) && (principal=host.BlankFramePrincipal(tab,nativeFrameId)).Length!=0)document="";
             else if(!Uri.TryCreate(document,UriKind.Absolute,out var documentUrl) || documentUrl.Scheme is not ("http" or "https") || documentUrl.UserInfo.Length!=0 || document.Any(char.IsControl))throw new UnauthorizedAccessException("The native frame has no HTTP website grant context.");
             var operation=new WebRequestIntercept(task,"network:"+epoch,tab,url,method,type,requestId,document,frame,parent,Volatile.Read(ref webRequestRevision),bridge.CaptureCreationLease()){
-                NetworkBroker=true,NetworkRequestId=networkId,NetworkEpoch=epoch,EventName=name,Metadata=metadata.Clone(),InitialMainNavigation=document.Length==0,
+                NetworkBroker=true,NetworkRequestId=networkId,NetworkEpoch=epoch,EventName=name,Metadata=metadata.Clone(),EffectiveDocumentUrl=principal.Length!=0?principal:document,InitialMainNavigation=main && document.Length==0,
                 RequestHeaders=metadata.TryGetProperty("requestHeaders",out var requestHeaders)?ExtensionWebRequestHeaders.Read(requestHeaders):[],
                 ResponseHeaders=metadata.TryGetProperty("responseHeaders",out var responseHeaders)?ExtensionWebRequestHeaders.Read(responseHeaders):[]
             };
