@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.ApplicationModel.DataTransfer;
 
 namespace SakerBrowser;
 
@@ -25,7 +24,7 @@ public sealed partial class MainWindow
             var grid=new Grid {Padding=new Thickness(12),RowSpacing=8};
             grid.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});grid.RowDefinitions.Add(new RowDefinition());
             var top=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12};
-            var copy=new Button {Content="Copy source"};copy.Click+=(_,_)=>{var data=new DataPackage();data.SetText(source);Clipboard.SetContent(data);};
+            var copy=new Button {Content="Copy source"};copy.Click+=(_,_)=>{PageClipboard.SetText(source);};
             top.Children.Add(copy);top.Children.Add(new TextBlock {Text=tab.Committed,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
             grid.Children.Add(top);Grid.SetRow(text,1);grid.Children.Add(text);
             var viewer=new Window {Title="Page source — "+tab.Title,Content=grid};

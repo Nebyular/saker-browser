@@ -106,12 +106,12 @@ jobs:
           }
           [IO.File]::WriteAllText("$env:RUNNER_TEMP/in/notes.txt", [string]$release.body, [Text.UTF8Encoding]::new($false))
           $notesHash = (Get-FileHash "$env:RUNNER_TEMP/in/notes.txt" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "release_id=$($release.id)`nchannel=$env:INPUT_CHANNEL`nmsi_asset=$($msi.id)`nlegacy_asset=$($zip.id)`nnotes_sha256=$notesHash" >> $env:GITHUB_OUTPUT
+          "release_id=$($release.id)`nchannel=$env:INPUT_CHANNEL`nmsi_asset=$($msi.id)`nlegacy_asset=$($zip.id)`nnotes_sha256=$notesHash`ntarget=$([string]$release.target_commitish -replace '[^\w./-]', '?')" >> $env:GITHUB_OUTPUT
       - name: Inspect the build (no key)
         id: inspect
         shell: pwsh
         run: |
-          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" inspect --msi "$env:RUNNER_TEMP/in/Saker-x64.msi" --legacy "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip"
+          $json = & "$env:RUNNER_TEMP/signer/Saker.ReleaseSigner.exe" inspect --msi "$env:RUNNER_TEMP/in/Saker-x64.msi" --legacy "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip" --notes-file "$env:RUNNER_TEMP/in/notes.txt"
           if ($LASTEXITCODE) { exit 1 }
           $result = ($json -join "`n") | ConvertFrom-Json
           $result | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/inspect.json" -Encoding utf8NoBOM
@@ -123,6 +123,8 @@ jobs:
           CHANNEL: ${{ steps.target.outputs.channel }}
           INPUT_VERSION: ${{ inputs.version }}
           MSI_VERSION: ${{ steps.inspect.outputs.msi_version }}
+          NOTES_SHA256: ${{ steps.target.outputs.notes_sha256 }}
+          TARGET: ${{ steps.target.outputs.target }}
         run: |
           $arguments = @('next-version', '--channel', $env:CHANNEL, '--msi', "$env:RUNNER_TEMP/in/Saker-x64.msi", '--legacy', "$env:RUNNER_TEMP/in/Saker-legacy-x64.zip")
           if ($env:INPUT_VERSION) { $arguments += @('--version', $env:INPUT_VERSION) }
@@ -132,6 +134,10 @@ jobs:
           if ($plan.version -cne $env:MSI_VERSION) { throw "The next version is $($plan.version) but the MSI is $env:MSI_VERSION; rebuild the MSI or pass that version." }
           $result = Get-Content "$env:RUNNER_TEMP/inspect.json" -Raw | ConvertFrom-Json
           "version=$($plan.version)`ntags=$($plan.tags -join ' ')" >> $env:GITHUB_OUTPUT
+          # The notes are signed too. The fence is longer than any run of backticks in them, so they cannot close it.
+          $notes = [IO.File]::ReadAllText("$env:RUNNER_TEMP/in/notes.txt").Replace("`r`n", "`n")
+          $longest = [int]([regex]::Matches($notes, '`+') | ForEach-Object Length | Measure-Object -Maximum).Maximum
+          $fence = '`' * [Math]::Max(3, $longest + 1)
           @(
             "## Saker $($plan.version): signs $($plan.tags -join ' and '). Approve only if these match your local build",
             '', '| Item | SHA-256 | Bytes |', '| --- | --- | --- |',
@@ -139,7 +145,11 @@ jobs:
             "| Saker-legacy-x64.zip | ``$($result.legacySha256)`` | $($result.legacyBytes) |",
             "| stage manifest | ``$($result.stageManifestSha256)`` | |",
             "| tools/WebKitDevelopment.exe | ``$($result.toolSha256)`` | |",
-            '', 'MSI identity (UpgradeCode, Manufacturer, ProductName, ProductVersion) and the full legacy ZIP closure were verified.'
+            "| release notes | ``$env:NOTES_SHA256`` | |",
+            '', "Channel: ``$env:CHANNEL``. Draft's target: ``$env:TARGET``. Workflow commit: ``$env:GITHUB_SHA``.",
+            '', 'MSI identity (UpgradeCode, Manufacturer, ProductName, ProductVersion) and the full legacy ZIP closure were verified.',
+            '', '### Release notes', '', 'This text is signed and shown inside the browser. Read it before you approve.',
+            '', "$($fence)text", $notes, $fence
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
 
   sign:

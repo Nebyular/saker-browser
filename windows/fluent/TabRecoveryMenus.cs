@@ -45,7 +45,7 @@ public sealed partial class MainWindow
     private void RestoreClosedTabSnapshot(ClosedTabSnapshot snapshot)
     {
         if(host==null || closing || windowCloseRequested)return;
-        if(BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before reopening another.";return;}
+        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="You already have 500 tabs open. Close one before reopening another.";return;}
         var recordIndex=closedTabs.FindIndex(record=>ReferenceEquals(record.Snapshot,snapshot));
         if(recordIndex<0)return; // Already restored or evicted; never touch its disposed native reference.
         var record=closedTabs[recordIndex];var previous=BrowserTabs.SelectedItem;
@@ -54,7 +54,10 @@ public sealed partial class MainWindow
         try {
             restored=host.CreateRestoredTab(snapshot);
             item=new TabViewItem {Header=restored.Title,IsClosable=true,Tag=restored};ConfigureTabItem(item,restored);
-            items.Add(restored,item);BrowserTabs.TabItems.Insert(Math.Clamp(record.Index,0,BrowserTabs.TabItems.Count),item);
+            items.Add(restored,item);
+            // Its group and colour, but a new id: as shared tab the old one is closed.
+            if(restored.Pinned)ShareOf(item).Colour=record.Colour;else if(record.Group is {} group && tabGroups.ContainsKey(group))ShareOf(item).Group=group;
+            BrowserTabs.TabItems.Insert(StripIndex(Math.Max(0,record.Index)),item);
             BrowserTabs.SelectedItem=item;RefreshChrome(restored);registered=true;
         } catch(Exception error) {
             // Keep the recovery record on a failed restore; only a successfully

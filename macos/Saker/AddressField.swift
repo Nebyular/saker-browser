@@ -36,14 +36,18 @@ struct AddressField: NSViewRepresentable {
         coordinator.tab = tab
         if let tab {
             field.fullAddress = tab.displayAddress
-            let focused = field.currentEditor() != nil
-            let showFull = focused || ProfileStore.shared.settings.showFullAddress
-            let text = tab.isEditingAddress ? tab.addressDraft : (showFull ? tab.displayAddress : tab.displayHost)
-            field.lineBreakMode = showFull ? .byTruncatingTail : .byTruncatingHead
+            field.resized = { [weak coordinator, weak field] in
+                guard let field, let tab = coordinator?.tab, field.currentEditor() == nil, !tab.isEditingAddress else { return }
+                field.showPage(of: tab)
+            }
             // Show the page's address unless the user is typing in this tab.
-            if tabChanged || !tab.isEditingAddress, field.stringValue != text { field.stringValue = text }
-            // A full address too long for the bar would hide the host: show the host instead.
-            if !focused, !tab.isEditingAddress, showFull, !field.fits(text) { field.stringValue = tab.displayHost }
+            if tab.isEditingAddress || field.currentEditor() != nil {
+                let text = tab.isEditingAddress ? tab.addressDraft : tab.displayAddress
+                field.lineBreakMode = .byTruncatingTail
+                if tabChanged || !tab.isEditingAddress, field.stringValue != text { field.stringValue = text }
+            } else {
+                field.showPage(of: tab)
+            }
         } else if field.stringValue != "" {
             field.stringValue = ""
         }
@@ -75,7 +79,7 @@ struct AddressField: NSViewRepresentable {
             guard let field = notification.object as? NSTextField, let tab else { return }
             tab.addressDraft = field.stringValue
             tab.isEditingAddress = true
-            suggestions.update(for: field.stringValue, below: field)
+            suggestions.update(for: field.stringValue, below: field, inPrivateWindow: tab.window?.isPrivate == true)
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
@@ -83,9 +87,7 @@ struct AddressField: NSViewRepresentable {
             suggestions.hide()
             // Back to the short form of the address.
             if let field = notification.object as? AddressTextField, let tab {
-                let full = ProfileStore.shared.settings.showFullAddress && field.fits(tab.displayAddress)
-                field.stringValue = full ? tab.displayAddress : tab.displayHost
-                field.lineBreakMode = full ? .byTruncatingTail : .byTruncatingHead
+                field.showPage(of: tab)
             }
         }
 
@@ -154,6 +156,27 @@ final class AddressTextField: NSTextField {
         let accepted = super.becomeFirstResponder()
         if accepted { currentEditor()?.selectAll(nil) }
         return accepted
+    }
+
+    /// Fits the address again: a narrower bar could cut off the end of the host.
+    var resized: (() -> Void)?
+
+    override func setFrameSize(_ size: NSSize) {
+        let changed = size.width != frame.width
+        super.setFrameSize(size)
+        if changed { resized?() }
+    }
+
+    /// The page's address when nobody is typing: whole if the user chose that and it fits, otherwise its host. A blank
+    /// page has no address, only the site that opened it.
+    func showPage(of tab: BrowserTab) {
+        let address = tab.displayAddress
+        let full = ProfileStore.shared.settings.showFullAddress && !address.isEmpty && fits(address)
+        let text = full ? address : tab.displayHost
+        // The end of a host says whose it is; a file's or server's path could end in another site's name.
+        let isWebsite = ["http", "https"].contains(tab.url?.scheme?.lowercased() ?? "https")
+        lineBreakMode = full || !isWebsite ? .byTruncatingTail : .byTruncatingHead
+        if stringValue != text { stringValue = text }
     }
 
     /// Whether `text` fits the field without truncation.

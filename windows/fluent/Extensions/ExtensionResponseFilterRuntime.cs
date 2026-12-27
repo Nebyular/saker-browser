@@ -14,7 +14,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         internal readonly NativeCreationLease? Creation=request.Creation;
         internal readonly long Revision=request.Revision;
         internal Uri Url=request.Url;
-        internal string DocumentUrl=request.DocumentUrl;
+        internal string DocumentUrl=request.EffectiveDocumentUrl;
         internal long LastSeen=Stopwatch.GetTimestamp();
         internal bool CanAttach=true,Completed;
     }
@@ -55,7 +55,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 foreach(var filter in responseFilters.Values.Where(value=>ReferenceEquals(value.Request,existing)).ToArray())FailResponseFilter(filter,"The response request changed.",true);
                 responseRequests.Remove(request.RequestId);
             }else{
-                existing.Url=request.Url;existing.DocumentUrl=request.DocumentUrl;existing.LastSeen=Stopwatch.GetTimestamp();
+                existing.Url=request.Url;existing.DocumentUrl=request.EffectiveDocumentUrl;existing.LastSeen=Stopwatch.GetTimestamp();
                 if(request.EventName=="onHeadersReceived")existing.CanAttach=request.Paused && !request.NativeResumed;
                 if(request.EventName is "onResponseStarted" or "onBeforeRedirect")existing.CanAttach=false;
                 if(request.EventName is "onCompleted" or "onErrorOccurred"){existing.CanAttach=false;existing.Completed=true;}
@@ -76,7 +76,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     private bool ResponseRequestCurrent(ResponseRequest request)=>!disposed && request.Revision==Volatile.Read(ref webRequestRevision)
         && bridge.IsCurrentCreationLease(request.Creation) && request.NetworkBroker && NetworkBrokerCurrent(request.Tab,request.Page,request.NetworkEpoch);
-    private bool ResponseRequestPending(ResponseRequest request)=>request.CanAttach && !request.Completed && webRequestIntercepts.Values.Any(value=>value.NetworkBroker
+    private bool ResponseRequestPending(ResponseRequest request)=>request.CanAttach && !request.Completed && PausedResponseIntercepts(request).Any();
+    private IEnumerable<WebRequestIntercept> PausedResponseIntercepts(ResponseRequest request)=>webRequestIntercepts.Values.Where(value=>value.NetworkBroker
         && ReferenceEquals(value.Tab,request.Tab) && value.Page==request.Page && value.NetworkEpoch==request.NetworkEpoch && value.NetworkRequestId==request.NativeRequestId
         && value.EventName=="onHeadersReceived" && value.Paused && !value.NativeResumed && !value.NativeCancelled);
     private bool ResponseFilterGranted(InstalledExtension owner,ResponseRequest request,bool manifestV3)
@@ -98,8 +99,14 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var v3=manifest.GetProperty("manifest_version").GetInt32()==3;
             if(!ResponseFilterGranted(owner,request,v3))throw new UnauthorizedAccessException("Response filtering permissions or website access are not granted.");
             if(responseFilters.ContainsKey((sender.DocumentId,clientToken)))throw new ArgumentException("The response filter token is already in use.");
-            if(responseFilters.Count>=16 || responseFilters.Values.Count(value=>value.Owner.Id==owner.Id)>=4)throw new InvalidOperationException("Too many active response filters.");
             if(responseFilters.Values.Any(value=>ReferenceEquals(value.Request,request)))throw new NotSupportedException("Only one response filter may own this response stream.");
+            if(responseFilters.Values.Count(value=>value.Owner.Id==owner.Id && ReferenceEquals(value.Request.Tab,request.Tab))>=8
+                || responseFilters.Values.Count(value=>value.Owner.Id==owner.Id)>=32 || responseFilters.Count>=64){
+                // The extension wants to change this response. Without a filter it
+                // would reach the page unchanged, so it is cancelled instead.
+                foreach(var paused in PausedResponseIntercepts(request).ToArray())paused.FailedClosed=true;
+                throw new InvalidOperationException("Too many active response filters; the response was cancelled.");
+            }
             var filter=new ResponseFilter(sender,owner,request,clientToken,v3);responseFilters.Add((sender.DocumentId,clientToken),filter);nativeResponseFilters.Add(filter.NativeToken,filter);
             QueueResponseFilterCommand(filter,"create");Queue(PublishWebRequestInterests);Schedule();return new {filterToken=clientToken,status="uninitialized"};
         }

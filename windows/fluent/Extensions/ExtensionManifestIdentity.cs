@@ -25,7 +25,7 @@ internal static class ExtensionManifestIdentity
         else return "";
         Unique(settings);if(!settings.TryGetProperty("gecko",out var gecko))return "";
         Unique(gecko);if(!gecko.TryGetProperty("id",out var id))return "";
-        if(id.ValueKind!=JsonValueKind.String || id.GetString() is not {Length:>0 and <=256} original || original.Any(char.IsControl))
+        if(id.ValueKind!=JsonValueKind.String || id.GetString() is not {Length:>0 and <=256} original || ExtensionManager.HasHiddenCharacters(original))
             throw new InvalidDataException("Invalid original Firefox extension identifier.");
         return original;
     }

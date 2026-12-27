@@ -54,7 +54,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // V1 adds a fixed owner/origin/sheet fragment. Leave room below its
             // 4096-character key bound, and never accept a caller-supplied base URL.
             if(sourceUrl.Length>4000 || Encoding.UTF8.GetByteCount(sourceUrl)>4000)throw new InvalidDataException("CSS source URL exceeds the V1 key limit.");
-            var selection=new Dictionary<string,object?>{{"allFrames",allFrames},{"matchAboutBlank",about}};if(!allFrames)selection["frameIds"]=frameIds??[0];
+            var selection=new Dictionary<string,object?>{{"allFrames",allFrames},{"matchAboutBlank",about}};if(!allFrames)selection["frameIds"]=(frameIds??[0]).Select(value=>RendererFrameId(target,value)).ToArray();
             bridge.SendToPage(operation.Page,"FluentExtensions.InspectFrames",new {operationId=operation.Token,id=sender.Id,selection});
             var snapshot=await operation.Snapshot.Task;
             if(!Current(operation) || !pending.ContainsKey(request))throw new OperationCanceledException("The CSS target changed.");
@@ -65,11 +65,14 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var targets=new List<ScriptFrame>();var seen=new HashSet<string>();var numbers=new HashSet<int>();
             foreach(var item in frames.EnumerateArray()) {
                 var candidate=new ScriptFrame(Text(item,"frameId"),Text(item,"navigationId"),Integer(item,"browserFrameId",-1),Text(item,"url"),Text(item,"effectiveUrl"),NativeCreationIdentity.Decimal(item,"nativeFrameId"),NativeCreationIdentity.RequiredString(item,"nativeDocumentId",128),NativeCreationIdentity.Decimal(item,"nativeGeneration"));
-                if(candidate.FrameId=="" || candidate.NavigationId=="" || candidate.BrowserFrameId<0 || candidate.EffectiveUrl=="" || !seen.Add(candidate.FrameId) || !numbers.Add(candidate.BrowserFrameId) || !allFrames && !(frameIds??[0]).Contains(candidate.BrowserFrameId))throw new InvalidDataException("Invalid native CSS frame identity.");
-                if(!manager.HasHostPermission(sender.Id,candidate.EffectiveUrl,target.ExtensionTabId))throw new UnauthorizedAccessException("The extension has no host permission for a selected CSS frame.");
+                if(candidate.FrameId=="" || candidate.NavigationId=="" || candidate.BrowserFrameId<0 || candidate.EffectiveUrl=="" || !seen.Add(candidate.FrameId) || !numbers.Add(candidate.BrowserFrameId) || !allFrames && !(frameIds??[0]).Contains(PublicFrameId(target,candidate.NativeFrameId,candidate.BrowserFrameId==0)))throw new InvalidDataException("Invalid native CSS frame identity.");
+                // As in Firefox, a call for all frames runs where the extension has access.
+                if(!manager.HasHostPermission(sender.Id,candidate.EffectiveUrl,target.ExtensionTabId)){if(allFrames)continue;throw new UnauthorizedAccessException("The extension has no host permission for a selected CSS frame.");}
+                RequireCommittedMainFrame(sender.Id,target,candidate.BrowserFrameId,candidate.EffectiveUrl);
                 targets.Add(candidate);
                 operation.Frames.Add(candidate.FrameId,candidate);
             }
+            if(targets.Count==0)throw new UnauthorizedAccessException("The extension has no host permission for any frame.");
             if(!allFrames && targets.Count!=(frameIds??[0]).Length)throw new InvalidDataException("Incomplete native CSS frame selection.");
             operation.Executing=true;
             bridge.SendToPage(operation.Page,remove?"FluentExtensions.RemoveCSS":"FluentExtensions.InsertCSS",new {

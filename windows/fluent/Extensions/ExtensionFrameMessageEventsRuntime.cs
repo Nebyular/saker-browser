@@ -12,11 +12,11 @@ internal sealed partial class ExtensionRuntimeCoordinator
         internal readonly TaskCompletionSource<ExtensionFrameMessageReply> Completion=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly CancellationTokenSource Lifetime=new();internal CancellationTokenRegistration Cancellation;
         internal readonly Dictionary<Endpoint,bool> Legacy=[];internal readonly HashSet<Endpoint> ReplyQueued=[];
-        internal int NativeRemaining,Total;internal bool Started;
+        internal int NativeRemaining,Total,NativeFailed;internal bool Started;
     }
     private sealed class LegacyEventRecipients(Pending awaiting,InstalledExtension owner,int count)
     {
-        internal readonly Pending Awaiting=awaiting;internal readonly InstalledExtension Owner=owner;internal readonly long Expires=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;internal int Remaining=count;
+        internal readonly Pending Awaiting=awaiting;internal readonly InstalledExtension Owner=owner;internal readonly long Expires=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;internal readonly int Total=count;internal int Remaining=count,Failed;
     }
     // Private native-Document transactions never manufacture legacy endpoints.
     // Root senders retain their original authenticated Pending identity.
@@ -37,7 +37,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
             || endpoint.Role is "popup" or "options" && contentReady.Contains(endpoint.DocumentId));
     private Task<ExtensionFrameMessageReply> SendFrameEventMessageAsync(ExtensionFrameMessageSource source,JsonElement message,CancellationToken cancellation)
     {
-        if(eventFrameMessages.Count>=128 || cancellation.IsCancellationRequested)return Task.FromResult(ExtensionFrameMessageReply.Failed("Extension message is unavailable."));
+        if(eventFrameMessages.Values.Count(value=>value.Source.Package.Id==source.Package.Id)>=FrameRequestsPerExtension || eventFrameMessages.Count>=128 || cancellation.IsCancellationRequested)return Task.FromResult(ExtensionFrameMessageReply.Failed("Extension message is unavailable."));
         _=ExtensionFrameMessageEventProtocol.JSON(message);
         var request=new EventFrameMessage(source,Volatile.Read(ref frameMessageRevision));var id=eventFramePrefix+Token();eventFrameMessages.Add(id,request);
         request.Cancellation=cancellation.Register(()=>dispatcher.TryEnqueue(()=>FinishEventFrameMessage(id,request,ExtensionFrameMessageReply.Failed("Extension document closed."))));
@@ -65,8 +65,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // Reserve all recipients before any send can reenter/respond.
             foreach(var root in roots)request.Legacy.Add(root,false);request.NativeRemaining=targets.Length;request.Total=roots.Length+targets.Length;request.Started=true;
             if(request.Total==0){FinishEventFrameMessage(id,request,ExtensionFrameMessageReply.Failed("No extension receiver is available."));return;}
-            foreach(var target in targets){if(!EventSourceCurrent(request))throw new UnauthorizedAccessException();_ = AwaitNativeEventFrameResult(id,request,target.Deliver(message,sender));}
-            foreach(var root in roots){if(!EventSourceCurrent(request) || !EventRootCurrent(root,owner))throw new UnauthorizedAccessException();Touch(root.Id);bridge.SendEvent(new{target=root.Target,type="runtime.message",external=false,requestId=id,message,sender});}Schedule();
+            foreach(var root in roots){if(!EventSourceCurrent(request) || !EventRootCurrent(root,owner))throw new UnauthorizedAccessException();Touch(root.Id);bridge.SendEvent(new{target=root.Target,type="runtime.message",external=false,requestId=id,message,sender});}
+            foreach(var target in targets){if(!EventSourceCurrent(request))throw new UnauthorizedAccessException();_ = AwaitNativeEventFrameResult(id,request,DeliverFrameEvent(target,message,sender));}Schedule();
         }catch{FinishEventFrameMessage(id,request,ExtensionFrameMessageReply.Failed("Extension message is unavailable."));}
     }
     private async Task AwaitNativeEventFrameResult(string id,EventFrameMessage request,Task<ExtensionFrameEventReply> task)
@@ -75,7 +75,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         dispatcher.TryEnqueue(()=>QueueFrameWork(()=>{
             if(!eventFrameMessages.TryGetValue(id,out var actual) || !ReferenceEquals(actual,request))return;
             if(!EventSourceCurrent(request)){FinishEventFrameMessage(id,request,ExtensionFrameMessageReply.Failed("Extension document closed."));return;}
-            request.NativeRemaining--;if(!result.Ok || result.Handled)FinishEventFrameMessage(id,request,result.Reply);else DeclineEventFrameMessage(id,request);
+            request.NativeRemaining--;if(!result.Ok)request.NativeFailed++;
+            if(result.Ok && result.Handled)FinishEventFrameMessage(id,request,result.Reply);else DeclineEventFrameMessage(id,request);
         },()=>FinishEventFrameMessage(id,request,ExtensionFrameMessageReply.Failed("Extension message is unavailable."))));
     }
     // Synchronous runtime.respond authenticates cached membership only. Native
@@ -94,7 +95,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     private void DeclineEventFrameMessage(string id,EventFrameMessage request)
     {
-        if(request.Started && request.Total>0 && request.NativeRemaining==0 && request.Legacy.Values.All(value=>value))FinishEventFrameMessage(id,request,new(null,true,null));
+        if(request.Started && request.Total>0 && request.NativeRemaining==0 && request.Legacy.Values.All(value=>value))FinishEventFrameMessage(id,request,request.NativeFailed==request.Total?ExtensionFrameMessageReply.Failed("Extension message failed."):new(null,true,null));
     }
     private void FinishEventFrameMessage(string id,EventFrameMessage request,ExtensionFrameMessageReply result)
     {
@@ -103,11 +104,29 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     // Genuine legacy senders keep their Pending record. Opaque native recipients
     // are tracked separately, never inserted into the Endpoint authority set.
-    private int DeliverLegacyFrameEvents(string id,Pending awaiting,JsonElement message)
+    // A website can embed, close and flood these frames. One that fails, is full
+    // or is late counts as "no answer", like a listener that declines.
+    private ExtensionFrameEventTarget[] SelectLegacyFrameEvents(string id,Pending awaiting)
     {
-        var owner=EnabledExtension(awaiting.Sender.Id);var targets=FrameEventTargets(owner);RouteNativeSelected(awaiting,targets);if(targets.Length==0)return 0;
-        var sender=JsonSerializer.SerializeToElement(MessageSender(awaiting.Sender,false));var state=new LegacyEventRecipients(awaiting,owner,targets.Length);legacyEventRecipients.Add(id,state);
-        foreach(var target in targets){if(!EventPackageCurrent(owner) || !endpoints.TryGetValue(awaiting.Sender.DocumentId,out var actual) || actual!=awaiting.Sender || !bridge.IsCurrentNativeIdentity(awaiting.Sender.NativeCreation))throw new UnauthorizedAccessException();Route(awaiting.Route,RouteEvent.NativeAttempt);_ = AwaitLegacyFrameEvent(id,state,target.Deliver(message,sender));}return targets.Length;
+        var owner=EnabledExtension(awaiting.Sender.Id);var targets=FrameEventTargets(owner);RouteNativeSelected(awaiting,targets);
+        if(targets.Length!=0)legacyEventRecipients.Add(id,new(awaiting,owner,targets.Length));return targets;
+    }
+    private void DeliverLegacyFrameEvents(string id,Pending awaiting,ExtensionFrameEventTarget[] targets,JsonElement message)
+    {
+        // A page may have answered or closed while the pages were being sent to.
+        if(!legacyEventRecipients.TryGetValue(id,out var state) || !ReferenceEquals(state.Awaiting,awaiting))return;
+        var sender=JsonSerializer.SerializeToElement(MessageSender(awaiting.Sender,false,awaiting.Sender.Id));
+        foreach(var target in targets){if(!EventPackageCurrent(state.Owner) || !endpoints.TryGetValue(awaiting.Sender.DocumentId,out var actual) || actual!=awaiting.Sender || !bridge.IsCurrentNativeIdentity(awaiting.Sender.NativeCreation))throw new UnauthorizedAccessException();Route(awaiting.Route,RouteEvent.NativeAttempt);_ = AwaitLegacyFrameEvent(id,state,DeliverFrameEvent(target,message,sender));}
+    }
+    private static Task<ExtensionFrameEventReply> DeliverFrameEvent(ExtensionFrameEventTarget target,JsonElement message,JsonElement sender)
+    {
+        // Frames take smaller messages than pages; a larger one throws here.
+        try{return target.Deliver(message,sender);}catch{return Task.FromResult(ExtensionFrameEventReply.Failed("Extension message is unavailable."));}
+    }
+    private void ExpireLegacyFrameRecipients(string id)
+    {
+        if(!legacyEventRecipients.Remove(id,out var state) || !pending.TryGetValue(id,out var awaiting) || !ReferenceEquals(awaiting,state.Awaiting))return;
+        if(awaiting.Receivers.Count==0)Reply(id,null,"Extension message timed out.",failure:PendingFailure.Timeout);else CompleteLegacyDeclines(id,awaiting);
     }
     private async Task AwaitLegacyFrameEvent(string id,LegacyEventRecipients state,Task<ExtensionFrameEventReply> task)
     {
@@ -118,12 +137,16 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // This is the native host transaction result. A failed result can
             // also be local cancellation/timeout; never claim wire delivery.
             Route(awaiting.Route,!result.Ok?RouteEvent.NativeResultFailed:result.Handled?RouteEvent.NativeResultHandled:RouteEvent.NativeResultDeclined,result:!result.Ok?RouteResult.Error:result.Handled?(result.Reply.Undefined?RouteResult.Undefined:result.Reply.JSON==null?RouteResult.Null:RouteResult.Present):RouteResult.Unobserved);
-            state.Remaining--;if(!result.Ok)Reply(id,null,"Extension message failed.");else if(result.Handled){object? response=result.Reply.JSON==null?null:JsonSerializer.Deserialize<JsonElement>(result.Reply.JSON);Reply(id,response,null,result.Reply.Undefined);}else CompleteLegacyDeclines(id,awaiting);
+            state.Remaining--;if(!result.Ok)state.Failed++;
+            if(result.Ok && result.Handled){object? response=result.Reply.JSON==null?null:JsonSerializer.Deserialize<JsonElement>(result.Reply.JSON);Reply(id,response,null,result.Reply.Undefined);}else CompleteLegacyDeclines(id,awaiting);
         },()=>Reply(id,null,"Extension message is unavailable.")));
     }
     private void CompleteLegacyDeclines(string id,Pending awaiting)
     {
-        if(awaiting.Declined.Count==awaiting.Receivers.Count && (!legacyEventRecipients.TryGetValue(id,out var state) || state.Remaining==0)){Route(awaiting.Route,RouteEvent.AllDeclined,result:RouteResult.Undefined);Reply(id,null,null,true);}
+        var frames=legacyEventRecipients.GetValueOrDefault(id);if(awaiting.Declined.Count!=awaiting.Receivers.Count || frames is {Remaining:>0})return;
+        // An error only when there was nobody else who could have answered.
+        if(awaiting.Receivers.Count==0 && frames!=null && frames.Failed==frames.Total)Reply(id,null,"Extension message failed.");
+        else{Route(awaiting.Route,RouteEvent.AllDeclined,result:RouteResult.Undefined);Reply(id,null,null,true);}
     }
     private void RemoveEventFrameEndpoint(Endpoint endpoint)
     {

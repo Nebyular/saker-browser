@@ -23,13 +23,13 @@ final class AddressSuggestions {
         model.selected.flatMap { model.items.indices.contains($0) ? model.items[$0] : nil }
     }
 
-    func update(for text: String, below field: NSTextField) {
+    func update(for text: String, below field: NSTextField, inPrivateWindow: Bool) {
         self.field = field
         model.selected = nil
         // An add-on's keyword: its own suggestions (omnibox), which it gives while the user types.
-        if let match = ExtensionSurfaces.shared.omniboxMatch(text) {
+        if let match = ExtensionSurfaces.shared.omniboxMatch(text, inPrivateWindow: inPrivateWindow) {
             let keyword = String(text.trimmingCharacters(in: .whitespaces).prefix { $0 != " " })
-            let first = Suggestion(title: ExtensionSurfaces.shared.omniboxHint(text) ?? match.input, url: keyword + " " + match.input, source: .addOn)
+            let first = Suggestion(title: ExtensionSurfaces.shared.omniboxHint(match), url: keyword + " " + match.input, source: .addOn)
             model.items = [first]
             show(below: field)
             ExtensionSurfaces.shared.requestSuggestions(match.input, for: match.context) { [weak self, weak field] list in
@@ -59,6 +59,13 @@ final class AddressSuggestions {
             ?? "Typed address"
         NSAccessibility.post(element: NSApp.mainWindow as Any, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// An address split after its host and port.
+    nonisolated static func parts(of address: String) -> (site: String, rest: String) {
+        guard let start = address.range(of: "://")?.upperBound,
+              let end = address[start...].firstIndex(where: { "/?#".contains($0) }) else { return (address, "") }
+        return (String(address[..<end]), String(address[end...]))
     }
 
     static func sourceName(_ source: Suggestion.Source) -> String {
@@ -105,6 +112,15 @@ private struct SuggestionList: View {
     private var strong: Bool { contrast == .increased }
     let model: AddressSuggestions.Model
 
+    /// A host too long for the row loses its start, never its end, which says whose site it is.
+    private func address(of item: Suggestion) -> some View {
+        let parts = item.source == .addOn ? (site: "", rest: item.url) : AddressSuggestions.parts(of: item.url)
+        return HStack(spacing: 0) {
+            Text(parts.site).truncationMode(.head).layoutPriority(1)
+            Text(parts.rest).truncationMode(.tail)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
@@ -114,7 +130,7 @@ private struct SuggestionList: View {
                         .frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.title).lineLimit(1)
-                        Text(item.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        address(of: item).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }

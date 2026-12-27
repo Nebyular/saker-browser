@@ -38,7 +38,10 @@ extension BrowserTab {
         alert.addButton(withTitle: "Stay")
         alert.addButton(withTitle: "Leave")
         Task { @MainActor in
-            let leave = await presentSheet(alert) == .alertSecondButtonReturn
+            // The user is closing this tab: show it. A page leaving by itself waits like any other dialog.
+            if isClosing { window?.select(self) }
+            let response = await presentSheet(alert)
+            let leave = response == .alertSecondButtonReturn || window == nil
             isAskingToLeave = false
             if !leave { answerClose(false) }
             completionHandler(leave)

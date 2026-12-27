@@ -11,7 +11,17 @@ internal static class ProfileRecoveryFiles
     private const uint ReadAttributes=0x80,Delete=0x10000,ShareReadWrite=3,OpenExisting=3;
     private const uint OpenReparsePoint=0x00200000,BackupSemantics=0x02000000,DirectoryAttribute=0x10,ReparseAttribute=0x400;
 
-    internal static void RemoveOwned(string directory)
+    // Damaged profiles that were kept, and saves that were interrupted. Both can
+    // hold everything the user is deleting.
+    internal static void RemoveOwned(string directory){Remove(directory,Prefix,OwnedName);RemoveInterruptedSaves(directory);}
+    // Only call this while holding the profile lock and with no save running.
+    internal static void RemoveInterruptedSaves(string directory)
+    {
+        Remove(directory,"profile.json.pending-",name=>InterruptedName(name,"profile.json.pending-"));
+        Remove(directory,"profile.json.bak.pending-",name=>InterruptedName(name,"profile.json.bak.pending-"));
+    }
+    private static bool InterruptedName(string name,string prefix)=>name.Length==prefix.Length+32 && name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(name[prefix.Length..],"N",out _);
+    private static void Remove(string directory,string prefix,Func<string,bool> owned)
     {
         // Keep the real parent open without delete sharing. No recursive walk,
         // link following, JSON parsing or path-based delete follows validation.
@@ -19,8 +29,8 @@ internal static class ProfileRecoveryFiles
         var expected=Canonical(directory);var parentPath=FinalPath(parent);
         if((Attributes(parent)&(DirectoryAttribute|ReparseAttribute))!=DirectoryAttribute || !StringComparer.OrdinalIgnoreCase.Equals(expected,parentPath))
             throw new IOException("The browser recovery directory is not a plain owned directory.");
-        foreach(var entry in System.IO.Directory.EnumerateFileSystemEntries(directory,Prefix+"*",SearchOption.TopDirectoryOnly)){
-            var name=Path.GetFileName(entry);if(!OwnedName(name))continue;
+        foreach(var entry in System.IO.Directory.EnumerateFileSystemEntries(directory,prefix+"*",SearchOption.TopDirectoryOnly)){
+            var name=Path.GetFileName(entry);if(!owned(name))continue;
             using var file=Open(entry,ReadAttributes|Delete,OpenReparsePoint|BackupSemantics);
             if((Attributes(file)&(DirectoryAttribute|ReparseAttribute))!=0)throw new IOException("A browser recovery copy is not a plain file.");
             var final=FinalPath(file);

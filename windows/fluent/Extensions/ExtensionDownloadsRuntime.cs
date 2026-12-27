@@ -117,7 +117,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(!bridge.TryQueueCreationWork(()=>{if(disposed){Reject();return;}if(Claim())action();},Reject))Reject();
     }
     private string ReserveDownloadReply(Endpoint sender,string method)
-    {if(pending.Count>=1024)throw new InvalidOperationException("The extension operation queue is full.");var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};return token;}
+    {RequirePendingSpace(sender);var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};return token;}
     private async void StartBlobDownload(BlobDownload transfer)
     {
         ExtensionBlobDownloadFile? file=null;string? error=null;
@@ -138,7 +138,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         try{
             if(!DownloadCurrent(transfer))throw new OperationCanceledException();
             await Task.Run(async()=>{
-                if(transfer.Revision!=Volatile.Read(ref downloadRevision))throw new OperationCanceledException();
+                if(transfer.Revision!=Volatile.Read(ref downloadRevision) || !manager.HasPermission(transfer.Owner,"downloads"))throw new OperationCanceledException();
                 if(finish)trusted=await transfer.File!.FinishAsync(amount,transfer.Cancellation.Token).ConfigureAwait(false);
                 else await transfer.File!.AppendAsync(bytes!,amount,transfer.Cancellation.Token).ConfigureAwait(false);
             }).ConfigureAwait(false);
@@ -146,7 +146,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         finally{if(bytes!=null)CryptographicOperations.ZeroMemory(bytes);}
         if(!dispatcher.TryEnqueue(()=>{
             transfer.Busy=false;downloadInFlightBytes-=length;
-            if(transfer.File?.Completed==true){FinishBlobDownload(transfer,true,trusted?"":"Saved; Windows download trust metadata could not be written.");return;}
+            if(transfer.File?.Completed==true){FinishBlobDownload(transfer,true,trusted?"":"Saved, but the file couldn't be marked as downloaded from the internet.");return;}
             if(error!=null || !DownloadCurrent(transfer)){AbortBlobDownload(transfer,error);return;}
             transfer.Bytes=transfer.File!.Written;host.UpdateExtensionDownload(transfer.Item,transfer.File.Path,transfer.Bytes,"Downloading");FinishDownloadReply(transfer,new{offset=transfer.Bytes});
         })){if(transfer.File!=null)await transfer.File.AbortAsync().ConfigureAwait(false);transfer.Cancellation.Dispose();}
@@ -214,7 +214,17 @@ internal sealed partial class ExtensionRuntimeCoordinator
         Interlocked.Increment(ref downloadRevision);if(disposed || downloadsReconcileQueued)return;downloadsReconcileQueued=true;
         dispatcher.TryEnqueue(()=>{downloadsReconcileQueued=false;foreach(var transfer in blobDownloads.Values.ToArray())if(!DownloadCurrent(transfer))RequestDownloadAbort(transfer);foreach(var pair in downloadObservers.Where(value=>!DownloadObserverCurrent(value.Value)).ToArray())downloadObservers.Remove(pair.Key);});
     }
-    private void DownloadPermissionChange(InstalledExtension owner,ExtensionPermissionSet changes,bool added)=>InvalidateDownloads();
+    // Only the extension that lost the permission is affected: another one's
+    // permission change must not stop its downloads.
+    private void DownloadPermissionChange(InstalledExtension owner,ExtensionPermissionSet changes,bool added)
+    {
+        if(disposed || added || !changes.Permissions.Contains("downloads",StringComparer.Ordinal))return;
+        dispatcher.TryEnqueue(()=>{
+            if(disposed)return;
+            foreach(var transfer in blobDownloads.Values.Where(value=>ReferenceEquals(value.Owner,owner)).ToArray())if(!DownloadCurrent(transfer))RequestDownloadAbort(transfer);
+            if(downloadObservers.TryGetValue(owner.Id,out var observer) && !DownloadObserverCurrent(observer))downloadObservers.Remove(owner.Id);
+        });
+    }
     private void DisposeDownloads()
     {Interlocked.Increment(ref downloadRevision);downloadObservers.Clear();foreach(var transfer in blobDownloads.Values.ToArray())RequestDownloadAbort(transfer);}
 }

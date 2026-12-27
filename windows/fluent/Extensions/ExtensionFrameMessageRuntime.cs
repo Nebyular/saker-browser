@@ -52,7 +52,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     {
         if(!dispatcher.HasThreadAccess)throw new InvalidOperationException("Private runtime messaging belongs to the browser dispatcher.");
         if(FrameEventsEnabled(source))return SendFrameEventMessageAsync(source,message,cancellation);
-        if(frameMessages.Count>=ExtensionFrameRuntimeHost.MaximumRequests || cancellation.IsCancellationRequested)return Task.FromResult(ExtensionFrameMessageReply.Failed("Extension message is unavailable."));
+        if(frameMessages.Values.Count(value=>value.Source.Package.Id==source.Package.Id)>=FrameRequestsPerExtension || frameMessages.Count>=ExtensionFrameRuntimeHost.MaximumRequests || cancellation.IsCancellationRequested)return Task.FromResult(ExtensionFrameMessageReply.Failed("Extension message is unavailable."));
         var operation=new FrameMessage(source,message.Clone(),Volatile.Read(ref frameMessageRevision));var token=frameMessagePrefix+Token();
         frameMessages.Add(token,operation);
         operation.Cancellation=cancellation.Register(()=>dispatcher.TryEnqueue(()=>FinishFrameMessage(token,operation,ExtensionFrameMessageReply.Failed("Extension document closed."))));

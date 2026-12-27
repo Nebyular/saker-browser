@@ -18,11 +18,13 @@ internal sealed class DeferredSessionTab
         if(!double.IsFinite(session.Zoom) || session.Zoom<0.25 || session.Zoom>5 || session.Title.Length>4096 || !Uri.TryCreate(session.Url,UriKind.Absolute,out var uri) || uri.UserInfo!="" || !(uri.Scheme is "http" or "https" or "file" || uri.AbsoluteUri=="about:blank"))throw new ArgumentException("Invalid saved tab metadata.");
         Session=session;ExtensionTabId=extensionTabId;
     }
-    internal static (IReadOnlyList<SessionTab> Tabs,int SelectedIndex,bool RequestedTabRejected) Plan(SavedSessionRecord? saved,bool restore,string? requested)
+    internal static (IReadOnlyList<SessionTab> Tabs,int SelectedIndex,bool RequestedTabRejected) Plan(SavedSessionRecord? saved,bool restore,string? requested,bool keepShared=false)
     {
         // An explicit launch URL is additive even when ordinary automatic
         // restoration is disabled: it must not overwrite the saved session.
         var tabs=(restore || requested!=null ? saved?.Tabs : null)?.ToList()??[];
+        // Pinned and grouped tabs that sync are on every device. Starting without them would close them there.
+        if(!restore && requested==null && keepShared && saved!=null){saved=SyncProfile.SharedOnly(saved,Limit);tabs=saved.Tabs.ToList();}
         if(tabs.Count>Limit)throw new InvalidOperationException("Saved session exceeds the tab limit.");
         var selected=tabs.Count==0?0:Math.Clamp(saved!.SelectedIndex,0,tabs.Count-1);var rejected=false;
         if(requested!=null){if(tabs.Count==Limit)rejected=true;else{selected=tabs.Count;tabs.Add(new(requested,BrowserFileIntentUrl:BrowserFileNavigation.IntentFor(requested,requested)));}}
@@ -43,7 +45,7 @@ public sealed partial class MainWindow
         {
             var current=Interlocked.Exchange(ref window,null);if(current==null)return;
             try{if(selected!=null && current.BrowserTabs.TabItems.Contains(selected))current.BrowserTabs.SelectedItem=selected;}
-            finally{if(--current.sessionTabBatchDepth==0){if(saveOnDispose)current.SaveSessionSnapshot();current.PublishExtensionTabState();current.QueueSelectedTabHeaderVisibility();}}
+            finally{if(--current.sessionTabBatchDepth==0){current.SettleTabs();if(saveOnDispose)current.SaveSessionSnapshot();current.PublishExtensionTabState();current.QueueSelectedTabHeaderVisibility();}}
         }
     }
     // UI-thread only. The caller can suppress automatic persistence while a
@@ -56,20 +58,20 @@ public sealed partial class MainWindow
     internal TabViewItem AppendDeferredSessionTab(SessionTab session)
     {
         if(host==null || closing || windowCloseRequested)throw new InvalidOperationException("The browser is not ready to append tabs.");
-        if(BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit)throw new InvalidOperationException("The session already has 500 tabs.");
+        if(TabCount>=DeferredSessionTab.Limit)throw new InvalidOperationException("The session already has 500 tabs.");
         using var batch=BeginSessionTabBatch();
         var id=host.ReserveExtensionTabId();TabViewItem? item=null;
         try{
             var record=new DeferredSessionTab(session,id);item=new TabViewItem {Tag=record};
-            ConfigureDeferredSessionItem(item,record);BrowserTabs.TabItems.Add(item);return item;
+            RestoreTabShare(item,record);ConfigureDeferredSessionItem(item,record);BrowserTabs.TabItems.Add(item);return item;
         }catch{if(item!=null && BrowserTabs.TabItems.Contains(item))BrowserTabs.TabItems.Remove(item);host.ReleaseReservedExtensionTabId(id);throw;}
     }
-    private void ConfigureDeferredSessionItem(TabViewItem item,DeferredSessionTab record)
+    private void ConfigureDeferredSessionItem(TabViewItem item,DeferredSessionTab record){LabelDeferredSessionItem(item,record);ConfigureLogicalTabItem(item);}
+    private void LabelDeferredSessionItem(TabViewItem item,DeferredSessionTab record)
     {
         item.Header=record.Session.Title==""?WebKitHost.Fallback(record.Session.Url):record.Session.Title;
-        item.IsClosable=!record.Session.Pinned;item.IconSource=record.Session.Pinned?new SymbolIconSource {Symbol=Symbol.Pin}:null;
+        item.IsClosable=!record.Session.Pinned;ShowTabIcon(item,record.Session.Url,record.Session.Pinned);
         ToolTipService.SetToolTip(item,item.Header);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,(string)item.Header);
-        ConfigureLogicalTabItem(item);
     }
     private EngineTab MaterializeDeferredSessionTab(TabViewItem item)
     {
@@ -102,6 +104,7 @@ public sealed partial class MainWindow
     {
         if(closing || windowCloseRequested || SessionTabBatchActive)return;
         AddressBox.IsReadOnly=false;
+        RevealSelectedTab();
         try{if(RestoreDeferredSessionSelection() || RestoreDiscardedSelection())return;if(SelectedTab is {} tab)ApplyTabSelection(tab);}
         finally{QueueSelectedTabHeaderVisibility();}
     }
@@ -110,10 +113,10 @@ public sealed partial class MainWindow
         if(item.Tag is not DeferredSessionTab record)return false;
         var index=BrowserTabs.TabItems.IndexOf(item);if(index<0)return true;
         var selected=ReferenceEquals(BrowserTabs.SelectedItem,item);var previous=selecting;selecting=true;
-        try{BrowserTabs.TabItems.Remove(item);host?.ReleaseReservedExtensionTabId(record.ExtensionTabId);if(selected && BrowserTabs.TabItems.Count>0)BrowserTabs.SelectedIndex=Math.Min(index,BrowserTabs.TabItems.Count-1);}
+        try{BrowserTabs.TabItems.Remove(item);host?.ReleaseReservedExtensionTabId(record.ExtensionTabId);if(selected && TabCount>0)SelectNearTab(index);}
         finally{selecting=previous;}
         NotifyExtensionTabClosed(record.ExtensionTabId);
-        if(BrowserTabs.TabItems.Count==0){RequestWindowClose();return true;}
+        if(TabCount==0){RequestWindowClose();return true;}
         if(selected && bulkCloseReturnTab==null)ApplySelectedLogicalTab();
         RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();return true;
     }
@@ -121,7 +124,8 @@ public sealed partial class MainWindow
     // Physical TabView positions include volatile privileged rows. Persist only
     // the selected position in the filtered ordinary sequence, including []/0.
     private int LogicalSessionSelectedIndex()=>ExtensionOwnedTabUiRules.SelectedOrdinaryIndex(BrowserTabs.TabItems.OfType<TabViewItem>().Select(item=>LogicalSessionTab(item)!=null).ToArray(),BrowserTabs.SelectedIndex);
-    private SessionTab? LogicalSessionTab(TabViewItem item)=>item.Tag switch {
+    private SessionTab? LogicalSessionTab(TabViewItem item)=>UnsharedSessionTab(item) is {} session?session with {Shared=SavedShare(item,session.Url)}:null;
+    private SessionTab? UnsharedSessionTab(TabViewItem item)=>item.Tag switch {
         DeferredSessionTab deferred=>IsPrivateExtensionResource(deferred.Session.Url)?null:deferred.Session,
         ResourceDiscardedTab discarded=>IsPrivateExtensionResource(discarded.Session.Url)?null:discarded.Session,
         EngineTab {Closed:false,IsExtensionHost:false} tab=>OrdinaryLiveSessionTab(tab),

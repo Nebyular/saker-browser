@@ -25,6 +25,8 @@ enum BrowsingDataImport {
     }
 
     static let historyLimit = 200_000
+    /// Visits dated later than this from now are left out: they would push real ones out of history.
+    static let clockTolerance: TimeInterval = 300
     static let textLimit = 20 * 1024 * 1024
     static let archiveLimit = 64 * 1024 * 1024
 
@@ -56,24 +58,33 @@ enum BrowsingDataImport {
     /// extension lists) are left unread.
     static func readArchive(_ data: Data) throws -> Payload {
         var payload = Payload()
-        for entry in try ZipReader.entries(in: data) {
+        var folders = Set<String>()
+        // One copy for all entries, not one for each.
+        let bytes = [UInt8](data)
+        for entry in try ZipReader.entries(in: bytes) {
             let name = entry.name.lowercased()
             if name.hasSuffix(".html") || name.hasSuffix(".htm") {
-                let result = try BookmarkHTML.parse(String(decoding: try ZipReader.contents(of: entry, in: data), as: UTF8.self))
+                let result = try BookmarkHTML.parse(String(decoding: try ZipReader.contents(of: entry, in: bytes), as: UTF8.self))
                 if var existing = payload.bookmarks {
                     existing.entries += result.entries
                     existing.readingList += result.readingList
                     existing.skipped += result.skipped
                     payload.bookmarks = existing
+                    // The limits are for the whole export, not for each file in it.
+                    guard existing.entries.count + existing.readingList.count <= BookmarkHTML.bookmarkLimit else { throw BookmarkHTML.ImportError.tooManyBookmarks }
+                    folders.formUnion(result.entries.map(\.folder))
+                    guard folders.count <= BookmarkHTML.folderLimit else { throw BookmarkHTML.ImportError.tooManyFolders }
                 } else {
                     payload.bookmarks = result
+                    folders = Set(result.entries.map(\.folder))
                 }
             } else if name.hasSuffix(".json") {
                 // Only history JSON is read; anything else in the export is left alone.
-                let contents = try ZipReader.contents(of: entry, in: data)
+                let contents = try ZipReader.contents(of: entry, in: bytes)
                 guard let (visits, skipped, _) = try? parseHistory(contents) else { continue }
                 payload.visits += visits
                 payload.skippedVisits += skipped
+                guard payload.visits.count + payload.skippedVisits <= historyLimit else { throw ImportError.tooLarge }
             }
         }
         guard payload.bookmarks != nil || !payload.visits.isEmpty || payload.skippedVisits > 0 else {
@@ -105,14 +116,14 @@ enum BrowsingDataImport {
         guard items.count <= historyLimit else { throw ImportError.tooLarge }
         var visits: [Visit] = []
         var skipped = 0
-        let latest = Date().addingTimeInterval(86_400)
+        let latest = Date().addingTimeInterval(clockTolerance)
         for case let item as [String: Any] in items {
             if safari, ((item["visits_count"] ?? item["visit_count"]) as? NSNumber)?.int64Value ?? 0 < 1 { skipped += 1; continue }
-            guard let address = item["url"] as? String, let url = URL(string: address), BrowsingDataRules.isRecordable(url),
+            guard let text = item["url"] as? String, let url = URL(string: text), let address = BrowsingDataRules.storable(url),
                   let microseconds = (item["time_usec"] as? NSNumber)?.int64Value, microseconds > 0 else { skipped += 1; continue }
             let visited = Date(timeIntervalSince1970: Double(microseconds) / 1_000_000)
             guard visited <= latest else { skipped += 1; continue }
-            visits.append(Visit(url: url.absoluteString, title: String(((item["title"] as? String) ?? "").prefix(4096)),
+            visits.append(Visit(url: address, title: BrowsingDataRules.title((item["title"] as? String) ?? ""),
                                 visited: visited))
         }
         skipped += items.count - items.filter { $0 is [String: Any] }.count

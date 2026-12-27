@@ -24,7 +24,7 @@ public sealed partial class MainWindow
         if (closing || windowCloseRequested || sakerFeedbackOpen || appDialogActive || activeScriptRequest != null
             || FileExchangeOverlayActive || browserPrintDialogActive || windowsPrintActive || RootGrid.XamlRoot == null) return;
         if(!DeveloperFeedbackConfigured){
-            var result=await ShowAppDialogAsync(new ContentDialog{Title="Feedback server not configured",Content="Feedback is optional. Configure a private server IP address in Settings under Development environment use only before sending a report.",PrimaryButtonText="Open settings",CloseButtonText="Close"});
+            var result=await ShowAppDialogAsync(new ContentDialog{Title="Feedback server not configured",Content="Feedback is optional. Before you can send a report, enter a private server's IP address in Settings, under Development environment use only.",PrimaryButtonText="Open settings",CloseButtonText="Close"});
             if(result==ContentDialogResult.Primary&&!closing)ShowSettings();
             return;
         }
@@ -57,9 +57,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(progress, "Sending feedback");
         var body = new StackPanel { Spacing = 12, MinWidth = 280, MaxWidth = 600 };
         body.Children.Add(type); body.Children.Add(title); body.Children.Add(description);
-        body.Children.Add(new TextBlock { Text = "Only your message, Saker version, Windows version, process architecture and an image you choose are sent. Browsing history and page addresses are not added as report data.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        body.Children.Add(new TextBlock { Text = "Saker sends only your message, its version, your Windows version, the processor type and a picture if you add one. Your browsing history and page addresses aren't added.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         body.Children.Add(screenshotChoice);
-        body.Children.Add(new TextBlock { Text = "Capture temporarily closes this form, then brings it back with a preview. The image includes the visible page and address bar. Close password-manager or sign-in pages first; check the preview and remove private information before sending.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        body.Children.Add(new TextBlock { Text = "This form closes while the picture is taken, then comes back with a preview. The picture shows the page and the address bar, so close password manager and sign-in pages first. Check the preview for anything private before you send it.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         body.Children.Add(previewPanel); body.Children.Add(notice); body.Children.Add(progress);
         body.Children.Add(new TextBlock { Text = "Send to: " + ServerEndpointDisplay, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = .75 });
         var scroller = new ScrollViewer { Content = body, MaxHeight = 650, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -116,7 +116,7 @@ public sealed partial class MainWindow
         dialog.SecondaryButtonClick += (_, args) => {
             if (sakerFeedbackSending || screenshotChoice.IsChecked != true) { args.Cancel = true; return; }
             if (SelectedTab is { IsExtensionHost: true }) {
-                args.Cancel = true; Message("Switch to an ordinary page before capturing. Extension and password-manager pages are excluded."); return;
+                args.Cancel = true; Message("Switch to an ordinary web page first. Extension and password manager pages can't be captured."); return;
             }
             captureRequested = true;
         };
@@ -180,16 +180,16 @@ public sealed partial class MainWindow
                     screenshot?.Dispose(); screenshot = image; image = null;
                     preview.Source = source; previewPanel.Visibility = Visibility.Visible;
                     imageDetails.Text = $"{screenshot.Width} × {screenshot.Height} · {(screenshot.Png.Length + 1023) / 1024} KiB PNG";
-                    Message("Preview the full-window image before sending. Remove it if it contains private information.");
+                    Message("Check this picture of the whole window before you send it. Remove it if it shows anything private.");
                 } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
                 catch (OperationCanceledException) { Message("The page changed during capture. Capture it again."); }
                 catch (Exception error) {
                     string? reason=error is InvalidOperationException && error.Message is
                         "Keep this Saker window in front while capturing." or
                         "Move other windows away from Saker before capturing." or
-                        "Keep Saker still and unobscured while capturing." or
+                        "Don't move or cover Saker while the picture is taken." or
                         "Keep Saker fully on screen before capturing." or
-                        "Window visibility changed during capture." or
+                        "The window was covered or hidden while the picture was taken." or
                         "Resize the browser before capturing it." or
                         "Restore this Saker window before capturing it."
                         ?error.Message:null;

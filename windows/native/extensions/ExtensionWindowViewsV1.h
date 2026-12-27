@@ -19,19 +19,21 @@ static Document* currentViewDocument(const ViewDocumentSnapshot& expected,Ref co
     auto doc=locateViewDocument(expected,caller);if(context!=expected.context || !authorized(*doc,context))throw std::runtime_error("Extension view authority was revoked");
     doc=locateViewDocument(expected,caller);if(!WKBundleFrameIsMainFrame(expected.frame))throw std::runtime_error("A private root view is required");return locateViewDocument(expected,caller);
 }
-static std::string privateViewHost(Ref context,Mutable request,const char* method,const std::string& args) {
+// Calls the document's own native bridge directly. Page or extension script can
+// replace or intercept a global name, so native code never looks one up.
+static std::string privateHostCall(Ref context,Mutable request,const char* method,const std::string& args) {
     auto methodString=JSStringCreateWithUTF8CString(method),argumentString=JSStringCreateWithUTF8CString(args.c_str());
     const Ref arguments[]={JSValueMakeString(context,methodString),JSValueMakeString(context,argumentString)};
     JSStringRelease(methodString);JSStringRelease(argumentString);Ref error=nullptr;
     auto value=bridge(context,request,nullptr,2,arguments,&error);
-    if(error || !value || JSValueGetType(context,value)!=4)throw std::runtime_error("Private view inventory could not be read");return valueText(context,value);
+    if(error || !value || JSValueGetType(context,value)!=4)throw std::runtime_error("The private extension host call failed");return valueText(context,value);
 }
 static Mutable viewHostResult(CreationParser& parser) {
     auto ok=property(parser.context,parser.root,"ok");if(JSValueGetType(parser.context,ok)!=2 || !JSValueToBoolean(parser.context,ok))throw std::runtime_error("Private view inventory was rejected");
     return object(parser.context,property(parser.context,parser.root,"result"));
 }
 static void registerPrivateViewRoot(Ref context,Mutable request) {
-    CreationParser parser(privateViewHost(context,request,"extension.registerView","{}"));auto result=viewHostResult(parser);
+    CreationParser parser(privateHostCall(context,request,"extension.registerView","{}"));auto result=viewHostResult(parser);
     auto registered=property(parser.context,result,"registered");if(JSValueGetType(parser.context,registered)!=2 || !JSValueToBoolean(parser.context,registered))throw std::runtime_error("Private root registration failed");
 }
 static std::string getViewsFilter(Ref context,size_t count,const Ref arguments[]) {
@@ -74,7 +76,7 @@ static Ref getPrivateViews(Ref context,Mutable function,Mutable,size_t count,con
             // Enumerating/coercing extension-owned filter properties can run
             // script. Only copied authority crosses that reentry boundary.
             const auto filter=getViewsFilter(context,count,arguments);currentViewDocument(caller,context,true);
-            CreationParser inventory(privateViewHost(context,caller.request,"extension.getViewsInventory",filter));currentViewDocument(caller,context,true);
+            CreationParser inventory(privateHostCall(context,caller.request,"extension.getViewsInventory",filter));currentViewDocument(caller,context,true);
             auto data=viewHostResult(inventory);const auto stamp=viewField(inventory.context,data,"stamp",64);
             auto entries=object(inventory.context,property(inventory.context,data,"views"));const auto total=length(inventory.context,entries,128);
             std::vector<ViewDocumentSnapshot> selected;std::unordered_set<std::string> seen;
@@ -95,7 +97,7 @@ static Ref getPrivateViews(Ref context,Mutable function,Mutable,size_t count,con
                 auto window=JSContextGetGlobalObject(targetContext);if(!window)throw std::runtime_error("The selected native Window is unavailable");
                 references.append(targetContext,window);selected.push_back(std::move(target));
             }
-            CreationParser repeated(privateViewHost(context,caller.request,"extension.getViewsInventory",filter));
+            CreationParser repeated(privateHostCall(context,caller.request,"extension.getViewsInventory",filter));
             if(viewField(repeated.context,viewHostResult(repeated),"stamp",64)!=stamp)throw std::runtime_error("The private view inventory changed");
             currentViewDocument(caller,context,true);for(const auto& target:selected)currentViewDocument(target,target.context);
             // A later target authorization can reenter and retire an earlier

@@ -110,7 +110,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 if(additions.Empty)return true;
                 if(!userGesture)throw new UnauthorizedAccessException("Optional access must be requested directly from a user action.");
                 if(permissionReview==null)throw new NotSupportedException("The browser permission review is unavailable.");
-                if(pending.Count>=1024)throw new InvalidOperationException("Too many pending extension requests.");
+                RequirePendingSpace(sender,untimed:true);
                 var request=Token();pending[request]=new(sender,long.MaxValue){DiagnosticName="permissions.request"};
                 if(!TryQueueCreationWork(()=>RunPermissionRequest(request,sender,package,additions),()=>DrainPermissionRequest(request))){DrainPermissionRequest(request);throw new OperationCanceledException("The extension permission request was retired.");}
                 return new {pendingId=request};

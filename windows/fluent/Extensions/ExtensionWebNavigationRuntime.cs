@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -19,11 +20,21 @@ internal sealed partial class ExtensionRuntimeCoordinator
                     :pair.Key.EndsWith("Prefix",StringComparison.Ordinal)?source.StartsWith(pair.Value,comparison):source.EndsWith(pair.Value,comparison);
                 if(!match)return false;
             }
-            return (UrlRegex==null || UrlRegex.IsMatch(full)) && (OriginRegex==null || OriginRegex.IsMatch(originPath));
+            // An expression that is too slow for one address does not match it.
+            try{return (UrlRegex==null || UrlRegex.IsMatch(full)) && (OriginRegex==null || OriginRegex.IsMatch(originPath));}
+            catch(RegexMatchTimeoutException){return false;}
         }
     }
     private sealed record NavigationFilter(NavigationUrlRule[] Rules)
-    {internal bool Matches(Uri uri)=>Rules.Length==0 || Rules.Any(rule=>rule.Matches(uri));}
+    {
+        internal bool Matches(Uri uri)
+        {
+            if(Rules.Length==0)return true;
+            var started=Stopwatch.GetTimestamp();
+            foreach(var rule in Rules){if(rule.Matches(uri))return true;if(Stopwatch.GetElapsedTime(started).TotalMilliseconds>50)return false;}
+            return false;
+        }
+    }
     private sealed record NavigationListener(Endpoint Sender,InstalledExtension Owner,string EventName,string Token,NavigationFilter Filter);
     private sealed class NavigationInterest(InstalledExtension owner,string epoch)
     {internal readonly InstalledExtension Owner=owner;internal string Epoch=epoch;internal readonly Dictionary<string,(string Event,NavigationFilter Filter)> Filters=[];}
@@ -51,12 +62,37 @@ internal sealed partial class ExtensionRuntimeCoordinator
         && (delivery.SourceUrl==null || manager.HasHostPermission(owner.Id,delivery.SourceUrl.AbsoluteUri,delivery.Source!.ExtensionTabId));
     private static string NavigationToken(JsonElement args,string name)
     {var token=Text(args,name);if(token.Length is <1 or >128 || token.Any(char.IsControl))throw new ArgumentException("Invalid navigation listener token.");return token;}
-    private NavigationFilter ReadNavigationFilter(JsonElement args)
+    private sealed class NavigationExpressionUse{internal long Started=Stopwatch.GetTimestamp();internal double Milliseconds;}
+    private readonly Dictionary<string,NavigationExpressionUse> navigationExpressionUse=new(StringComparer.Ordinal);
+    // Building an expression has no time limit of its own. It runs on a worker,
+    // this call waits a bounded time, and an extension that used up its time has
+    // to wait a minute. Normal filters take a few milliseconds.
+    private Dictionary<string,Regex> BuildNavigationExpressions(string owner,HashSet<string> patterns)
+    {
+        if(patterns.Count==0)return [];
+        static int Classes(string value){var count=0;for(var i=0;i<value.Length;i++)if(value[i]=='[' || value[i]=='\\' && i+1<value.Length && "pPwWdDsS".Contains(value[++i]))count++;return count;}
+        if(patterns.Sum(value=>value.Length)>16384 || patterns.Sum(value=>Classes(value))>256)throw new ArgumentException("The navigation URL expressions are too large.");
+        if(!navigationExpressionUse.TryGetValue(owner,out var use) || Stopwatch.GetElapsedTime(use.Started).TotalSeconds>=60)navigationExpressionUse[owner]=use=new();
+        if(use.Milliseconds>=1500)throw new InvalidOperationException("Navigation URL expressions are not available right now. Try again in a minute.");
+        var started=Stopwatch.GetTimestamp();
+        var build=Task.Run(()=>patterns.ToDictionary(value=>value,value=>new Regex(value,RegexOptions.CultureInvariant|RegexOptions.NonBacktracking,TimeSpan.FromMilliseconds(10)),StringComparer.Ordinal));
+        // Not Task.Wait: on this thread it can run other callbacks in the middle
+        // of a synchronous native request.
+        var done=SpinWait.SpinUntil(()=>build.IsCompleted,500);use.Milliseconds+=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if(!done){
+            use.Milliseconds=double.MaxValue;_=build.ContinueWith(task=>{_=task.Exception;},TaskScheduler.Default);
+            throw new InvalidOperationException("The navigation URL expressions took too long to prepare.");
+        }
+        try{return build.GetAwaiter().GetResult();}
+        catch(NotSupportedException){throw;}
+        catch(Exception){throw new ArgumentException("Invalid navigation URL expression.");}
+    }
+    private NavigationFilter ReadNavigationFilter(string owner,JsonElement args)
     {
         if(!args.TryGetProperty("filter",out var filter) || filter.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)return new([]);
         WebRequestKeys(filter,"url");if(!filter.TryGetProperty("url",out var list))return new([]);
         if(list.ValueKind!=JsonValueKind.Array || list.GetArrayLength() is <1 or >64)throw new ArgumentException("Expected one to64 navigation URL filters.");
-        var rules=new List<NavigationUrlRule>();
+        var rules=new List<(Dictionary<string,string> Text,string[] Schemes,int[][] Ports,string? Url,string? Origin)>();var expressions=new HashSet<string>(StringComparer.Ordinal);
         foreach(var item in list.EnumerateArray()){
             WebRequestKeys(item,NavigationTextFilters.Concat(["schemes","ports","urlMatches","originAndPathMatches"]).ToArray());
             var text=new Dictionary<string,string>();
@@ -72,10 +108,11 @@ internal sealed partial class ExtensionRuntimeCoordinator
                     if(range.Length is <1 or >2 || range.Any(value=>value is <0 or >65535) || range[0]>range[^1])throw new ArgumentException("Invalid navigation port range.");ports.Add(range);
                 }
             }
-            Regex? Pattern(string key){if(!item.TryGetProperty(key,out var value))return null;if(value.ValueKind!=JsonValueKind.String || value.GetString() is not {Length:<=2048} pattern)throw new ArgumentException("Invalid navigation URL expression.");return new(pattern,RegexOptions.CultureInvariant|RegexOptions.NonBacktracking,TimeSpan.FromMilliseconds(10));}
-            rules.Add(new(text,schemes,ports.ToArray(),Pattern("urlMatches"),Pattern("originAndPathMatches")));
+            string? Pattern(string key){if(!item.TryGetProperty(key,out var value))return null;if(value.ValueKind!=JsonValueKind.String || value.GetString() is not {Length:<=2048} pattern)throw new ArgumentException("Invalid navigation URL expression.");expressions.Add(pattern);return pattern;}
+            rules.Add((text,schemes,ports.ToArray(),Pattern("urlMatches"),Pattern("originAndPathMatches")));
         }
-        return new(rules.ToArray());
+        var built=BuildNavigationExpressions(owner,expressions);
+        return new(rules.Select(rule=>new NavigationUrlRule(rule.Text,rule.Schemes,rule.Ports,rule.Url==null?null:built[rule.Url],rule.Origin==null?null:built[rule.Origin])).ToArray());
     }
     private object? DispatchWebNavigation(Endpoint sender,string method,JsonElement args)
     {
@@ -98,7 +135,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         switch(method){
             case "webNavigation.listen":
                 WebRequestKeys(args,"eventName","listenerToken","filter");if(!navigationListeners.ContainsKey(key) && (navigationListeners.Count>=256 || navigationListeners.Values.Count(value=>value.Owner.Id==owner.Id)>=64))throw new InvalidOperationException("Too many navigation listeners.");
-                var filter=ReadNavigationFilter(args);navigationListeners[key]=new(sender,owner,eventName,token,filter);
+                var filter=ReadNavigationFilter(owner.Id,args);navigationListeners[key]=new(sender,owner,eventName,token,filter);
                 if(sender.Role=="background")NavigationBackground(owner,sender.Epoch).Filters[interestKey]=(eventName,filter);return null;
             case "webNavigation.unlisten":
                 WebRequestKeys(args,"eventName","listenerToken");navigationListeners.Remove(key);
@@ -136,7 +173,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     private void QueueNavigationDelivery(NavigationDelivery delivery)
     {
-        if(disposed || navigationDeliveries.Count>=128)return;navigationDeliveries.Add(delivery.Token,delivery);
+        if(disposed || navigationDeliveries.Count>=512)return;navigationDeliveries.Add(delivery.Token,delivery);
         if(!NavigationDeliveryCurrent(delivery)){navigationDeliveries.Remove(delivery.Token);return;}
         void Drop(){navigationDeliveries.Remove(delivery.Token);}
         if(!TryQueueCreationWork(()=>_=DeliverNavigation(delivery),Drop))Drop();
@@ -144,24 +181,29 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private async Task DeliverNavigation(NavigationDelivery delivery)
     {
         try{
-            var wake=await WebRequestUI(()=>{
-                if(!NavigationDeliveryCurrent(delivery))return Array.Empty<Task<Endpoint>>();
+            var late=await WebRequestUI(()=>{
+                if(!NavigationDeliveryCurrent(delivery))return Array.Empty<(string Id,Task Ready)>();
                 var owners=navigationInterests.Values.Where(value=>NavigationGranted(value.Owner,delivery) && value.Filters.Values.Any(filter=>filter.Event==delivery.Name && filter.Filter.Matches(delivery.Url))).ToArray();
                 foreach(var owner in owners)delivery.Owners.Add(owner.Owner.Id);
-                return owners.Where(value=>value.Owner.Background!=null).Select(value=>EnsureBackground(value.Owner.Id).Ready.Task).ToArray();
+                var waiting=owners.Where(value=>value.Owner.Background!=null).Select(value=>(Id:value.Owner.Id,Ready:PassiveBackground(value.Owner.Id,5))).Where(value=>!value.Ready.IsCompleted).ToArray();
+                SendNavigation(delivery,id=>!waiting.Any(value=>value.Id==id));return waiting;
             }).ConfigureAwait(false);
-            if(wake.Length!=0)await Task.WhenAll(wake).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            await WebRequestUI(()=>{
-                if(!NavigationDeliveryCurrent(delivery))return false;
-                foreach(var listener in navigationListeners.Values.Where(value=>value.EventName==delivery.Name).ToArray()){
-                    if(!NavigationListenerCurrent(listener) || !NavigationGranted(listener.Owner,delivery) || !listener.Filter.Matches(delivery.Url))continue;
-                    delivery.Owners.Add(listener.Owner.Id);Touch(listener.Owner.Id);
-                    bridge.SendEvent(new {target=listener.Sender.Target,type="webNavigation.event",eventName=delivery.Name,listenerToken=listener.Token,details=delivery.Details});
-                }
-                return true;
-            }).ConfigureAwait(false);
+            // Each extension waits only for its own background.
+            await Task.WhenAll(late.Select(async value=>{
+                await value.Ready.ConfigureAwait(false);
+                await WebRequestUI(()=>{SendNavigation(delivery,id=>id==value.Id);return true;}).ConfigureAwait(false);
+            })).ConfigureAwait(false);
         }catch(Exception error){Log.Write("Extension navigation delivery: "+error.GetType().Name);}
         finally{try{await WebRequestUI(()=>{navigationDeliveries.Remove(delivery.Token);if(!disposed)Schedule();return true;}).ConfigureAwait(false);}catch{}}
+    }
+    private void SendNavigation(NavigationDelivery delivery,Func<string,bool> selected)
+    {
+        if(!NavigationDeliveryCurrent(delivery))return;
+        foreach(var listener in navigationListeners.Values.Where(value=>value.EventName==delivery.Name && selected(value.Owner.Id)).ToArray())try{
+            if(!NavigationListenerCurrent(listener) || !NavigationGranted(listener.Owner,delivery) || !listener.Filter.Matches(delivery.Url))continue;
+            delivery.Owners.Add(listener.Owner.Id);Touch(listener.Owner.Id);
+            bridge.SendEvent(new {target=listener.Sender.Target,type="webNavigation.event",eventName=delivery.Name,listenerToken=listener.Token,details=delivery.Details});
+        }catch(Exception error){Log.Write("Extension navigation listener: "+error.GetType().Name);}
     }
     private bool HasWebNavigationWork(string id)=>navigationDeliveries.Values.Any(value=>value.Owners.Contains(id));
     private void RemoveWebNavigationEndpoint(Endpoint sender){foreach(var key in navigationListeners.Where(pair=>pair.Value.Sender==sender).Select(pair=>pair.Key).ToArray())navigationListeners.Remove(key);}
@@ -171,6 +213,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         foreach(var pair in navigationInterests.ToArray())if(!enabled.TryGetValue(pair.Key,out var owner) || !ReferenceEquals(owner,pair.Value.Owner) || !NavigationOwnerCurrent(owner))navigationInterests.Remove(pair.Key);
     }
     private void InvalidateWebNavigation(){foreach(var value in navigationDeliveries.Values.ToArray())navigationDeliveries.Remove(value.Token);}
-    internal void WebNavigationPageChanged(EngineTab tab){foreach(var value in navigationDeliveries.Values.Where(value=>(ReferenceEquals(value.Tab,tab) || ReferenceEquals(value.Source,tab)) && !NavigationDeliveryCurrent(value)).ToArray())navigationDeliveries.Remove(value.Token);}
+    // Called for a page change and when a tab closes.
+    internal void WebNavigationPageChanged(EngineTab tab){RetireTabDocuments(tab);foreach(var value in navigationDeliveries.Values.Where(value=>(ReferenceEquals(value.Tab,tab) || ReferenceEquals(value.Source,tab)) && !NavigationDeliveryCurrent(value)).ToArray())navigationDeliveries.Remove(value.Token);}
     private void DisposeWebNavigation(){navigationListeners.Clear();navigationInterests.Clear();navigationDeliveries.Clear();}
 }

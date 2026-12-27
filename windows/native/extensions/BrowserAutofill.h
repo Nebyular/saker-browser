@@ -57,6 +57,17 @@ static constexpr const char* autofillDOM=R"AUTOFILL((()=>{
  const attached=e=>call(connected,e)&&call(owner,e)===doc;
  const eligible=(e,f)=>e instanceof HTMLInputElement&&attached(e)&&call(form,e)===f&&!call(ro,e)&&!call(matches,e,':disabled')&&visible(e);
  const safeAction=f=>{const a=new URLCtor(call(action,f),here()),d=new URLCtor(here());if(a.origin!==d.origin||a.username||a.password)throw Error('Ineligible form action');return a.href;};
+ // A submit control's formaction replaces the form's action. form.elements
+ // leaves out image inputs, so those are found separately.
+ const buttonAction=get(HTMLButtonElement.prototype,'formAction'),inputAction=get(HTMLInputElement.prototype,'formAction'),buttonForm=get(HTMLButtonElement.prototype,'form');
+ const query=Document.prototype.querySelectorAll,listCount=get(NodeList.prototype,'length'),listItem=NodeList.prototype.item,hasAttribute=Element.prototype.hasAttribute;
+ const submitActions=f=>{const found=[],d=new URLCtor(here());
+   const check=(e,read)=>{if(!call(hasAttribute,e,'formaction'))return;const a=new URLCtor(call(read,e),here());if(a.origin!==d.origin||a.username||a.password)throw Error('Ineligible submit action');found[found.length]=a.href;};
+   const controls=call(elements,f),size=call(count,controls);if(size>256)throw Error('Oversized form');
+   for(let i=0;i<size;i++){const e=call(item,controls,i);if(e instanceof HTMLButtonElement){if(call(buttonForm,e)===f)check(e,buttonAction);}else if(e instanceof HTMLInputElement)check(e,inputAction);}
+   const images=call(query,doc,'input[type=image]'),total=call(listCount,images);if(total>4096)throw Error('Oversized document');
+   for(let i=0;i<total;i++){const e=call(listItem,images,i);if(e instanceof HTMLInputElement&&call(form,e)===f)check(e,inputAction);}
+   return JSON.stringify(found);};
  const inspect=r=>{
    const f=r.f,u=r.u,p=r.p;
    if(!attached(f)||!visible(f)||!eligible(p,f)||call(type,p)!=='password'||tokens(p).includes('new-password')||tokens(p).includes('one-time-code'))throw Error('Form changed');
@@ -65,6 +76,7 @@ static constexpr const char* autofillDOM=R"AUTOFILL((()=>{
    const controls=call(elements,f),n=call(count,controls);if(n>256)throw Error('Form exceeds bound');let passwords=0;
    for(let i=0;i<n;i++){const e=call(item,controls,i);if(e instanceof HTMLInputElement&&eligible(e,f)&&call(type,e)==='password'){if(tokens(e).includes('new-password'))throw Error('Registration form');passwords++;}}
    if(passwords!==1)throw Error('Ambiguous password fields');
+   const submits=submitActions(f);if(r.submits===undefined)r.submits=submits;else if(r.submits!==submits)throw Error('Form changed');
    return {actionUrl:safeAction(f),usernamePresent:!!u,passwordPresent:true,usernameNonempty:!!u&&call(value.get,u).length!==0,passwordNonempty:call(value.get,p).length!==0};
  };
  return {

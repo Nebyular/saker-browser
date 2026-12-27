@@ -51,18 +51,18 @@ public sealed partial class MainWindow
                 void Validate(){
                     var text=field.Text;var valid=text.Length==0 || HtmlInputDate.TryParse(text,out var parsed) && parsed.Allowed(request.Minimum,request.Maximum,request.Step,request.StepBase);
                     dialog.IsPrimaryButtonEnabled=valid;dateValue=text;
-                    error.Text=valid?"":"Enter a valid date within this field’s range and allowed intervals.";
+                    error.Text=valid?"":"Enter a date this field accepts.";
                 }
                 field.TextChanged+=(sender,args)=>Validate();
                 var clear=new Button {Content="Clear date"};clear.Click+=(sender,args)=>{calendar.SelectedDates.Clear();field.Text="";};
                 body.Children.Add(calendar);body.Children.Add(field);body.Children.Add(clear);body.Children.Add(error);
-                body.Children.Add(new TextBlock {Text="You can type dates outside the calendar’s year range. Required fields are validated by the website.",TextWrapping=TextWrapping.Wrap,MaxWidth=360,Opacity=.7});Validate();
+                body.Children.Add(new TextBlock {Text="For years the calendar doesn't show, type the date. The website checks required fields.",TextWrapping=TextWrapping.Wrap,MaxWidth=360,Opacity=.7});Validate();
                 dialog.Opened+=(sender,args)=>{if((request.Flags&8)!=0)field.Focus(FocusState.Programmatic);};
             }else if(request.Kind==2){
                 var picker=new ColorPicker {Color=Windows.UI.Color.FromArgb((byte)(argb>>24),(byte)(argb>>16),(byte)(argb>>8),(byte)argb),IsAlphaEnabled=(request.Flags&1)!=0,IsAlphaSliderVisible=(request.Flags&1)!=0,IsAlphaTextInputVisible=(request.Flags&1)!=0,IsColorChannelTextInputVisible=true,IsHexInputVisible=true,Width=320};
                 AutomationProperties.SetName(picker,"Colour");
                 picker.ColorChanged+=(sender,args)=>{var color=args.NewColor;argb=((uint)color.A<<24)|((uint)color.R<<16)|((uint)color.G<<8)|color.B;};
-                body.Children.Add(picker);body.Children.Add(new TextBlock {Text="The picker uses sRGB. Changing the colour converts it to this range. Cancel or applying an unchanged preview keeps the original value.",TextWrapping=TextWrapping.Wrap,MaxWidth=340,Opacity=.7});
+                body.Children.Add(picker);body.Children.Add(new TextBlock {Text="This picker uses sRGB colours, so changing the colour converts it to sRGB. If you cancel or don't change it, the original is kept.",TextWrapping=TextWrapping.Wrap,MaxWidth=340,Opacity=.7});
             }else{request.Complete(false);return;}
             // Reuse the shell's modal/HWND airspace and focus restoration path.
             // No website CSS or author appearance is changed by this presenter.

@@ -27,6 +27,20 @@ struct BookmarkHTMLTests {
     </DL><p>
     """
 
+    /// Tags that never end took minutes; so did a title full of "<".
+    @Test func malformedAndLargeFilesAreReadQuickly() throws {
+        let start = Date()
+        for tag in ["<h3>", "<h3 ", "<a href=x>", "<a ", "</dl ", "<dl "] {
+            _ = try? BookmarkHTML.parse("<DL><p>" + String(repeating: tag, count: 200_000))
+        }
+        let odd = try BookmarkHTML.parse("<DL><p><A HREF=\"https://a.test/\">" + String(repeating: "<", count: 1_000_000) + "</A>")
+        #expect(odd.entries.count == 1)
+        let many = (0..<20_000).map { "<DT><A HREF=\"https://a.test/\($0)\">Café 🎄 \($0)</A>\n" }.joined()
+        let result = try BookmarkHTML.parse("<DL><p>" + many + "</DL><p>")
+        #expect(result.entries.count == 20_000 && result.entries.last?.title == "Café 🎄 19999")
+        #expect(Date().timeIntervalSince(start) < 30)
+    }
+
     @Test func parsesFoldersEntitiesSkipsNonWebAndKeepsReadingListApart() throws {
         let result = try BookmarkHTML.parse(chromeExport)
         #expect(result.entries == [

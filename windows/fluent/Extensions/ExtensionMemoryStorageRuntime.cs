@@ -24,7 +24,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         var result=bucket.Storage.Prepare(method,args);
         if(result.Notify){
             var bytes=System.Text.Encoding.UTF8.GetByteCount(result.Changes.GetRawText());
-            if(storageEventCount>=256 || storageEvents.TryGetValue(owner.Id,out var queue) && queue.Count>=64 || storageEventBytes+bytes>32L*1024*1024)throw new InvalidOperationException("The session storage event queue is full; data was not changed.");
+            RequireStorageEventSpace(owner.Id,bytes);
         }
         bucket.Storage.Commit(result);if(result.Notify)QueueStorageChange(owner,result.Changes,"session");return result.Result;
     }
@@ -36,7 +36,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         }
         if(method!="storage.managed.get")throw new NotSupportedException("Managed storage is read-only and no enterprise policy source is configured.");
         if(args.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined))_=ExtensionSessionStorage.Keys(args);
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName="storage.managed.get"};
         if(!TryQueueCreationWork(()=>{if(!disposed && pending.ContainsKey(token))Reply(token,null,"Managed storage manifest not found",failure:PendingFailure.Unconfigured);},()=>{pending.Remove(token);})){pending.Remove(token);throw new InvalidOperationException("The managed storage query could not be queued.");}
         return new{pendingId=token};

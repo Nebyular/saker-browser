@@ -12,7 +12,7 @@ internal sealed record ExtensionStoreDownloadProof(string SourceId,string Versio
 
 internal static class ExtensionPackageProvenance
 {
-    internal const string VerifiedDescription="Verified Firefox Add-ons download; package bytes match the retained AMO download. Independent XPI signature-chain verification is not implemented.";
+    internal const string VerifiedDescription="Downloaded from Firefox Add-ons, and unchanged since. Saker doesn't check the package's own signature.";
     internal const string DeniedDescription="Desktop connection unavailable. Restart Saker. If this continues and Firefox Add-ons offers this extension, remove this extension, then install it again from Firefox Add-ons to verify its package. Removing it deletes its saved data.";
     private const int MaximumReceiptBytes=4*1024*1024,MaximumMetadataBytes=2*1024*1024,MaximumFiles=2048,MaximumDirectories=8192;
     // Match the manager's aggregate extraction budget. Archive/member caps stay

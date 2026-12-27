@@ -6,7 +6,7 @@ import Testing
 /// in-memory server of SyncMergeTests. No network, files or Keychain.
 struct SyncCollectionsTests {
     typealias Server = SyncMergeTests.Server
-    static let base: Int64 = 2_000_000_000_000
+    static let base: Int64 = SyncClock.currentMillis() + 600_000
 
     /// A device syncing as SyncSession does: local changes, the server's records, pruning, then history deletions,
     /// new visits and the other records.
@@ -44,7 +44,7 @@ struct SyncCollectionsTests {
             let payloads = engine.visitPayloads(pending, now: now)
             server.post(SyncEngine.seal(payloads.map { (SyncEngine.history, $0.id.uuidString.lowercased(), $0.payload) },
                                         space: engine.space, keys: engine.keys, maxRecordBytes: 262_144))
-            engine.visitsUploaded(payloads.map { ($0.id, $0.visited) })
+            engine.visitsUploaded(payloads.map { ($0.id, $0.visited, SyncCrypto.shortDigest($0.payload.canonicalData)) })
             let uploads = engine.pendingUploads(maxRecordBytes: 262_144)
             server.post(uploads.map(\.envelope))
             engine.markUploaded(uploads)
@@ -71,7 +71,7 @@ struct SyncCollectionsTests {
         var fields = payload
         fields["v"] = .int(1)
         fields["changed"] = .string(SyncClock.Stamp(millis: base + 50_000, counter: 0, device: device ?? "evil").text)
-        let sealed = try SyncCrypto.seal(JSONValue.object(fields).canonicalData, key: SyncMergeTests.keys.dataKey,
+        let sealed = try SyncCrypto.seal(JSONValue.object(keyed(fields, collection, id)).canonicalData, key: SyncMergeTests.keys.dataKey,
                                          aad: SyncCrypto.recordAAD(space: SyncMergeTests.space, collection: collection, id: id))
         var envelope = SyncAPI.Envelope(space: SyncMergeTests.space, collection: collection, id: id, nonce: sealed.nonce,
                                         ciphertext: sealed.ciphertext, deleted: false)
@@ -212,11 +212,11 @@ struct SyncCollectionsTests {
 
     @Test func historyStateIsCompactAndRoundTrips() throws {
         var state = SyncHistoryState()
-        for i in 0..<1000 { state.known[UUID()] = 1_700_000_000 + Int64(i) }
+        for i in 0..<1000 { state.known[UUID()] = .init(seconds: 1_700_000_000 + Int64(i), digest: i % 2 == 0 ? SyncCrypto.random(16) : nil) }
         state.deletions = [UUID(), UUID()]
         state.remember(.init(after: 0, before: 10, changed: "0000000000001-0000-a"))
         let data = try JSONEncoder().encode(state)
-        #expect(data.count < 1000 * 40)
+        #expect(data.count < 1000 * 60)
         #expect(try JSONDecoder().decode(SyncHistoryState.self, from: data) == state)
         // A damaged blob is an error, never a partial read.
         #expect(throws: (any Error).self) {
@@ -390,7 +390,7 @@ struct SyncCollectionsTests {
     static let safari = SyncExtension(kind: .safari, id: "com.example.Blocker.Extension", name: "Blocker", enabled: true,
                                       appStore: "https://apps.apple.com/gb/app/blocker/id1234567890")
 
-    @Test func extensionsAreSuggestedNeverInstalled() {
+    @Test func extensionsAreSuggestedNeverInstalled() throws {
         let server = Server()
         var a = Peer("a"), b = Peer("b"), c = Peer("c")
         a.data.extensions = [Self.onePassword, Self.safari]
@@ -431,7 +431,7 @@ struct SyncCollectionsTests {
         b.sync(server, now: Self.base + 900)
         let blocker = b.engine.extensionSuggestions(installed: b.data.extensions)
         #expect(blocker.map(\.name) == ["Blocker"])
-        b.engine.dismissSuggestion(blocker[0].id)
+        b.engine.dismissSuggestion(try #require(blocker.first).id)
         #expect(b.engine.extensionSuggestions(installed: b.data.extensions).isEmpty)
         // Unknown before the list is loaded: nothing suggested, nothing deleted.
         #expect(b.engine.extensionSuggestions(installed: nil).isEmpty)

@@ -14,10 +14,32 @@ internal sealed record RegisteredApplication(string Association,string ProgId,st
 internal static class ExternalApplicationBroker
 {
     private static readonly HashSet<string> internalSchemes=new(StringComparer.OrdinalIgnoreCase){"http","https","file","blob","data","javascript","vbscript","about","res","resource","chrome","chrome-extension","moz-extension","fluent-extension","ms-appx","ms-appx-web","ms-appdata","shell","search","search-ms","ms-msdt","ms-appinstaller","powershell","cmd","wscript","cscript"};
-    private static readonly HashSet<string> executableTypes=new(StringComparer.OrdinalIgnoreCase){".exe",".com",".scr",".dll",".cpl",".msi",".msp",".msix",".appx",".appxbundle",".msixbundle",".bat",".cmd",".ps1",".psm1",".vbs",".vbe",".js",".jse",".wsf",".wsh",".hta",".lnk",".url",".scf",".reg",".inf",".application",".gadget",".jar",".chm"};
+    private static readonly HashSet<string> executableTypes=new(StringComparer.OrdinalIgnoreCase){".exe",".com",".scr",".dll",".cpl",".msi",".msp",".msix",".appx",".appxbundle",".msixbundle",".bat",".cmd",".ps1",".psm1",".vbs",".vbe",".js",".jse",".wsf",".wsh",".hta",".lnk",".url",".scf",".reg",".inf",".application",".gadget",".jar",".chm",
+        ".pif",".py",".pyw",".pyc",".pyo",".pyz",".pyzw",".rb",".rbw",".pl",".ahk",".au3",".jnlp",".msc",".mst",".msu",".appref-ms",".appinstaller",".diagcab",".diagpkg",".ppkg",".rdp",".xll",".wll",".theme",".themepack",".deskthemepack",
+        ".library-ms",".searchconnector-ms",".search-ms",".settingcontent-ms",".website",".ws",".wsc",".sct",".shb",".shs",".ps1xml",".ps2",".ps2xml",".psc1",".psc2",".psd1",".cdxml",".msh",".msh1",".msh2",".mshxml",".vb",".vbp",".hlp",".cer",".crt",".job",".sys",".drv",".ocx",".iso",".img",".vhd",".vhdx"};
+    // Types that Saker may offer to open without being asked.
+    private static readonly HashSet<string> passiveTypes=new(StringComparer.OrdinalIgnoreCase){".pdf",".txt",".csv",".rtf",".epub",".docx",".xlsx",".pptx",".odt",".ods",".odp",".ics",
+        ".png",".jpg",".jpeg",".gif",".webp",".avif",".heic",".bmp",".tif",".tiff",".mp3",".m4a",".aac",".flac",".wav",".ogg",".opus",".mp4",".m4v",".mov",".mkv",".webm",".avi",".zip",".7z",".rar",".tar",".gz"};
     private static readonly HashSet<string> shellFallbackProgIds=new(StringComparer.OrdinalIgnoreCase){"Unknown","OpenWith","OpenWith.exe","Applications\\OpenWith.exe","*","AllFilesystemObjects"};
     [DllImport("shlwapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     private static extern int AssocQueryStringW(uint flags,uint value,string association,string? verb,StringBuilder? result,ref uint characters);
+    // Windows' own list of types that can harm.
+    [DllImport("shlwapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)] private static extern bool AssocIsDangerous(string association);
+    internal static bool IsPassiveFile(string path)=>passiveTypes.Contains(Path.GetExtension(path));
+    // Many apps receive the address inside a command line. Characters that could
+    // end or split an argument there are percent-encoded, and so is non-ASCII text.
+    private static bool SafeInCommandLine(char value)=>value is >' ' and <'\u007F' and not ('"' or '\\' or '`' or '<' or '>' or '^' or '{' or '|' or '}');
+    internal static Uri Canonical(Uri target)
+    {
+        var source=target.OriginalString.Trim();if(source.All(SafeInCommandLine))return target.OriginalString==source?target:new Uri(source,UriKind.Absolute);
+        var result=new StringBuilder(source.Length+32);Span<byte> bytes=stackalloc byte[4];
+        foreach(var rune in source.EnumerateRunes()){
+            if(rune.IsAscii && SafeInCommandLine((char)rune.Value)){result.Append((char)rune.Value);continue;}
+            var count=rune.EncodeToUtf8(bytes);for(var index=0;index<count;index++)result.Append('%').Append(bytes[index].ToString("X2"));
+        }
+        return Uri.TryCreate(result.ToString(),UriKind.Absolute,out var safe)?safe:target;
+    }
     internal static bool IsKnownSearchOperatorQuery(string text)
     {
         var colon=text.IndexOf(':');if(colon<1)return false;
@@ -71,7 +93,7 @@ internal static class ExternalApplicationBroker
     }
     internal static async Task<bool> LaunchProtocolAsync(Uri target,RegisteredApplication expected,Func<bool> current)
     {
-        if(!current() || !expected.Protocol)return false;
+        if(!current() || !expected.Protocol || !target.OriginalString.All(SafeInCommandLine))return false;
         var actual=await ProtocolApplicationAsync(target);
         if(!current() || actual!=expected)return false;
         return await Launcher.LaunchUriAsync(target,new LauncherOptions{DisplayApplicationPicker=false});
@@ -96,7 +118,7 @@ internal static class ExternalApplicationBroker
     {
         if(!IsSafeFileCandidate(path))return null;
         var application=await Task.Run(()=>{
-            try{return File.Exists(path) && InternetAttachment(path)?Association(Path.GetExtension(path),false):null;}
+            try{return !AssocIsDangerous(Path.GetExtension(path)) && File.Exists(path) && InternetAttachment(path)?Association(Path.GetExtension(path),false):null;}
             catch{return null;}
         });
         if(application==null || shellFallbackProgIds.Contains(application.ProgId))return null;

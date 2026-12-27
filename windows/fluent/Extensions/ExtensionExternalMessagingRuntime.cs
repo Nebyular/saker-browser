@@ -32,11 +32,13 @@ internal sealed partial class ExtensionRuntimeCoordinator
 {
     private readonly Dictionary<Endpoint,HashSet<string>> externalListeners=[];
     private readonly Dictionary<string,string> externalMessages=[],externalPortTargets=[];
-    private object MessageSender(Endpoint sender,bool external)
+    // recipient: the extension that receives the value. Its own permissions
+    // decide whether it may see the tab's address and title.
+    private object MessageSender(Endpoint sender,bool external,string recipient)
     {
-        if(!external)return SenderValue(sender);
+        if(!external)return SenderValue(sender,sender.Id);
         if(sender.Role=="content"){
-            var value=(Dictionary<string,object?>)SenderValue(sender);value["id"]=manager.ExternalMessageIdentity(EnabledExtension(sender.Id));return value;
+            var value=(Dictionary<string,object?>)SenderValue(sender,recipient);value["id"]=manager.ExternalMessageIdentity(EnabledExtension(sender.Id));return value;
         }
         // Other extensions must never receive the private loopback bearer URL
         // of an owned background/popup/options page in sender metadata.
@@ -66,14 +68,14 @@ internal sealed partial class ExtensionRuntimeCoordinator
     }
     private object DispatchRuntimeMessage(Endpoint sender,JsonElement args)
     {
-        var recipient=MessageRecipient(sender,args);if(pending.Count>=1024)throw new InvalidOperationException("Too many pending messages.");
+        var recipient=MessageRecipient(sender,args);RequirePendingSpace(sender);
         var request=Token();var awaiting=new Pending(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticOperation=PendingDiagnosticOperation.RuntimeSendMessage,Route=BeginMessageRoute(sender),StartupGate=startupGateDiagnostics.Begin(sender.Role,recipient==sender.Id,args)};pending[request]=awaiting;
         if(recipient!=sender.Id)externalMessages[request]=recipient;
         var message=Value(args,"message");var queued=TryQueueCreationWork(()=>DeliverMessage(request,message),()=>{startupGateDiagnostics.Abandon(awaiting.StartupGate,ExtensionStartupGateDiagnostics.Outcome.QueueRejected);Route(awaiting.Route,RouteEvent.QueueRejected,terminal:true);});Route(awaiting.Route,queued?RouteEvent.Queued:RouteEvent.QueueRejected);if(!queued)startupGateDiagnostics.Abandon(awaiting.StartupGate,ExtensionStartupGateDiagnostics.Outcome.QueueRejected);var startupGate=ExtensionStartupGateDiagnostics.WireTag(awaiting.StartupGate);if(startupGate!=null)return new {pendingId=request,startupGate};return new {pendingId=request};
     }
     private object DispatchRuntimeConnect(Endpoint sender,JsonElement args)
     {
-        var recipient=MessageRecipient(sender,args);if(ports.Count>=256)throw new InvalidOperationException("Too many extension ports.");
+        var recipient=MessageRecipient(sender,args);RequirePortSpace(sender);
         var port=Token();ports[port]=new(sender,Text(args,"name"));if(recipient!=sender.Id)externalPortTargets[port]=recipient;
         Queue(()=>ConnectPort(port));return new {portId=port};
     }

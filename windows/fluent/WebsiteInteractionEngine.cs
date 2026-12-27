@@ -11,6 +11,7 @@ internal enum ScriptDialogKind { Alert, Confirm, Prompt, BeforeUnload }
 // and origin are managed copies, so no callback-borrowed pointer crosses awaits.
 internal sealed class ScriptDialogRequest
 {
+    internal const int InputLimit=32768;
     private IntPtr listener;
     private readonly int threadId=Environment.CurrentManagedThreadId;
     private readonly Action<ScriptDialogRequest,bool> completed;
@@ -53,6 +54,9 @@ internal sealed partial class EngineTab
     internal bool RendererTerminated;
     internal uint RendererTerminationReason;
     internal bool CloseNegotiationPending;
+    // Messages since the user last opened a page here, and the choice to stop them.
+    internal int DialogCount;
+    internal bool DialogsBlocked;
     internal long CloseAttempt;
     internal WK.ProcessTerminated? Terminated;
     internal WK.PageSignal? EngineCloseSignal;
@@ -120,8 +124,11 @@ internal sealed partial class WebKitHost
             if(disposed || tab.Closed || tab.IsExtensionHost && (tab.ExtensionPurpose is not (Extensions.ExtensionPagePurpose.BrowserPopup or Extensions.ExtensionPagePurpose.BrowserTab) || tab.ExtensionSurfaceDialog==null) || tab.RendererTerminated || page!=tab.Page) {
                 ScriptDialogRequest.CompleteNative(kind,owned,false);return;
             }
+            // A page that is being closed, or that the user silenced, shows nothing more.
+            if(kind!=ScriptDialogKind.BeforeUnload && (tab.DialogsBlocked || tab.CloseNegotiationPending)){ScriptDialogRequest.CompleteNative(kind,owned,false);return;}
+            if(kind!=ScriptDialogKind.BeforeUnload)tab.DialogCount++;
             var isClose=kind==ScriptDialogKind.BeforeUnload && tab.CloseNegotiationPending;
-            request=new ScriptDialogRequest(++nextDialogId,kind,tab,owned,CopyDialogOrigin(frame,origin),WK.BorrowedString(message),WK.BorrowedString(defaultText),isClose,tab.CloseAttempt,(done,accepted)=>{
+            request=new ScriptDialogRequest(++nextDialogId,kind,tab,owned,CopyDialogOrigin(frame,origin),CopyDialogText(message,"This message is too long to show."),CopyDialogText(defaultText,""),isClose,tab.CloseAttempt,(done,accepted)=>{
                 dialogRequests.Remove(done);
                 if(done.IsCloseNegotiation && !accepted && done.Tab.CloseNegotiationPending && done.CloseAttempt==done.Tab.CloseAttempt && !done.Tab.Closed && !disposed) {
                     done.Tab.CloseNegotiationPending=false;
@@ -139,13 +146,20 @@ internal sealed partial class WebKitHost
             });
             owned=IntPtr.Zero;dialogRequests.Add(request);
             Log.Write("Script dialog requested id="+request.Id+" kind="+kind+" tab="+tab.Id);
-            if(DialogRequested==null)request.Complete(false);else DialogRequested(request);
+            if(DialogRequested==null || isClose && tab.AutomaticSleepPending)request.Complete(false);else DialogRequested(request);
         } catch(Exception error) {
             Log.Write("Script dialog callback: "+error);
             try {if(request!=null)request.Complete(false);else if(owned!=IntPtr.Zero)ScriptDialogRequest.CompleteNative(kind,owned,false);}catch(Exception cleanup){Log.Write("Script dialog fallback: "+cleanup);}
         } finally {if(owned!=IntPtr.Zero)WK.WKRelease(owned);}
     }
 
+    // Strings of many megabytes are not copied: showing them would stop the browser.
+    private static string CopyDialogText(IntPtr value,string tooLong)
+    {
+        if(value==IntPtr.Zero)return "";
+        if(WK.WKStringGetMaximumUTF8CStringSize(value).ToUInt64()>1<<20)return tooLong;
+        var text=WK.BorrowedString(value);return text.Length>ScriptDialogRequest.InputLimit?text[..ScriptDialogRequest.InputLimit]:text;
+    }
     private static string CopyDialogOrigin(IntPtr frame,IntPtr origin)
     {
         if(origin!=IntPtr.Zero)return WK.TakeString(WK.WKSecurityOriginCopyToString(origin));
@@ -186,12 +200,12 @@ internal sealed partial class WebKitHost
     private void RendererEnded(EngineTab tab,IntPtr page,uint reason)
     {
         if(page!=tab.Page)return;
-        CancelStartupNavigation(tab,"The webpage process ended before extension protection became ready.");
+        CancelStartupNavigation(tab,"The page stopped before your extensions were ready to protect it.");
         RetireDOMFullscreen(tab);
         tab.DocumentGeneration++;tab.RendererTerminated=true;tab.RendererTerminationReason=reason;
         tab.Loading=false;tab.Stopped=false;tab.Navigation=IntPtr.Zero;
         tab.FindRevision++;tab.FindDocumentRevision++;tab.FindMatchCount=null;tab.FindResult="unavailable";tab.ActiveFind=tab.QueuedFind=null;
-        CancelTabRequests(tab,"Web content process ended");
+        CancelTabRequests(tab,"Web content process ended");extensionRuntime?.WebNavigationPageChanged(tab);
         DetachProductionPrivateFrames(tab);
         var detail=reason switch {0=>"memory limit",1=>"CPU limit",2=>"requested by client",3=>"crash",_=>"unknown reason "+reason};
         tab.FailedUrl=tab.Committed!="" ? tab.Committed : tab.Pending;
@@ -205,6 +219,7 @@ internal sealed partial class WebKitHost
         extensionRuntime?.RevokeActiveTab(tab);
         extensionRuntime?.CancelInjections(tab,reason);
         CancelFileRequests(tab);
+        CancelDownloadPermission(tab);
         CancelAuthenticationRequests(tab);
         CancelWebsitePermissionRequests(tab);
         CancelBrowserPrintRequests(tab);

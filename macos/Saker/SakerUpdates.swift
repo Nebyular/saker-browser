@@ -17,9 +17,9 @@ final class SakerUpdates {
     private(set) var installedChannel = "release"
 
     var channel: String {
-        get { UserDefaults.standard.string(forKey: "SakerUpdateChannel") ?? installedChannel }
+        get { defaults.string(forKey: "SakerUpdateChannel") ?? installedChannel }
         set {
-            UserDefaults.standard.set(newValue, forKey: "SakerUpdateChannel")
+            defaults.set(newValue, forKey: "SakerUpdateChannel")
             available = nil
             readyVersion = nil
             status = "Update channel changed to \(Self.label(newValue)). Check for updates to find its latest signed build."
@@ -27,14 +27,25 @@ final class SakerUpdates {
     }
 
     var automatic: Bool {
-        get { UserDefaults.standard.bool(forKey: "SakerUpdatesAutomatic") }
-        set { UserDefaults.standard.set(newValue, forKey: "SakerUpdatesAutomatic") }
+        get { defaults.bool(forKey: "SakerUpdatesAutomatic") }
+        set { defaults.set(newValue, forKey: "SakerUpdatesAutomatic") }
     }
 
-    @ObservationIgnored private var client: UpdateClient?
+    /// Finds the newest signed release on a channel; nil when updates are unavailable.
+    @ObservationIgnored private var find: (@Sendable (String) async throws -> UpdateProtocol.Release?)?
+    /// Has the update downloaded, checked and staged: its version, or why not. The updater helper, except in tests.
+    @ObservationIgnored private var stage: (@MainActor (UpdateProtocol.Release, Bool) async -> (String?, String?))?
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var connection: NSXPCConnection?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var explicitReturn = false
+
+    init(defaults: UserDefaults = .standard, find: (@Sendable (String) async throws -> UpdateProtocol.Release?)? = nil,
+         stage: (@MainActor (UpdateProtocol.Release, Bool) async -> (String?, String?))? = nil) {
+        self.defaults = defaults
+        self.find = find
+        self.stage = stage
+    }
 
     static func label(_ channel: String) -> String { channel == "development" ? "Development" : "Release" }
 
@@ -48,7 +59,8 @@ final class SakerUpdates {
         started = true
         do {
             let trust = try UpdateClient.trust(inApp: Bundle.main.bundleURL)
-            client = UpdateClient(trust: trust)
+            let client = UpdateClient(trust: trust)
+            find = { try await client.check(channel: $0) }
             installedChannel = trust.installedChannel
         } catch {
             status = "Updates are unavailable: \(error.localizedDescription)"
@@ -63,14 +75,22 @@ final class SakerUpdates {
         }
     }
 
+    /// Looks for an update and, with automatic updates on, has it downloaded and staged.
     func check() async {
-        guard let client, !busy else { return }
+        guard !busy else { return }
+        await look()
+        // Only once `look` has finished: `prepare` does nothing while another step is busy.
+        if automatic, !explicitReturn, available != nil, readyVersion == nil { await prepare() }
+    }
+
+    private func look() async {
+        guard let find, !busy else { return }
         busy = true
         status = "Checking for updates…"
         defer { busy = false }
         do {
             let channel = self.channel
-            guard let release = try await client.check(channel: channel) else {
+            guard let release = try await find(channel) else {
                 available = nil
                 status = "No signed update has been published for the \(Self.label(channel)) channel on GitHub yet."
                 return
@@ -90,7 +110,6 @@ final class SakerUpdates {
             status = "Could not check GitHub for updates. Try again later."
             browserLog.error("Update check: \(error.localizedDescription, privacy: .public)")
         }
-        if automatic, available != nil, readyVersion == nil { await prepare() }
     }
 
     private func helper() -> UpdaterService? {
@@ -109,16 +128,12 @@ final class SakerUpdates {
 
     /// Has the helper download, check and stage the available update.
     func prepare() async {
-        guard let release = available, let helper = helper(), !busy else { return }
+        guard let release = available, !busy else { return }
         busy = true
         status = "Downloading and checking Saker \(release.version)…"
         defer { busy = false }
         let explicit = explicitReturn
-        let result: (String?, String?) = await withCheckedContinuation { continuation in
-            helper.prepare(envelope: release.envelope, channel: release.channel, tag: release.tag, explicitReturn: explicit) { version, error in
-                continuation.resume(returning: (version, error))
-            }
-        }
+        let result = if let stage { await stage(release, explicit) } else { await stageWithHelper(release, explicitReturn: explicit) }
         if let version = result.0 {
             readyVersion = version
             status = automatic && !explicit
@@ -126,6 +141,15 @@ final class SakerUpdates {
                 : "Saker \(version) is ready. Restart Saker to install it."
         } else {
             status = "The update could not be prepared: \(result.1 ?? "unknown error")"
+        }
+    }
+
+    private func stageWithHelper(_ release: UpdateProtocol.Release, explicitReturn: Bool) async -> (String?, String?) {
+        guard let helper = helper() else { return (nil, "The updater is unavailable.") }
+        return await withCheckedContinuation { continuation in
+            helper.prepare(envelope: release.envelope, channel: release.channel, tag: release.tag, explicitReturn: explicitReturn) { version, error in
+                continuation.resume(returning: (version, error))
+            }
         }
     }
 
@@ -153,11 +177,11 @@ final class SakerUpdates {
 
     /// Development builds only: installs the latest signed Release even when it is not newer, after the user agrees.
     func returnToRelease() async {
-        guard let client, installedChannel == "development", !busy else { return }
+        guard let find, installedChannel == "development", !busy else { return }
         busy = true
         status = "Finding the latest signed Release…"
         let target: UpdateProtocol.Release?
-        do { target = try await client.check(channel: "release") } catch {
+        do { target = try await find("release") } catch {
             busy = false
             status = "Could not find a signed Release. Try again later."
             return
@@ -192,7 +216,11 @@ struct SakerUpdatesView: View {
                 Text("Release").tag("release")
                 Text("Development").tag("development")
             }
-            Toggle("Download and install updates automatically", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+            Toggle("Download and install updates automatically", isOn: Binding(get: { updates.automatic }, set: { on in
+                updates.automatic = on
+                // Fetch what the last check found now, not at the next hourly check.
+                if on { Task { await updates.check() } }
+            }))
             Text("Saker checks GitHub at launch and every hour. Automatic updates install when you quit Saker. Development builds may change your data.")
                 .font(.caption).foregroundStyle(.secondary)
             Text(updates.status).font(.callout).accessibilityAddTraits(.updatesFrequently)

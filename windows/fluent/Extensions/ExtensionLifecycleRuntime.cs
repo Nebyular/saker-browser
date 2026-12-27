@@ -57,7 +57,7 @@ internal sealed partial class ExtensionManager
     {
         ValidateUninstallUrl(url);
         lock(gate){if(!installed.Any(value=>ReferenceEquals(value,owner) && value.Enabled && value.Unsupported.Length==0))throw new UnauthorizedAccessException("The extension package has changed.");
-            var before=installStates[owner.Id];if(before.UninstallUrl==url)return;installStates[owner.Id]=before with {UninstallUrl=url};try{Save();}catch{installStates[owner.Id]=before;throw;}}
+            var before=installStates[owner.Id];if(before.UninstallUrl==url)return;installStates[owner.Id]=before with {UninstallUrl=url};try{Save(grows:true);}catch{installStates[owner.Id]=before;throw;}}
     }
     private static bool UninstallUrlValid(string? url)
         =>url!=null && url.Length<=1023 && !url.Any(char.IsControl) && (url.Length==0 || Uri.TryCreate(url,UriKind.Absolute,out var parsed) && parsed.Scheme is "http" or "https" && parsed.Host.Length!=0);

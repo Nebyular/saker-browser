@@ -4,12 +4,15 @@ import Foundation
 @MainActor protocol SyncLocalStore: AnyObject {
     var syncData: SyncLocalData { get }
     func applySyncData(_ data: SyncLocalData)
+    /// Writes what changed to disk. False if that failed; the sync state isn't saved then, so it is never ahead of the data.
+    func saveNow() -> Bool
     /// Just the extension list, for suggestions, without reading anything else (the address book, say).
     var syncExtensions: [SyncExtension]? { get }
 }
 
 extension SyncLocalStore {
     var syncExtensions: [SyncExtension]? { syncData.extensions }
+    func saveNow() -> Bool { true }
 }
 
 /// A profile's link to an account and a space. Kept with the sync state in the profile folder (`sync.json`); the
@@ -24,6 +27,16 @@ struct SyncLink: Codable, Equatable, Sendable {
     var space: String?
     /// A device was removed and the data keys haven't been rotated yet (spec 3.5); the next sync does it.
     var rotationPending: Bool?
+    /// The salt the passphrase was last hashed with (not a secret). A server that gives another one either had a
+    /// passphrase change or is passing on another server's. Nil in links from before it was kept.
+    var salt: Data?
+    /// The account's version of the protocol; nil in links from before version 2. Once 2, version 1 is never used again.
+    var version: Int?
+
+    var accountVersion: Int { version ?? 1 }
+
+    /// "Install extensions from my other devices"; nil until the user changes it, which means on. Not synced.
+    var installsExtensions: Bool?
 }
 
 /// What a first sync will do (spec 6.3), shown before anything is sent.
@@ -41,6 +54,9 @@ struct SyncFirstSyncPlan: Equatable, Sendable {
     var prunedVisits = 0
     /// The space's retention, when it differs from this profile's.
     var retentionDays: Int?
+    /// Add-ons from addons.mozilla.org that will be installed here by themselves (spec 5.10); nil when this Mac's own
+    /// aren't known yet, so the user is asked later.
+    var addOns: [String]? = []
 }
 
 struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
@@ -72,11 +88,10 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     private(set) var lastSkipped = 0
     /// Records waiting to be sent that are larger than the server accepts.
     private(set) var tooLarge = 0
+    /// Records kept but not shown here, because this profile has as many as sync adds (`SyncEngine.maxItems`).
+    private(set) var overLimit = 0
     private(set) var generation = 0
     private var cachedClient: SyncClient?
-
-    /// The most a sync downloads; a server sending more is refused rather than filling the disk.
-    static let maxRecordsPerSync = 250_000
 
     init(file: URL?, secretStore: any SyncSecretStore, secretAccount: String, local: any SyncLocalStore) {
         self.file = file
@@ -123,8 +138,9 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     /// One client (and URL session) for as long as the server, pin and token stay the same.
     var client: SyncClient? {
         guard let link else { return nil }
-        if let cachedClient, cachedClient.server == link.server, cachedClient.token == secrets?.token { return cachedClient }
-        let client = SyncClient(server: link.server, token: secrets?.token)
+        if let cachedClient, cachedClient.server == link.server, cachedClient.token == secrets?.token,
+           cachedClient.version == link.accountVersion { return cachedClient }
+        let client = SyncClient(server: link.server, token: secrets?.token, version: link.accountVersion)
         cachedClient = client
         return client
     }
@@ -144,17 +160,24 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     }
 
     private func prepareEngine() throws {
-        guard let link, let space = link.space, let secrets else { return }
+        guard let link, let space = link.space, secrets != nil else { return }
+        if link.accountVersion == 2, secrets?.localKey == nil {
+            secrets?.localKey = SyncCrypto.random(32)
+            try storeSecrets()
+        }
+        guard let secrets else { return }
         let bundle = try SyncBundle(plaintext: secrets.bundle)
-        guard let keys = bundle.spaces[space] else { throw SessionError.spaceGone }
-        if engine != nil {
-            engine?.keys = keys
-        } else {
+        guard var keys = bundle.spaces[space] else { throw SessionError.spaceGone }
+        keys.deviceKey = secrets.localKey
+        let old = secrets.oldIDKeys ?? []
+        if engine == nil {
             var prepared = SyncEngine(space: space, keys: keys, state: pendingState ?? SyncSpaceState(device: link.deviceID))
-            prepared.openDiskState()
+            prepared.openDiskState(oldIDKeys: old)
             engine = prepared
             pendingState = nil
         }
+        // What is saved by record id moves to the ids of the bundle's id key (version 2, section 3.5, step 4).
+        engine?.adopt(keys, oldIDKeys: old)
         engine?.deviceName = link.deviceName
     }
 
@@ -171,6 +194,12 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
             Self.writer.sync { try? FileManager.default.removeItem(at: file) }
             return
         }
+        // State ahead of the data would make what a crash lost look like deletions and old values like new ones.
+        guard local.saveNow() else {
+            syncLog.error("The sync state wasn't saved: the profile couldn't be")
+            return
+        }
+        appliedUnsaved = false
         let saved = SavedFile(link: link, state: engine?.diskState() ?? pendingState)
         Self.writer.async {
             do {
@@ -179,6 +208,25 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
                 syncLog.error("Saving the sync state failed: \(error.localizedDescription, privacy: .public)")
             }
         }
+    }
+
+    /// Received changes are in the profile, but the state that says so isn't saved: after a crash they would look like
+    /// changes made here.
+    private var appliedUnsaved = false
+
+    /// Before the profile is saved on its own.
+    func saveIfApplied() { if appliedUnsaved { save() } }
+
+    /// Favourites, the Reading List or settings were lost here (a damaged or missing file). Nothing may be sent as deleted
+    /// for that: the profile goes through the first sync again, which only adds.
+    func startAgain(damaged: Set<String>, missing: Set<String>) -> Bool {
+        guard let state, state.merged == true else { return false }
+        let gone = state.records.values.contains { missing.contains($0.collection) && !$0.deleted && !$0.held }
+        guard gone || !damaged.isEmpty else { return false }
+        let fresh = SyncSpaceState(device: state.clock.device)
+        if engine != nil { engine?.state = fresh } else { pendingState = fresh }
+        save()
+        return true
     }
 
     nonisolated private static let writer = DispatchQueue(label: "Saker Sync state", qos: .utility)
@@ -200,17 +248,26 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         }
     }
 
-    private static func derive(_ passphrase: String, salt: Data, memory: Int, iterations: Int) async throws -> SyncCrypto.Keys {
-        try await Task.detached(priority: .userInitiated) {
-            try SyncCrypto.deriveKeys(passphrase: passphrase, salt: salt, memoryKiB: memory, iterations: iterations)
+    private static func derive(_ username: String, _ passphrase: String, _ kdf: SyncAPI.KDF) async throws -> SyncCrypto.Keys2 {
+        // Parameters weaker than the defaults, or a salt that isn't 16 bytes, are refused before any guessing helps (3.1).
+        guard SyncCrypto.acceptable(memoryKiB: kdf.memory, iterations: kdf.iterations, salt: kdf.salt) else {
+            throw SyncCrypto.CryptoError.unsupportedParameters
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try SyncCrypto.deriveKeys2(username: username, passphrase: passphrase, salt: kdf.salt, memoryKiB: kdf.memory, iterations: kdf.iterations)
         }.value
+    }
+
+    private static func newKDF() -> SyncAPI.KDF {
+        .init(salt: SyncCrypto.random(SyncCrypto.saltBytes), memory: SyncCrypto.defaultMemoryKiB, iterations: SyncCrypto.defaultIterations)
     }
 
     // MARK: Account
 
-    /// Creates an account with an invite, with a first space for this profile, and signs this device in.
+    /// Creates an account with an invite, with a first space for this profile, and signs this device in. The server is
+    /// told `serverName` (it can read it); `deviceName` is only in the encrypted tabs record.
     func createAccount(server: SyncServerAddress, username: String, invite: String?, passphrase: String,
-                       deviceName: String) async throws {
+                       deviceName: String, serverName: String? = nil) async throws {
         guard passphrase.precomposedStringWithCanonicalMapping.count >= SyncCrypto.minimumPassphraseLength else {
             throw SessionError.weakPassphrase
         }
@@ -218,58 +275,74 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         let client = SyncClient(server: server)
         let info = try await client.info()
         if info.registration == "closed" { throw SessionError.registrationClosed }
-        let salt = SyncCrypto.random(SyncCrypto.saltBytes)
-        let keys = try await Self.derive(passphrase, salt: salt, memory: SyncCrypto.defaultMemoryKiB, iterations: SyncCrypto.defaultIterations)
+        let kdf = Self.newKDF()
+        let keys = try await Self.derive(username, passphrase, kdf)
         var bundle = SyncBundle()
         let space = bundle.addSpace()
         // The server stores the first bundle as revision 1, which is also written inside it.
         var wrapped = try bundle.seal(masterKey: keys.masterKey, revision: 1)
         wrapped.revision = nil
-        let session = try await client.createAccount(.init(
-            username: username, invite: invite?.isEmpty == false ? invite : nil, authKey: keys.authKey,
-            kdf: .init(salt: salt, memory: SyncCrypto.defaultMemoryKiB, iterations: SyncCrypto.defaultIterations),
-            bundle: wrapped, deviceName: deviceName))
+        let session = try await client.createAccount(username: username, invite: invite?.isEmpty == false ? invite : nil, keys: keys, kdf: kdf,
+                                                     bundle: wrapped, deviceName: serverName ?? deviceName)
         try check(start)
         generation += 1
         limits = info.limits
         engine = nil
         pendingState = nil
-        link = SyncLink(server: server, username: username, deviceID: session.device, deviceName: deviceName, bundleRevision: 1)
+        link = SyncLink(server: server, username: username, deviceID: session.device, deviceName: deviceName, bundleRevision: 1,
+                        salt: kdf.salt, version: 2)
         secrets = SyncSecrets(token: session.token, masterKey: keys.masterKey, bundle: bundle.plaintext)
         try storeSecrets()
         try use(space: space)
     }
 
-    /// Signs this device in with the passphrase. Also used after being signed out: the link and space are kept.
-    func signIn(server: SyncServerAddress, username: String, passphrase: String, deviceName: String) async throws {
+    /// Signs this device in with the passphrase. Also used after being signed out: the link and space are kept, and a
+    /// salt other than the last one is refused before anything made from the passphrase is sent, unless the user says
+    /// the passphrase was changed.
+    /// `mayMove`: when the account turns out to be on version 1 still, it is moved.
+    func signIn(server: SyncServerAddress, username: String, passphrase: String, deviceName: String,
+                serverName: String? = nil, passphraseChanged: Bool = false, mayMove: Bool = true) async throws {
         let start = generation
         let client = SyncClient(server: server)
         let info = try await client.info()
-        let kdf = try await client.prelogin(username: username)
-        // Parameters weaker than the defaults, or a salt that isn't 16 bytes, are refused before any guessing helps (3.1).
-        guard SyncCrypto.acceptable(memoryKiB: kdf.memory, iterations: kdf.iterations, salt: kdf.salt) else {
-            throw SyncCrypto.CryptoError.unsupportedParameters
-        }
-        let keys = try await Self.derive(passphrase, salt: kdf.salt, memory: kdf.memory, iterations: kdf.iterations)
+        let sameAccount = link?.server.url == server.url && link?.username.lowercased() == username.lowercased()
+        let wasVersion1 = sameAccount && link?.accountVersion == 1
+        var derived: SyncCrypto.Keys2?, usedSalt: Data?
         let session: SyncAPI.Session
         do {
-            session = try await client.signIn(username: username, authKey: keys.authKey, deviceName: deviceName)
+            session = try await client.signIn(username: username, deviceName: serverName ?? deviceName) { kdf in
+                if sameAccount, !wasVersion1, !passphraseChanged, let salt = self.link?.salt, salt != kdf.salt { throw SyncError.passphraseChanged }
+                if let derived, usedSalt == kdf.salt { return derived }
+                let keys = try await Self.derive(username, passphrase, kdf)
+                // Turned off while the passphrase was hashed: nothing made from it is sent.
+                try self.check(start)
+                (derived, usedSalt) = (keys, kdf.salt)
+                return keys
+            }
         } catch SyncError.signedOut {
+            // The account may not have been moved to version 2 yet; this Mac, linked to it before, can do that.
+            if wasVersion1, mayMove {
+                try check(start)
+                return try await upgradeAccount(passphrase: passphrase)
+            }
             throw SyncError.wrongPassphrase
         }
+        guard let keys = derived else { throw SyncError.badResponse }
         let wrapped = try await client.with(token: session.token).bundle()
         try check(start)
-        let sameAccount = link?.server.url == server.url && link?.username.lowercased() == username.lowercased()
         // Signing in again to the same account: a bundle older than the one this device saw is refused (3.2).
         if sameAccount, let known = link?.bundleRevision, (wrapped.revision ?? 0) < known { throw SyncError.bundleRollback }
-        let bundle = try SyncBundle.open(wrapped, masterKey: keys.masterKey)
+        let bundle = try SyncBundle.open(wrapped, masterKey: keys.masterKey, version: 2)
         generation += 1
         limits = info.limits
         let keepSpace = sameAccount ? link?.space : nil
         if keepSpace == nil { engine = nil; pendingState = nil }
         link = SyncLink(server: server, username: username, deviceID: session.device, deviceName: deviceName,
-                        bundleRevision: wrapped.revision ?? 0, space: keepSpace, rotationPending: sameAccount ? link?.rotationPending : nil)
-        secrets = SyncSecrets(token: session.token, masterKey: keys.masterKey, bundle: bundle.plaintext)
+                        bundleRevision: wrapped.revision ?? 0, space: keepSpace, rotationPending: sameAccount ? link?.rotationPending : nil,
+                        salt: usedSalt, version: 2, installsExtensions: sameAccount ? link?.installsExtensions : nil)
+        let old = keepSpace == nil ? nil : secrets
+        secrets = SyncSecrets(token: session.token, masterKey: keys.masterKey, bundle: bundle.plaintext, localKey: old?.localKey,
+                              oldIDKeys: old.map { Self.oldIDKeys($0, space: keepSpace, now: bundle) })
         try storeSecrets()
         if keepSpace != nil {
             engine?.state.clock.device = session.device
@@ -277,6 +350,94 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
             try prepareEngine()
         }
         save()
+    }
+
+    /// The space's earlier id keys, with the one in use so far if `now` brings another.
+    private static func oldIDKeys(_ secrets: SyncSecrets, space: String?, now: SyncBundle) -> [Data] {
+        let known = secrets.oldIDKeys ?? []
+        guard let space, let before = (try? SyncBundle(plaintext: secrets.bundle))?.spaces[space]?.currentIDKey,
+              before != now.spaces[space]?.currentIDKey, !known.contains(before) else { return known }
+        return Array(([before] + known).prefix(8))
+    }
+
+    /// Moves a version 1 account to version 2 (section 9), then finishes the key rotation that starts. Nothing made from the
+    /// passphrase is sent unless it gives the `masterKey` this Mac already has.
+    func upgradeAccount(passphrase: String) async throws {
+        try await exclusive {
+            do { try await performUpgrade(passphrase) } catch SyncError.wrongVersion {
+                // It has moved already: from another device, or from here without the answer arriving.
+                guard let link else { throw SessionError.notSignedIn }
+                try await signIn(server: link.server, username: link.username, passphrase: passphrase, deviceName: link.deviceName,
+                                 serverName: SyncManager.serverDeviceName, mayMove: false)
+            }
+        }
+    }
+
+    /// The server says the account is on version 2 now: this Mac has to sign in again, and never uses version 1 again (section 9).
+    func accountMoved() {
+        guard link?.accountVersion == 1 else { return }
+        link?.version = 2
+        // Moving gave the account a new salt and new keys.
+        link?.salt = nil
+        link?.rotationPending = nil
+        forgetToken()
+        save()
+    }
+
+    private func performUpgrade(_ passphrase: String) async throws {
+        guard let link, link.accountVersion == 1, let known = secrets?.masterKey else { throw SessionError.notSignedIn }
+        guard link.space == nil || state?.merged == true else { throw SyncError.needsUpgrade }
+        let start = generation
+        _ = try await SyncClient(server: link.server).info()
+        // What others changed is known before the keys change.
+        if hasToken, link.space != nil { try await performSync() }
+        var old = SyncClient(server: link.server, token: secrets?.token, version: 1)
+        let kdf = try await old.prelogin(username: link.username).kdf
+        guard SyncCrypto.acceptable(memoryKiB: kdf.memory, iterations: kdf.iterations, salt: kdf.salt) else {
+            throw SyncCrypto.CryptoError.unsupportedParameters
+        }
+        let keys = try await Task.detached(priority: .userInitiated) {
+            try SyncCrypto.deriveKeys(passphrase: passphrase, salt: kdf.salt, memoryKiB: kdf.memory, iterations: kdf.iterations)
+        }.value
+        guard keys.masterKey == known else { throw SyncError.passphraseMismatch }
+        let kdf2 = Self.newKDF()
+        let keys2 = try await Self.derive(link.username, passphrase, kdf2)
+        try check(start)
+        var token = secrets?.token, device = link.deviceID
+        if token == nil {
+            let session: SyncAPI.Session
+            do { session = try await old.signInToUpgrade(username: link.username, authKey: keys.authKey, deviceName: SyncManager.serverDeviceName) }
+            catch SyncError.signedOut { throw SyncError.wrongPassphrase }
+            try check(start)
+            (token, device) = (session.token, session.device)
+            old = old.with(token: token)
+        }
+        let wrapped = try await old.bundle()
+        try check(start)
+        var bundle = try openBundle(wrapped, masterKey: keys.masterKey)
+        bundle.moveToVersion2()
+        bundle.startRotation(device: device, linked: link.space, now: Self.nowMillis)
+        let revision = (wrapped.revision ?? 0) + 1
+        let sealed = try bundle.seal(masterKey: keys2.masterKey, revision: revision)
+        do {
+            _ = try await SyncClient(server: link.server, token: token).upgrade(username: link.username, authKey: keys.authKey, new: keys2,
+                                                                                     kdf: kdf2, bundle: sealed)
+        } catch SyncError.signedOut { throw SyncError.wrongPassphrase }
+        try check(start)
+        self.link?.version = 2
+        self.link?.salt = kdf2.salt
+        self.link?.deviceID = device
+        self.link?.rotationPending = nil
+        engine?.state.clock.device = device
+        pendingState?.clock.device = device
+        secrets?.masterKey = keys2.masterKey
+        secrets?.token = token
+        try adopt(bundle, revision: revision)
+        guard link.space != nil else { return }
+        do { try await performSync() } catch SyncError.cancelled { throw SyncError.cancelled } catch {
+            // The account has moved; the next sync finishes the rotation.
+            syncLog.error("Finishing the move to version 2 later: \((error as? SyncError)?.logDescription ?? error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Accepts a server certificate the user confirmed after it changed (spec 7.1): pins its key from now on.
@@ -296,22 +457,23 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         let elsewhere = spacesLinkedElsewhere()
         var result: [SyncSpaceSummary] = []
         for (id, keys) in bundle.spaces {
-            let engine = SyncEngine(space: id, keys: keys, state: SyncSpaceState(device: "-"))
-            var name: String?, colour: String?, since: Int64 = 0
+            // During a rotation the name may still be under the old keys; it is only shown (version 2, section 3.5).
+            let ids = Set([keys.idKey, keys.currentIDKey].map { SyncCrypto.recordID(idKey: $0, collection: SyncEngine.profile, naturalKey: "profile") })
+            var name: String?, colour: String?, since: Int64 = 0, limit = SyncReadLimit()
             pages: while true {
                 let page = try await client.records(since: since, space: id)
                 try check(start)
-                for envelope in page.records where envelope.collection == SyncEngine.profile && envelope.id == engine.profileID && !envelope.deleted {
+                for envelope in page.records where envelope.collection == SyncEngine.profile && ids.contains(envelope.id) && !envelope.deleted {
+                    let aad = SyncCrypto.recordAAD(space: id, collection: envelope.collection, id: envelope.id)
                     if let nonce = envelope.nonce, let ciphertext = envelope.ciphertext,
-                       let plaintext = try? keys.open(.init(nonce: nonce, ciphertext: ciphertext),
-                                                      aad: SyncCrypto.recordAAD(space: id, collection: envelope.collection, id: envelope.id)),
+                       let plaintext = keys.everyKey.lazy.compactMap({ try? SyncCrypto.open(.init(nonce: nonce, ciphertext: ciphertext), key: $0, aad: aad) }).first,
                        let payload = try? JSONValue.decode(plaintext), payload["deleted"]?.bool != true {
                         name = payload["name"]?.string
                         colour = payload["colour"]?.string
                     }
                 }
                 if name != nil || !page.more { break pages }
-                guard page.cursor > since else { throw SyncError.badResponse }
+                try limit.take(page, since: since)
                 since = page.cursor
             }
             result.append(SyncSpaceSummary(id: id, name: name ?? "Unnamed space", colour: colour, linkedElsewhere: elsewhere.contains(id)))
@@ -356,20 +518,36 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         link?.space = space
         engine = nil
         pendingState = nil
+        secrets?.oldIDKeys = nil
         try prepareEngine()
         save()
     }
 
     // MARK: First sync
 
+    /// The space's keys are being changed and this device can't help: it knows none of its records (section 3.5).
+    private func requireSettledSpace() throws {
+        if engine?.keys.dataKeyNext != nil { throw SyncError.rotationElsewhere }
+    }
+
+    /// The user confirmed no other device is left to finish the key change: every record that opens counts as known.
+    func finishAsOnlyDevice() async throws {
+        try await exclusive { try await finishRotation(trustsAll: true) }
+    }
+
     /// Downloads the whole space and works out what merging would do, without changing anything (spec 6.3).
     func prepareFirstSync() async throws -> SyncFirstSyncPlan {
         guard let client, client.token != nil, let engine else { throw SessionError.notSignedIn }
+        guard link?.accountVersion == 2 else { throw SyncError.needsUpgrade }
         let start = generation
+        try await refreshBundle()
+        try requireSettledSpace()
         let envelopes: [SyncAPI.Envelope], cursor: Int64
         (envelopes, cursor) = try await downloadAll(client, space: engine.space, start: start)
         var trial = SyncEngine(space: engine.space, keys: self.engine?.keys ?? engine.keys,
                                state: SyncSpaceState(device: engine.state.clock.device), deviceName: engine.deviceName)
+        try requireSettledSpace()
+        trial.adopt(trial.keys, oldIDKeys: [])
         var data = local.syncData
         let localVisits = Set(data.history.map(\.id)), localDays = data.settings.historyRetentionDays
         var skipped = 0, removedVisits = 0
@@ -380,18 +558,22 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
             await Task.yield()
             try check(start)
         }
+        trial.state.sharedMerged = true
         trial.capture(data)
         // A shorter retention in the space drops older local history here (spec 5.6): say how much.
         let cutoff = SyncEngine.retentionCutoff(data.settings)
         let pruned = cutoff.map { cutoff in data.history.filter { localVisits.contains($0.id) && SyncEngine.seconds($0.visited) < cutoff }.count } ?? 0
         var downloads: [String: Int] = [:]
         // Other devices' tabs and extensions are shown or offered, not added.
-        for envelope in envelopes where !envelope.deleted && envelope.collection != SyncEngine.tabs && envelope.collection != SyncEngine.extensions {
+        for envelope in envelopes where !envelope.deleted && ![SyncEngine.tabs, SyncEngine.extensions, SyncEngine.tabGroups].contains(envelope.collection) {
             downloads[envelope.collection, default: 0] += 1
         }
         return SyncFirstSyncPlan(envelopes: envelopes, cursor: cursor, uploads: trial.waitingCounts(data), downloads: downloads,
                                  skipped: skipped, removedVisits: removedVisits, prunedVisits: pruned,
-                                 retentionDays: data.settings.historyRetentionDays != localDays ? data.settings.historyRetentionDays : nil)
+                                 retentionDays: data.settings.historyRetentionDays != localDays ? data.settings.historyRetentionDays : nil,
+                                 addOns: data.extensions.map { mine in
+                                     trial.extensionSuggestions(installed: mine).filter { $0.kind == .firefox && $0.permissions != nil }.map(\.name)
+                                 })
     }
 
     /// Decrypts records off the main actor and returns them in chunks to apply one at a time, so a large history
@@ -418,17 +600,15 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     }
 
     private func downloadAll(_ client: SyncClient, space: String, start: Int) async throws -> ([SyncAPI.Envelope], Int64) {
-        var envelopes: [SyncAPI.Envelope] = [], since: Int64 = 0, bytes = 0
+        var envelopes: [SyncAPI.Envelope] = [], since: Int64 = 0, limit = SyncReadLimit()
         while true {
             let page = try await client.records(since: since, space: space)
             try check(start)
             try await noteBundleRevision(page.bundleRevision)
             try check(start)
+            try limit.take(page, since: since)
             envelopes += page.records
-            bytes += page.records.reduce(0) { $0 + ($1.ciphertext?.count ?? 0) }
-            guard envelopes.count <= Self.maxRecordsPerSync, bytes <= limits.accountBytes else { throw SyncError.tooMuchData }
             if !page.more { return (envelopes, page.cursor) }
-            guard page.cursor > since else { throw SyncError.badResponse }
             since = page.cursor
         }
     }
@@ -436,20 +616,34 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     // MARK: One at a time
 
     private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, turn: CheckedContinuation<Bool, Never>)] = []
 
     /// Runs syncs, first syncs, passphrase changes and device removals one after another, never interleaved at their
     /// awaits: each of them may change the keys (spec 3.5), and none may write back keys or state another replaced.
+    /// One that is cancelled while it waits stops waiting.
     private func exclusive<T>(_ body: () async throws -> T) async throws -> T {
         if busy {
-            await withCheckedContinuation { waiting.append($0) }
+            let id = UUID()
+            let mine = await withTaskCancellationHandler {
+                await withCheckedContinuation { turn in
+                    if Task.isCancelled { turn.resume(returning: false) } else { waiting.append((id, turn)) }
+                }
+            } onCancel: {
+                Task { @MainActor in self.stopWaiting(id) }
+            }
+            guard mine else { throw SyncError.cancelled }
         } else {
             busy = true
         }
         defer {
-            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+            if waiting.isEmpty { busy = false } else { waiting.removeFirst().turn.resume(returning: true) }
         }
         return try await body()
+    }
+
+    private func stopWaiting(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).turn.resume(returning: false)
     }
 
     /// Merges as planned (against the local data as it is now), then syncs.
@@ -461,6 +655,7 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         guard var engine else { throw SessionError.notSignedIn }
         let start = generation
         engine.state = SyncSpaceState(device: engine.state.clock.device)
+        engine.adopt(engine.keys, oldIDKeys: [])
         var skipped = 0
         // Each chunk is applied against the local data as it is then, so nothing done meanwhile is lost.
         for chunk in try await openInChunks(plan.envelopes, keys: engine.keys, space: engine.space, start: start) {
@@ -474,12 +669,16 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
             await Task.yield()
             try check(start)
         }
+        engine.state.sharedMerged = true
         engine.capture(local.syncData)
         engine.state.cursor = plan.cursor
         engine.state.merged = true
+        engine.state.joined = SyncClock.currentMillis()
+        engine.state.extensionsConfirmed = plan.addOns != nil
+        engine.state.resynced = SyncEngine.keyDigest(engine.keys.dataKey)
         lastSkipped = skipped
         // Only the state is this merge's: the keys are whatever the session has now (a bundle adopted meanwhile).
-        if let current = self.engine?.keys { engine.keys = current }
+        if let current = self.engine?.keys { engine.adopt(current, oldIDKeys: secrets?.oldIDKeys ?? []) }
         self.engine = engine
         save()
         try await performSync()
@@ -501,17 +700,44 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         save()
     }
 
+    /// The local data as the last page of the sync under way left it: with nothing changed since, there is nothing to
+    /// stamp before the next page. (Everything is stamped again before uploading.)
+    private var applied: SyncLocalData?
+
+    /// Late history removals the user answered, by stamp, and those of them the user refused.
+    private var answeredRemovals: Set<String> = [], keptRemovals: Set<String> = []
+
+    /// The user's answer to a `SyncLateRemoval`; the next sync goes on with it.
+    func answer(_ removal: SyncLateRemoval, keep: Bool) {
+        answeredRemovals.formUnion(removal.stamps)
+        guard keep else { return }
+        keptRemovals.formUnion(removal.stamps)
+        // Another device may have deleted these visits already: they go on as new ones (spec 5.6).
+        var data = local.syncData, old: Set<UUID> = []
+        for index in data.history.indices where removal.ids.contains(data.history[index].id) {
+            old.insert(data.history[index].id)
+            data.history[index].id = UUID()
+        }
+        guard !old.isEmpty else { return }
+        engine?.historyDeleted(old)
+        local.applySyncData(data)
+        engine?.historyAdded()
+        save()
+    }
+
     /// Applies a page of records to the local data. Nothing waits between reading the local data and applying to it,
     /// so nothing the user does meanwhile is lost.
     private func apply(_ records: [SyncEngine.Opened]) -> SyncEngine.ApplyResult? {
-        captureLocalChanges()
+        if applied == nil || applied != local.syncData { captureLocalChanges() }
         guard engine != nil else { return nil }
         var data = local.syncData
-        guard let result = engine?.apply(records, to: &data) else { return nil }
+        guard let result = engine?.apply(records, to: &data, keepingHistoryFrom: keptRemovals) else { return nil }
         if result.changedLocal {
+            appliedUnsaved = true
             local.applySyncData(data)
             engine?.settle(result.accepted, applied: data, actual: local.syncData)
         }
+        applied = local.syncData
         return result
     }
 
@@ -522,17 +748,53 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         try await exclusive { try await performSync() }
     }
 
+    /// This device still has to read the whole space after a key rotation, and send what was lost in it (section 3.5, step 5).
+    private var owesResync: Bool {
+        guard let engine, engine.keys.version == 2, engine.keys.dataKeyNext == nil else { return false }
+        return engine.state.resynced != SyncEngine.keyDigest(engine.keys.dataKey)
+    }
+
     @discardableResult
     private func performSync() async throws -> Report {
+        var total = Report()
+        for _ in 0..<5 {
+            let report: Report
+            do { report = try await syncOnce() } catch SyncError.staleBundle {
+                // The keys changed while sending (a rotation, spec 3.5): read them again, then go on.
+                try await refreshBundle()
+                continue
+            }
+            total.received += report.received
+            total.sent += report.sent
+            total.skipped = report.skipped
+            if !owesResync { return total }
+        }
+        throw SyncError.staleBundle
+    }
+
+    /// When a record was refused for its stamp, by both clocks: a jump of the wall clock means it was wrong.
+    private var refusedFuture: (wall: Date, steady: ContinuousClock.Instant)?
+
+    private var futureResyncDue: Bool {
+        if let since = state?.futureResync, Date().timeIntervalSince(since) > 86_400 { return true }
+        guard let refusedFuture else { return false }
+        let steady = ContinuousClock.now - refusedFuture.steady
+        return Date().timeIntervalSince(refusedFuture.wall) - Double(steady.components.seconds) > 3600
+    }
+
+    private func syncOnce() async throws -> Report {
         guard let client, client.token != nil, let space = engine?.space, let state = engine?.state else {
             throw SessionError.notSignedIn
         }
         let start = generation
         var report = Report()
         captureLocalChanges()
-        var full = state.lastSync.map { Date().timeIntervalSince($0) > 180 * 86_400 } ?? false
+        var full = (state.lastSync.map { Date().timeIntervalSince($0) > 180 * 86_400 } ?? false) || owesResync || futureResyncDue
         var since = full ? 0 : state.cursor
-        var seen: Set<String> = [], count = 0, bytes = 0
+        var seen: Set<String> = [], limit = SyncReadLimit(), fromFuture = 0
+        let resynced = engine.flatMap { $0.keys.dataKeyNext == nil ? SyncEngine.keyDigest($0.keys.dataKey) : nil }, owed = owesResync
+        applied = nil
+        defer { applied = nil }
         while true {
             let page = try await client.records(since: since, space: space)
             try check(start)
@@ -545,21 +807,40 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
                 seen = []
                 continue
             }
-            count += page.records.count
-            bytes += page.records.reduce(0) { $0 + ($1.ciphertext?.count ?? 0) }
-            guard count <= Self.maxRecordsPerSync, bytes <= limits.accountBytes else { throw SyncError.tooMuchData }
+            try limit.take(page, since: since)
             let opened = await open(page.records)
             try check(start)
+            // The sync stops here, with this page unread, until the user has answered.
+            if let late = engine?.lateHistoryRemoval(opened, from: local.syncData.history, answered: answeredRemovals) { throw late }
             guard let result = apply(opened) else { throw SyncError.cancelled }
             report.received += result.applied
             report.skipped += result.skipped
-            if full { for envelope in page.records { seen.insert(SyncSpaceState.key(envelope.collection, envelope.id)) } }
-            if page.more, page.cursor <= since { throw SyncError.badResponse }
+            fromFuture += result.fromFuture
+            if full {
+                // An id that holds nothing, or something this device refuses, counts as absent.
+                for record in opened where record.envelope.space == space && SyncEngine.collections.contains(record.envelope.collection)
+                    && engine?.counts(record) == true {
+                    seen.insert(SyncSpaceState.key(record.envelope.collection, record.envelope.id))
+                }
+            }
             since = page.cursor
             if !page.more { break }
         }
         // What the server lacks is sent again; nothing here is dropped for it (spec 7.7).
-        if full { engine?.reconcile(seen: seen) }
+        if full, engine?.keys.dataKeyNext == nil {
+            engine?.reconcile(seen: seen, afterRotation: owed)
+            // Only if the keys are still the ones it was read with.
+            if let resynced, engine?.keys.version == 2, engine.map({ SyncEngine.keyDigest($0.keys.dataKey) }) == resynced { engine?.state.resynced = resynced }
+        }
+        if fromFuture > 0 {
+            if engine?.state.futureResync == nil || full { engine?.state.futureResync = Date() }
+            if refusedFuture == nil || full { refusedFuture = (Date(), .now) }
+        } else if full {
+            engine?.state.futureResync = nil
+            refusedFuture = nil
+        }
+        // This device's pinned tabs and groups were matched with the space's while it was read (section 5.12).
+        if engine?.keys.version == 2, engine?.keys.dataKeyNext == nil, local.syncData.shared != nil { engine?.state.sharedMerged = true }
         // With every record applied, the retention setting is the space's (spec 5.6).
         let cutoff = engine?.spaceRetentionCutoff()
         engine?.pruneHistory(olderThan: cutoff)
@@ -575,17 +856,14 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
             maintenanceError = error
             syncLog.error("Key rotation will be tried again: \((error as? SyncError)?.logDescription ?? error.localizedDescription, privacy: .public)")
         }
-        do {
-            report.sent = try await upload(client, start: start)
-        } catch SyncError.staleBundle {
-            // The keys changed while sending (a rotation, spec 3.5): read them again and send what is left.
-            try check(start)
-            try await refreshBundle()
-            report.sent = try await upload(client, start: start)
-        }
+        // A rotation has just finished: the whole space is read again before anything is sent (section 3.5, step 4).
+        if owesResync { return report }
+        report.sent = try await upload(client, start: start)
         try check(start)
         engine?.state.lastSync = Date()
+        if engine?.keys.dataKeyNext == nil { engine?.state.lastSettled = Self.nowMillis }
         lastSkipped = report.skipped
+        overLimit = engine?.overLimit(local.syncData) ?? 0
         save()
         if let maintenanceError { throw maintenanceError }
         return report
@@ -675,7 +953,8 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
                 try check(start)
             }
             let posted = Set(envelopes.map(\.id))
-            let uploaded = payloads.filter { posted.contains($0.id.uuidString.lowercased()) }.map { (id: $0.id, visited: $0.visited) }
+            let uploaded = payloads.filter { posted.contains($0.id.uuidString.lowercased()) }
+                .map { (id: $0.id, visited: $0.visited, digest: SyncCrypto.shortDigest($0.payload.canonicalData)) }
             engine?.visitsUploaded(uploaded)
             // A visit deleted here while it was on its way is deleted again.
             let still = Set(local.syncData.history.map(\.id))
@@ -706,7 +985,12 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         do {
             bundle = try openBundle(wrapped, masterKey: masterKey)
         } catch SyncError.wrongPassphrase {
-            throw SyncError.damagedBundle
+            // A passphrase change whose answer never came did reach the server.
+            guard let next = secrets?.next, let changed = try? openBundle(wrapped, masterKey: next.masterKey) else { throw SyncError.damagedBundle }
+            secrets?.masterKey = next.masterKey
+            secrets?.next = nil
+            link?.salt = next.salt
+            bundle = changed
         }
         try adopt(bundle, revision: wrapped.revision ?? 0)
     }
@@ -715,11 +999,12 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     /// the newest this device has seen (spec 3.2).
     private func openBundle(_ wrapped: SyncAPI.Bundle, masterKey: Data) throws -> SyncBundle {
         if let known = link?.bundleRevision, (wrapped.revision ?? 0) < known { throw SyncError.bundleRollback }
-        return try SyncBundle.open(wrapped, masterKey: masterKey)
+        return try SyncBundle.open(wrapped, masterKey: masterKey, version: link?.accountVersion ?? 2)
     }
 
     /// Keeps a bundle the server has stored as `revision`, and uses its keys from now on.
     private func adopt(_ bundle: SyncBundle, revision: Int64) throws {
+        if let secrets { self.secrets?.oldIDKeys = Self.oldIDKeys(secrets, space: link?.space, now: bundle) }
         secrets?.bundle = bundle.plaintext
         link?.bundleRevision = revision
         try storeSecrets()
@@ -745,35 +1030,40 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     private func performPassphraseChange(current: String, new: String) async throws {
         guard let client, client.token != nil, let username = link?.username, let device = link?.deviceID else { throw SessionError.notSignedIn }
         guard new.precomposedStringWithCanonicalMapping.count >= SyncCrypto.minimumPassphraseLength else { throw SessionError.weakPassphrase }
+        guard link?.accountVersion == 2, secrets != nil else { throw SyncError.needsUpgrade }
         let start = generation
-        let kdf = try await client.prelogin(username: username)
-        guard SyncCrypto.acceptable(memoryKiB: kdf.memory, iterations: kdf.iterations, salt: kdf.salt) else {
-            throw SyncCrypto.CryptoError.unsupportedParameters
-        }
-        let old = try await Self.derive(current, salt: kdf.salt, memory: kdf.memory, iterations: kdf.iterations)
+        if secrets?.next != nil { try await refreshBundle() }
+        guard let known = secrets?.masterKey else { throw SessionError.notSignedIn }
         let wrapped = try await client.bundle()
         try check(start)
-        var bundle = try openBundle(wrapped, masterKey: old.masterKey)
-        let salt = SyncCrypto.random(SyncCrypto.saltBytes)
-        let keys = try await Self.derive(new, salt: salt, memory: SyncCrypto.defaultMemoryKiB, iterations: SyncCrypto.defaultIterations)
+        var bundle = try openBundle(wrapped, masterKey: known)
+        let kdf = Self.newKDF()
+        let keys = try await Self.derive(username, new, kdf)
         try check(start)
-        bundle.startRotation(device: device, now: Self.nowMillis)
+        bundle.startRotation(device: device, linked: link?.space, now: Self.nowMillis)
         let next = (wrapped.revision ?? 0) + 1
+        let sealed = try bundle.seal(masterKey: keys.masterKey, revision: next)
+        secrets?.next = .init(masterKey: keys.masterKey, salt: kdf.salt)
+        try storeSecrets()
         let revision: Int64
         do {
-            revision = try await client.changePassphrase(.init(
-                authKey: old.authKey, newAuthKey: keys.authKey,
-                kdf: .init(salt: salt, memory: SyncCrypto.defaultMemoryKiB, iterations: SyncCrypto.defaultIterations),
-                bundle: try bundle.seal(masterKey: keys.masterKey, revision: next)))
+            revision = try await client.changePassphrase(username: username, new: keys, kdf: kdf, bundle: sealed) { currentKDF in
+                let old = try await Self.derive(username, current, currentKDF)
+                try self.check(start)
+                guard old.masterKey == known else { throw SyncError.wrongPassphrase }
+                return old
+            }
         } catch SyncError.signedOut {
             throw SyncError.wrongPassphrase
         }
         try check(start)
         if revision != next { syncLog.error("The server stored the new key bundle under another revision") }
         secrets?.masterKey = keys.masterKey
+        secrets?.next = nil
+        link?.salt = kdf.salt
         try adopt(bundle, revision: revision)
         do {
-            try await finishRotations()
+            if isLinked, !needsFirstSync { try await performSync() }
         } catch SyncError.cancelled {
             throw SyncError.cancelled
         } catch {
@@ -796,12 +1086,24 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
     private func performDeviceRemoval(_ id: String) async throws {
         guard let client, client.token != nil else { throw SessionError.notSignedIn }
         let start = generation
-        try await client.removeDevice(id)
-        try check(start)
-        engine?.deleteTabs(ofDevice: id)
+        // Noted first: if the answer is lost, the keys still change.
+        let pending = link?.rotationPending
         link?.rotationPending = true
         save()
-        try await rotateKeys()
+        do { try await client.removeDevice(id) } catch SyncError.server(let status, let code, let message, let retry) where status < 500 {
+            // The server refused, so the device is still there.
+            try check(start)
+            link?.rotationPending = pending
+            save()
+            throw SyncError.server(status: status, code: code, message: message, retryAfter: retry)
+        }
+        try check(start)
+        engine?.deleteTabs(ofDevice: id)
+        save()
+        // Version 1's rotation leaves too much behind: the account's move to version 2 starts a full one.
+        guard link?.accountVersion == 2 else { return }
+        try await beginRotation()
+        if isLinked, !needsFirstSync { try await performSync() }
     }
 
     // MARK: Key rotation (spec 3.5)
@@ -812,21 +1114,13 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
 
     /// Before each sync's uploads: a rotation still to start (a device was removed), or one to finish.
     private func maintainKeys(start: Int) async throws {
-        if link?.rotationPending == true {
-            try await rotateKeys()
-        } else {
-            try await finishRotations()
-        }
+        guard link?.accountVersion == 2 else { return }
+        if link?.rotationPending == true { try await beginRotation() }
+        try await finishRotation()
         try check(start)
     }
 
-    /// Step 1, then the rest: every space gets a new data key.
-    private func rotateKeys() async throws {
-        try await beginRotation()
-        try await finishRotations()
-    }
-
-    /// Step 1 alone: a fresh `dataKeyNext` for every space, giving up any rotation under way (spec 3.5).
+    /// Step 1 alone: fresh keys for every space, giving up any rotation under way (spec 3.5).
     func beginRotation() async throws {
         guard let client, client.token != nil, let masterKey = secrets?.masterKey, let device = link?.deviceID else {
             throw SessionError.notSignedIn
@@ -837,7 +1131,7 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         for _ in 0..<5 {
             try check(start)
             var bundle = try openBundle(current, masterKey: masterKey)
-            guard bundle.startRotation(device: device, now: Self.nowMillis) else { started = true; break }
+            guard bundle.startRotation(device: device, linked: link?.space, now: Self.nowMillis) else { started = true; break }
             let revision = (current.revision ?? 0) + 1
             do {
                 _ = try await client.putBundle(try bundle.seal(masterKey: masterKey, revision: revision))
@@ -854,13 +1148,21 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         save()
     }
 
-    /// Steps 2 and 3 for every space this device should finish (its own rotations, or others' that stalled): records
-    /// still sealed with the old key are sealed again with the new one, then the new key replaces the old. Safe to
-    /// repeat, and to run on two devices at once.
-    private func finishRotations() async throws {
-        guard !rotating, let client, client.token != nil, let masterKey = secrets?.masterKey, let device = link?.deviceID,
-              let known = secrets.flatMap({ try? SyncBundle(plaintext: $0.bundle) }),
-              !known.rotationsToFinish(device: device, now: Self.nowMillis).isEmpty else { return }
+    /// Steps 2 and 3 for this profile's space, when this device should do them (its own rotation, or another's that stalled):
+    /// the records this device knows are sealed again with the new keys, then those replace the old. Safe to repeat, and to run
+    /// on two devices at once. `trustsAll`: the user said no other device is left.
+    private func finishRotation(trustsAll: Bool = false) async throws {
+        guard !rotating, let client, client.token != nil, let masterKey = secrets?.masterKey, let device = link?.deviceID, let space = link?.space,
+              link?.accountVersion == 2 else { return }
+        /// A device that hadn't joined before the rotation started knows no records, and would empty the space.
+        func isMine(_ bundle: SyncBundle) -> Bool {
+            guard let started = bundle.rotationStarted(space) else { return false }
+            if trustsAll { return true }
+            guard let state = engine?.state, state.merged == true, (state.joined ?? 0) < started else { return false }
+            let settled = state.lastSettled ?? state.lastSync.map { Int64($0.timeIntervalSince1970 * 1000) }
+            return bundle.shouldFinishRotation(of: space, device: device, lastSettled: settled, now: Self.nowMillis)
+        }
+        guard let known = secrets.flatMap({ try? SyncBundle(plaintext: $0.bundle) }), isMine(known) else { return }
         rotating = true
         defer { rotating = false }
         let start = generation
@@ -868,79 +1170,123 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         let info = try await client.info()
         try check(start)
         limits = info.limits
-        /// The key each space's records were sealed again with.
-        var done: [String: Data] = [:]
-        attempts: for _ in 0..<8 {
+        /// The key the space's records were sealed again with.
+        var done: Data?
+        for _ in 0..<8 {
             let wrapped = try await client.bundle()
             try check(start)
             let bundle = try openBundle(wrapped, masterKey: masterKey)
             let revision = wrapped.revision ?? 0
             if revision > (link?.bundleRevision ?? 0) { try adopt(bundle, revision: revision) }
-            let spaces = bundle.rotationsToFinish(device: device, now: Self.nowMillis)
-            guard !spaces.isEmpty else { return }
-            let keys = bundle.spaces
-            for space in spaces {
-                guard let spaceKeys = keys[space], let next = spaceKeys.dataKeyNext, done[space] != next else { continue }
+            guard isMine(bundle), let keys = bundle.spaces[space], let next = keys.dataKeyNext else { return }
+            if done != next {
                 do {
-                    try await reencrypt(space, keys: spaceKeys, bundleRevision: revision, start: start)
+                    try await sealAgain(space, keys: keys, bundleRevision: revision, trustsAll: trustsAll, start: start)
                 } catch SyncError.staleBundle {
-                    continue attempts
+                    continue
                 }
-                done[space] = next
+                done = next
             }
             var finished = bundle
-            for space in spaces { if let next = done[space] { finished.finishRotation(space: space, next: next) } }
+            finished.finishRotation(space: space, next: next)
             do {
                 _ = try await client.putBundle(try finished.seal(masterKey: masterKey, revision: revision + 1))
                 try check(start)
                 try adopt(finished, revision: revision + 1)
-                syncLog.info("Finished rotating the data keys of \(spaces.count, privacy: .public) spaces")
+                syncLog.info("Finished rotating the space's keys")
+                return
             } catch SyncError.bundleConflict {
                 try check(start)
             }
         }
+        // Until the last step is stored, the old keys still open what is there: never pass that off as done.
+        throw SyncError.rotationUnfinished
     }
 
-    /// Step 2 for one space: reads every record and sends again, sealed with `dataKeyNext`, each that opens only with
-    /// another of the space's keys, on condition nobody wrote it since (`ifCursor`). Records sent again come back
-    /// later in the same read, done; so do ones other devices write meanwhile. A record larger than the server now
-    /// takes can't be sent again: it is skipped and logged, rather than stopping the rotation for every device.
-    private func reencrypt(_ space: String, keys: SyncSpaceKeys, bundleRevision: Int64, start: Int) async throws {
-        guard let client, keys.dataKeyNext != nil else { return }
-        var since: Int64 = 0, read = 0
+    /// Step 2 for the space: reads every record and sends again the ones this device knows, sealed with `dataKeyNext` under ids
+    /// from `idKeyNext`, on condition nobody wrote them since. Every other id gets a void record. Records sent again come back
+    /// later in the same read, done; so do ones other devices write meanwhile.
+    private func sealAgain(_ space: String, keys: SyncSpaceKeys, bundleRevision: Int64, trustsAll: Bool, start: Int) async throws {
+        guard let client, let knowledge = engine?.knowledge(history: local.syncData.history, trustsAll: trustsAll) else { return }
+        // Records sent again come back in the same read, so more of them are allowed; none are kept.
+        var since: Int64 = 0, limit = SyncReadLimit(maxRecords: SyncReadLimit.records * 4, maxBytes: nil)
         let batchLimit = max(1, limits.batchRecords), byteLimit = limits.batchBytes * 9 / 10, maxRecordBytes = limits.recordBytes
         while true {
             let page = try await client.records(since: since, space: space)
             try check(start)
             // The bundle changed since: what it says now decides what to do.
             guard page.bundleRevision == bundleRevision else { throw SyncError.staleBundle }
-            read += page.records.count
-            guard read <= Self.maxRecordsPerSync * 4 else { throw SyncError.tooMuchData }
+            try limit.take(page, since: since)
             let records = page.records
-            let (again, tooLarge) = await Task.detached(priority: .utility) {
-                SyncEngine.reseal(records, space: space, keys: keys, maxRecordBytes: maxRecordBytes)
+            let out = await Task.detached(priority: .utility) {
+                SyncEngine.reseal(records, space: space, keys: keys, knowledge: knowledge, maxRecordBytes: maxRecordBytes)
             }.value
             try check(start)
-            if tooLarge > 0 {
-                syncLog.error("Key rotation left \(tooLarge, privacy: .public) records larger than the server now takes under the old key")
-            }
+            if out.tooLarge > 0 { syncLog.error("Key rotation removed \(out.tooLarge, privacy: .public) records larger than the server now takes") }
+            if out.unknown > 0 { syncLog.info("Key rotation emptied \(out.unknown, privacy: .public) records this device didn't know") }
             var index = 0
-            while index < again.count {
+            while index < out.groups.count {
                 var batch: [SyncAPI.Envelope] = [], bytes = 0
-                while index < again.count, batch.count < batchLimit {
-                    let size = (again[index].ciphertext?.count ?? 0) * 4 / 3 + 256
-                    if !batch.isEmpty, bytes + size > byteLimit { break }
-                    batch.append(again[index])
+                while index < out.groups.count {
+                    let group = out.groups[index]
+                    let size = group.reduce(0) { $0 + ($1.ciphertext?.count ?? 0) * 4 / 3 + 256 }
+                    if !batch.isEmpty, batch.count + group.count > batchLimit || bytes + size > byteLimit { break }
+                    batch += group
                     bytes += size
                     index += 1
                 }
                 _ = try await client.post(batch, bundleRevision: bundleRevision)
                 try check(start)
             }
-            if !page.more { return }
-            guard page.cursor > since else { throw SyncError.badResponse }
+            for (name, record) in out.changed where engine?.state.known?[name]?.stamp == record.stamp { engine?.state.known?[name] = record }
+            if !page.more { save(); return }
             since = page.cursor
         }
+    }
+
+    #if DEBUG
+    /// For tests of rotations that started earlier.
+    func joinedLongAgo() { engine?.state.joined = 1 }
+    func readsAllAgain() { engine?.state.resynced = nil }
+    #endif
+
+    // MARK: Pinned tabs and groups
+
+    /// The space's pinned tabs and groups as they were last, for the windows at launch. Nil before they were first shared.
+    var savedSharedTabs: SharedTabsData? {
+        guard link?.accountVersion == 2, let state, state.sharedMerged == true else { return nil }
+        return SyncEngine(space: link?.space ?? "", keys: SyncSpaceKeys(dataKey: Data(), idKey: Data()), state: state).sharedFromState()
+    }
+
+    /// Whether a shared tab the account no longer has was kept open; nil if it wasn't deleted, or never known.
+    func sharedTabDeletion(_ id: UUID) -> Bool? {
+        guard let record = state?.records[SyncSpaceState.key(SyncEngine.sharedTabs, id.uuidString.lowercased())], record.deleted else { return nil }
+        return record.kept == true
+    }
+
+    // MARK: Installing add-ons (spec 5.10)
+
+    var extensionsConfirmed: Bool { state?.extensionsConfirmed == true }
+
+    var installsExtensions: Bool {
+        get { link?.installsExtensions ?? true }
+        set { link?.installsExtensions = newValue; save() }
+    }
+
+    /// Add-ons that couldn't be installed by themselves, by Firefox id.
+    var addOnTries: [String: SyncAddOnTry] { state?.addOnTries ?? [:] }
+
+    func noteAddOnTry(_ id: String, _ attempt: SyncAddOnTry?) {
+        engine?.state.setAddOnTry(id, attempt)
+        save()
+    }
+
+    /// A rotation of this space's keys isn't finished.
+    var isRotating: Bool { engine?.keys.dataKeyNext != nil }
+
+    func confirmExtensions() {
+        engine?.state.extensionsConfirmed = true
+        save()
     }
 
     // MARK: History, tabs and extensions
@@ -964,7 +1310,16 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         save()
     }
 
-    var otherDevices: [SyncRemoteDevice] { engine?.otherDevices() ?? [] }
+    /// Asked for after every sync, so worked out again only when a device's tabs changed.
+    var otherDevices: [SyncRemoteDevice] {
+        guard let engine else { return [] }
+        let versions = engine.remoteTabs().map { $0.id + " " + $0.changed }
+        if let remoteTabs, remoteTabs.versions == versions { return remoteTabs.devices }
+        let devices = engine.otherDevices()
+        remoteTabs = (versions, devices)
+        return devices
+    }
+    private var remoteTabs: (versions: [String], devices: [SyncRemoteDevice])?
 
     var extensionSuggestions: [SyncExtensionSuggestion] {
         guard let engine, !needsFirstSync else { return [] }
@@ -978,9 +1333,14 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
 
     /// Spec 8: leaves local data as it is and forgets the link, token and keys. Signs this device out first.
     /// Anything still waiting on the network finds the generation changed and writes nothing back.
-    func turnOff() async {
+    func turnOff() async { await leave()() }
+
+    /// Turn Off's part on this device, at once and whatever the server does. Returns what is left: telling the server.
+    func leave() -> @MainActor () async -> Void {
         generation += 1
-        let client = self.client
+        cachedClient?.cancelRequests()
+        // Not the client whose requests were just cancelled.
+        let client = self.client.map { $0.with(token: $0.token) }
         // This device's open tabs leave the space with it (spec 5.7).
         let tabs = engine.flatMap { engine -> SyncAPI.Envelope? in
             var engine = engine
@@ -994,7 +1354,8 @@ struct SyncSpaceSummary: Identifiable, Equatable, Sendable {
         link = nil
         cachedClient = nil
         save()
-        if let client, client.token != nil {
+        return {
+            guard let client, client.token != nil else { return }
             if let tabs { _ = try? await client.post([tabs], bundleRevision: revision) }
             try? await client.signOut()
         }

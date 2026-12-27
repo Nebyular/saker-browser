@@ -14,12 +14,12 @@ public sealed partial class MainWindow
     {
         if(closing||!ReferenceEquals(profile,owner))return;
         var reviewedEngines=owner.SearchEngines;var reviewedSettings=owner.Settings;
-        var body=Form();body.Children.Add(Label("Imported custom engines are saved definitions with unverified source integrity. Choose one in Settings to use it. Fixed endpoint parameters may contain personal tokens. Keyword text is metadata; shortcut dispatch is not enabled."));
+        var body=Form();body.Children.Add(Label("These search engines came from another browser, and Saker can't check that they weren't changed there. To use one, choose it in Settings. Its address may contain personal details, such as an account token. Keywords are shown for reference and don't work in the address bar."));
         var list=new ComboBox{Header="Inspect custom engine",HorizontalAlignment=HorizontalAlignment.Stretch};
         var details=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true};
         var advancedText=new TextBlock{TextWrapping=TextWrapping.Wrap,IsTextSelectionEnabled=true};
         var advanced=new Expander{Header="Advanced provenance",IsExpanded=false,HorizontalAlignment=HorizontalAlignment.Stretch,Content=new ScrollViewer{Content=advancedText,MaxHeight=220,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
-        var reset=new CheckBox{Content="Set search provider to None when removing the selected engine",IsChecked=false,Visibility=Visibility.Collapsed};
+        var reset=new CheckBox{Content="If I remove the search engine I'm using, set the search provider to None",IsChecked=false,Visibility=Visibility.Collapsed};
         var remove=new Button{Content="Remove this engine",IsEnabled=false};var retry=new Button{Content="Retry saving",Visibility=Visibility.Collapsed};var status=Label("");
         body.Children.Add(list);body.Children.Add(new ScrollViewer{Content=details,MaxHeight=240,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});body.Children.Add(advanced);body.Children.Add(reset);body.Children.Add(remove);body.Children.Add(retry);body.Children.Add(status);
         var dialog=new ContentDialog{Title="Custom search engines",Content=body,CloseButtonText="Close",DefaultButton=ContentDialogButton.Close};
@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         void Inspect(){
             reset.IsChecked=false;
             advanced.IsExpanded=false;
-            if(list.SelectedItem is not ComboBoxItem{Tag:CustomSearchEngineRecord r}){details.Text="No custom engines. Import a selected closed Web Data160 snapshot through Import browser data.";advanced.Visibility=Visibility.Collapsed;reset.Visibility=Visibility.Collapsed;Buttons();return;}
+            if(list.SelectedItem is not ComboBoxItem{Tag:CustomSearchEngineRecord r}){details.Text="No custom search engines. To add some, close Chrome or Edge, then choose its Web Data file in Import browser data.";advanced.Visibility=Visibility.Collapsed;reset.Visibility=Visibility.Collapsed;Buttons();return;}
             details.Text=r.Definition.Name+"\nKeyword: "+r.Definition.Keyword+"\nAuthority: "+SearchTemplate.Authority(r.Definition.Template)+"\nHTTPS GET / UTF-8\nEndpoint: "+r.Definition.Template+"\nSource: unverified Chromium plaintext\nImported: "+r.ImportedUtc.ToString("u");
             advanced.Visibility=Visibility.Visible;
             advancedText.Text="Destination ID: "+r.Id+"\nDefinition SHA256: "+r.DefinitionSHA256+"\n\n"+string.Join("\n\n",r.Sources.Select(s=>$"{s.DeclaredBrowser}\n{s.FileName} / schema{s.SchemaVersion} / row{s.RowId}\nSource name: {s.SourceName}\nSource SHA256: {s.SHA256}\nSource bytes: {s.Bytes}; file identity: {s.FileIdentity}\nSource modified: {s.LastWriteUtc:u}\nCaptured: {s.CapturedUtc:u}\nClosed WAL-header normalization: {s.ClosedWalHeaderNormalized}\nChromium source revision: {s.ChromiumRevision}\nIntegrity: {s.Integrity}"));
@@ -43,14 +43,14 @@ public sealed partial class MainWindow
             busy=true;Buttons();bool committed=false;
             try{
                 if(!Alive())return;owner.RemoveSearchEngine(r.Id,reviewedEngines,reviewedSettings,reset.IsChecked==true);committed=true;unsaved=true;status.Text="Removed from this profile; saving…";await owner.FlushAsync();
-                if(Alive()){unsaved=false;Refresh();status.Text="Removed and saved. The source snapshot was left unchanged.";}
-            }catch(Exception e){if(Alive())status.Text=(committed?"Removal was applied, but saving failed. Retry saving. ":"")+e.Message;}
+                if(Alive()){unsaved=false;Refresh();status.Text="Removed and saved. The file it was imported from isn't changed.";}
+            }catch(Exception e){if(Alive())status.Text=(committed?"Removed, but this couldn't be saved. Try saving again. ":"")+e.Message;}
             finally{if(Alive()){busy=false;Buttons();}}
         };
         retry.Click+=async(_,_)=>{
             if(busy||!unsaved)return;busy=true;Buttons();
             try{await owner.FlushAsync();if(Alive()){unsaved=false;Refresh();status.Text="Removal saved.";}}
-            catch(Exception e){if(Alive())status.Text="The removal remains applied, but saving failed: "+e.Message;}
+            catch(Exception e){if(Alive())status.Text="Removed, but this still couldn't be saved: "+e.Message;}
             finally{if(Alive()){busy=false;Buttons();}}
         };
         Refresh();await ShowAppDialogAsync(dialog);

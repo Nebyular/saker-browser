@@ -37,7 +37,21 @@ internal sealed partial class ExtensionFrameRuntimeEventsHost
     private readonly Queue<ExtensionFramePortKey> closedPorts=[];
     private bool pumpingTerminals;
     internal bool SupportsPorts=>portNative!=null && portRouter!=null;
-    private bool DeliverySpace(Participant participant)=>deliveries.Count+portDeliveries.Count<128
+    // A finished delivery keeps its slot but not its owner, so the owner of each
+    // document is kept here. Every delivery passes DeliverySpace first.
+    private readonly Dictionary<(ulong Attachment,ulong Endpoint),string> deliveryOwners=[];
+    private bool DeliverySpace(Participant participant)
+    {
+        var id=participant.Source.Package.Id;
+        if(deliveryOwners.Count>=256){
+            var used=deliveries.Values.Select(value=>(value.Attachment,value.Endpoint)).Concat(portDeliveries.Select(value=>(value.Attachment,value.Endpoint))).ToHashSet();
+            foreach(var key in deliveryOwners.Keys.Where(key=>!used.Contains(key)).ToArray())deliveryOwners.Remove(key);
+        }
+        deliveryOwners[(participant.Attachment,participant.Endpoint)]=id;
+        return deliveries.Values.Count(value=>deliveryOwners.GetValueOrDefault((value.Attachment,value.Endpoint))==id)+portDeliveries.Count(value=>deliveryOwners.GetValueOrDefault((value.Attachment,value.Endpoint))==id)<ExtensionFrameRuntimeHost.MaximumRequestsPerExtension
+            && DocumentDeliverySpace(participant);
+    }
+    private bool DocumentDeliverySpace(Participant participant)=>deliveries.Count+portDeliveries.Count<128
         && deliveries.Values.Count(value=>value.Attachment==participant.Attachment && value.Endpoint==participant.Endpoint)+portDeliveries.Count(value=>value.Attachment==participant.Attachment && value.Endpoint==participant.Endpoint)<16;
     // Cached selection is only a routing hint inside root sync IPC. Actual
     // targets/Current/native Open are selected on the later queued UI turn.
@@ -134,8 +148,15 @@ internal sealed partial class ExtensionFrameRuntimeEventsHost
         }else throw new ArgumentException("Unknown Port operation.");
         if(begin==null){if(port!=null)ClosePort(port,false,"Extension Port operation is unavailable.");native.Complete(work.Document,work.Operation,false,"Extension Port operation is unavailable.");return;}
         var keyControl=(participant.Attachment,participant.Endpoint,work.Operation);
-        if(portControls.Count>=128 || portControls.Keys.Count(value=>value.Attachment==participant.Attachment && value.Endpoint==participant.Endpoint)>=16 || portControls.ContainsKey(keyControl)){
+        var package=participant.Source.Package.Id;
+        if(portControls.Values.Count(value=>value.Participant.Source.Package.Id==package)>=ExtensionFrameRuntimeHost.MaximumRequestsPerExtension || portControls.Keys.Count(value=>value.Attachment==participant.Attachment && value.Endpoint==participant.Endpoint)>=16 || portControls.ContainsKey(keyControl)){
             if(port!=null)ClosePort(port,true,"Too many extension Port operations.");native.Complete(work.Document,work.Operation,false,"Too many extension Port operations.");return;
+        }
+        if(portControls.Count>=128){
+            // Other extensions filled the table. Refuse this operation only; an
+            // open Port stays open, and a connection that failed has none.
+            if(work.Kind==2 && port!=null)ClosePort(port,true,"Too many extension Port operations.");
+            native.Complete(work.Document,work.Operation,false,"Too many extension Port operations.");return;
         }
         core.RetainDocument(work.Document);var control=new PortControl(participant,work.Operation,port,work.Kind);portControls.Add(keyControl,control);
         try{_=AwaitControl(control,begin());}catch{FinishControl(control,ExtensionFramePortReply.Failed("Extension Port operation failed."));}Schedule();

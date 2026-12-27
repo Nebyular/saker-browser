@@ -13,6 +13,20 @@ enum NativeMessaging {
     static let toHostLimit = 64 << 20
     /// Hosts one Saker may have running at once.
     static let sessionLimit = 16
+    /// Of those, hosts one extension may have running or starting, so none can keep the others from their apps.
+    static let extensionSessionLimit = 8
+    /// Bytes from one host that Saker hasn't handled yet before the helper stops reading from it. The host then waits.
+    static let pendingFromHostLimit = 4 << 20
+
+    /// Why another host can't start for `extensionID`, given the extension of each one running or starting; nil if it can.
+    static func refusal(forExtension extensionID: String, running: [String]) -> String? {
+        if running.count >= sessionLimit { return "Too many hosts are running." }
+        return running.count { $0 == extensionID } >= extensionSessionLimit ? "This extension has too many hosts running." : nil
+    }
+
+    /// One answer (Firefox's) for a host that is missing, badly registered, or doesn't allow the extension, so an
+    /// extension can't find out which apps are installed.
+    static func unavailable(_ host: String) -> String { "No such native application \(host)" }
 
     /// A host name as Chromium and Firefox allow it: lowercase letters, digits and underscores, in dot-separated parts.
     static func isValidHostName(_ name: String) -> Bool {
@@ -97,6 +111,7 @@ enum NativeMessaging {
 
 /// What the helper tells Saker.
 @objc protocol NativeMessagingClient {
-    func receive(_ message: Data, session: String)
+    /// Replies once Saker has handled the message, so a host can't send faster than that for long.
+    func receive(_ message: Data, session: String, reply: @escaping @Sendable () -> Void)
     func closed(session: String, reason: String?)
 }

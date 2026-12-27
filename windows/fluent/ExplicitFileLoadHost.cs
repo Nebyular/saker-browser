@@ -79,7 +79,7 @@ internal sealed partial class WebKitHost
     private void BrowserFileNavigationRejected(EngineTab tab)
     {
         tab.Loading=false;tab.Stopped=true;tab.Editing=false;tab.FailedUrl="";
-        tab.Error="This navigation could not be reopened securely. To open a local file, enter its address or choose Open file.";
+        tab.Error="This page couldn't be reopened safely. To open a file on this PC, enter its address or choose Open file.";
         changed(tab);
     }
 }

@@ -16,6 +16,12 @@ struct ExtensionToolbar: View {
         !ProfileStore.shared.settings.unpinnedExtensions.contains(context.uniqueIdentifier)
     }
 
+    /// The address bar's width in a window this wide. It sits in the middle, so the wider side counts twice.
+    nonisolated static func addressWidth(window: CGFloat, extensions: Int, pinned: Int) -> CGFloat {
+        let buttons: CGFloat = 200 + (extensions > 0 ? 48 + 38 * CGFloat(pinned) : 0)
+        return min(640, max(240, window - 2 * max(buttons, 210) - 90))
+    }
+
     static func setPinned(_ context: WKWebExtensionContext, _ pinned: Bool) {
         var unpinned = ProfileStore.shared.settings.unpinnedExtensions.filter { $0 != context.uniqueIdentifier }
         if !pinned { unpinned.append(context.uniqueIdentifier) }
@@ -88,7 +94,7 @@ private struct ExtensionsMenuButton: View {
     }
 
     private func row(_ context: WKWebExtensionContext) -> some View {
-        let name = context.webExtension.displayName ?? "Extension"
+        let name = context.webExtension.shownName
         let icon = context.webExtension.icon(for: CGSize(width: 16, height: 16))
         let pinned = ExtensionToolbar.isPinned(context)
         return HStack(spacing: 8) {
@@ -147,7 +153,7 @@ private struct ExtensionButton: View {
 
     var body: some View {
         let action = context.action(for: tab)
-        let name = action?.label.isEmpty == false ? action!.label : (context.webExtension.displayName ?? "Extension")
+        let name = action?.label.isEmpty == false ? ExtensionName.clean(action!.label) : context.webExtension.shownName
         let icon = action?.icon(for: CGSize(width: 16, height: 16)) ?? context.webExtension.icon(for: CGSize(width: 16, height: 16))
         Button {
             ExtensionManager.shared.performAction(context)
@@ -273,7 +279,7 @@ struct ExtensionsSettings: View {
             } header: {
                 Text("Firefox extensions")
             } footer: {
-                Text("From addons.mozilla.org or a package file (.xpi). On an extension’s page on addons.mozilla.org, Saker offers Add to Saker: it downloads the package from Mozilla, checks it, and shows you its permissions before installing. These can talk to their desktop app, for example 1Password’s with the 1Password app. Ones listed on addons.mozilla.org update automatically; an update that asks for new access is shown to you first.")
+                Text("Add these from addons.mozilla.org or from a package file (.xpi). On an extension’s page on addons.mozilla.org, choose Add to Saker. Saker downloads the package from Mozilla, checks it and shows you its permissions before installing it. Extensions from addons.mozilla.org can talk to their desktop app, such as 1Password, and they update automatically. If an update asks for new access, Saker shows you first.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -283,8 +289,8 @@ struct ExtensionsSettings: View {
     }
 }
 
-/// Extensions the user has on other devices (Saker Sync, spec 5.10). Each is only offered: installing goes through the
-/// usual addons.mozilla.org download and permission review, and Safari ones through Turn On or the App Store.
+/// Extensions the user has on other devices that this one didn't install by itself (Saker Sync, spec 5.10), and why.
+/// Installing here goes through the usual download and permission review; Safari ones through Turn On or the App Store.
 private struct SyncedExtensionSuggestions: View {
     @Binding var busy: String?
     private var sync = SyncManager.shared
@@ -300,6 +306,7 @@ private struct SyncedExtensionSuggestions: View {
                         Text(suggestion.name)
                         Text(suggestion.kind == .firefox ? "Firefox extension from addons.mozilla.org" : "Safari web extension")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let problem = sync.addOnProblem(suggestion) { Text(problem).font(.caption).foregroundStyle(.orange) }
                     }
                     Spacer()
                     action(for: suggestion)
@@ -316,7 +323,7 @@ private struct SyncedExtensionSuggestions: View {
         } header: {
             Text("From your other devices")
         } footer: {
-            Text("Saker Sync lists the extensions you use on your other devices. Nothing is installed unless you choose it here, and you review its permissions first.")
+            Text("These are on your other devices but not on this Mac. You review an extension's permissions before it is installed from here. Safari extensions come from the App Store.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -362,6 +369,13 @@ struct ExtensionRow: View {
         if alert.runModal() == .alertFirstButtonReturn { manager.remove(item) }
     }
 
+    private func showSites(_ access: ExtensionAccess) {
+        let alert = NSAlert()
+        alert.messageText = "Websites “\(item.displayName)” can access"
+        alert.accessoryView = access.siteList
+        alert.runModal()
+    }
+
     var body: some View {
         let context = manager.context(for: item)
         let record = manager.record(for: item)
@@ -385,9 +399,17 @@ struct ExtensionRow: View {
                                                                   set: { manager.setPrivateWindows($0, for: item) }))
                     .font(.callout)
                     .accessibilityLabel("Allow \(item.displayName) in private windows")
-                Text("Website access: " + (ExtensionManager.describe(Set(context.currentPermissionMatchPatterns)).isEmpty
-                                           ? "none" : ExtensionManager.describe(Set(context.currentPermissionMatchPatterns))))
+                let access = ExtensionAccess(sites: Set(context.currentPermissionMatchPatterns.map(\.string)),
+                                             keyword: manager.approvedAccess(for: context)?.keyword)
+                Text("Website access: " + (access.sites.isEmpty ? "none" : access.siteSummary))
                     .font(.caption).foregroundStyle(.secondary)
+                if access.shortensSites {
+                    Button("Show All Websites…") { showSites(access) }
+                        .accessibilityLabel("Show all websites \(item.displayName) can access")
+                }
+                if let keyword = access.keyword {
+                    Text("Address-bar keyword: \(ExtensionName.clean(keyword))").font(.caption).foregroundStyle(.secondary)
+                }
                 if context.optionsPageURL != nil {
                     Button("Options…") {
                         Task { try? await manager.webExtensionController(manager.controller, openOptionsPageFor: context) }

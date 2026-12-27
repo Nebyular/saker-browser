@@ -73,6 +73,9 @@ internal static class ProtectedBrowserEntry
         // A wrapper child must agree with the wrapper's own native known-folder
         // derivation. Fail visibly on disagreement rather than redirect forever.
         if(admissionMatches && parsed.Profile!=null)Need(Same(parsed.Profile,profile),"Protected launcher profile context differs.");
+        // A private window has no profile. It passed every check above and only
+        // starts from a browser the launcher already admitted.
+        if(parsed.Private){Need(admissionMatches && parsed.Profile==null && parsed.ProfileId==null && !parsed.Restore,"Private window must be opened from Saker.");return false;}
         var ready=parsed.Profile!=null && Same(parsed.Profile,profile) && admissionMatches;
         var launchMode=version>=3?"--launch-current":"--launch";
         var launchIdentity=version>=3?identity:stage;
@@ -160,16 +163,16 @@ internal static class ProtectedBrowserEntry
     {
         var body=new StackPanel{Padding=new Thickness(24),Spacing=16,MaxWidth=640};
         body.Children.Add(new TextBlock{Text="The browser could not be opened",FontSize=24,TextWrapping=TextWrapping.Wrap});
-        body.Children.Add(new TextBlock{Text="Open the browser from its installed shortcut. Your saved profile has been preserved.",TextWrapping=TextWrapping.Wrap});
+        body.Children.Add(new TextBlock{Text="Open Saker from its shortcut. Your profile is safe.",TextWrapping=TextWrapping.Wrap});
         var result=new Window{Title=SakerBrand.Name,Content=body};
         var close=new Button{Content="Close"};close.Click+=(_,_)=>result.Close();body.Children.Add(close);
         return result;
     }
 
-    private sealed record OriginalArguments(string? Profile,string? Url,bool Restore,string? ProfileId);
+    private sealed record OriginalArguments(string? Profile,string? Url,bool Restore,string? ProfileId,bool Private);
     private static OriginalArguments ParseArguments(IEnumerable<string> values)
     {
-        string? profile=null,url=null,profileId=null;bool restore=false;
+        string? profile=null,url=null,profileId=null;bool restore=false,privateWindow=false;
         foreach(var value in values){
             if(value.StartsWith("--profile-directory=",StringComparison.Ordinal)){
                 Need(profile==null,"Duplicate profile argument.");profile=value["--profile-directory=".Length..];
@@ -177,6 +180,8 @@ internal static class ProtectedBrowserEntry
             }else if(value.StartsWith("--profile-id=",StringComparison.Ordinal)){
                 Need(profileId==null,"Duplicate profile identity.");profileId=value["--profile-id=".Length..];
                 Need(profileId.Length==32&&profileId.All(IsHex),"Canonical named profile identity required.");
+            }else if(value==PrivateWindowSettings.Argument){
+                Need(!privateWindow,"Duplicate private window argument.");privateWindow=true;
             }else if(value=="--restore-session-on-restart"){
                 Need(!restore,"Duplicate restart argument.");restore=true;
             }else{
@@ -185,7 +190,7 @@ internal static class ProtectedBrowserEntry
                 url=value;
             }
         }
-        return new(profile,url,restore,profileId);
+        return new(profile,url,restore,profileId,privateWindow);
     }
     private static JsonDocument ReadObject(byte[] bytes)
     {

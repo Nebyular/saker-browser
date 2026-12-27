@@ -66,7 +66,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private sealed record WebRequestFilter(WebRequestPattern[] Urls,string[]? Types,int? TabId,int? WindowId,bool Blocking,bool RequestHeaders=false,bool ResponseHeaders=false,bool AsyncBlocking=false)
     {
         internal bool Matches(WebRequestIntercept request)=>Urls.Any(pattern=>pattern.Matches(request.Url))
-            && (Types==null || Types.Contains(request.Type,StringComparer.Ordinal)) && (TabId==null || TabId==request.Tab.ExtensionTabId) && (WindowId==null || WindowId==1);
+            && (Types==null || Blocking && request.PublicResourceOwner.Length!=0 || Types.Contains(request.Type,StringComparer.Ordinal)) && (TabId==null || TabId==request.Tab.ExtensionTabId) && (WindowId==null || WindowId==1);
     }
     private sealed record WebRequestListener(Endpoint Sender,InstalledExtension Owner,string EventName,string Token,WebRequestFilter Filter,long Serial);
     private sealed record WebRequestInterest(string EventName,WebRequestFilter Filter);
@@ -366,6 +366,23 @@ internal sealed partial class ExtensionRuntimeCoordinator
         && webRequestIntercepts.TryGetValue(request.Key,out var current) && ReferenceEquals(current,request);
     private static bool StartupProtectedRequest(WebRequestIntercept request)=>!request.Tab.IsExtensionHost && request.PublicResourceOwner.Length==0 && !request.OwnPrivateResourcePage;
     private bool WebRequestProtectionCurrent(WebRequestIntercept request)=>request.HTTPAuthentication || !StartupProtectedRequest(request) || request.ProtectionReady && !startupProtection.IsPending && request.ProtectionRevision==startupProtection.Revision;
+    // One tab's requests cannot use up the table for other tabs.
+    private const int MaximumWebRequests=1024,WebRequestsPerTab=128;
+    private bool WebRequestSpace(EngineTab tab)=>webRequestIntercepts.Count<MaximumWebRequests && webRequestIntercepts.Values.Count(value=>ReferenceEquals(value.Tab,tab))<WebRequestsPerTab;
+    // Adapter frame numbers become the browser's own, as in the network events.
+    // The message names no native parent frame, so only a frame with a content
+    // script can be found; another parent keeps the adapter's number.
+    private (int Frame,int Parent) WebRequestFrames(EngineTab tab,JsonElement data,int frame,int parent)
+    {
+        if(frame!=0){
+            frame=PublicFrameId(tab,WebRequestDecimal(data,"nativeFrameId"),false);
+            if(frame<=0)throw new UnauthorizedAccessException("Invalid native request frame identity.");
+        }
+        if(parent>0)parent=endpoints.Values.FirstOrDefault(value=>value.Role=="content" && value.TabId==tab.ExtensionTabId && value.RendererFrameId==parent)?.BrowserFrameId??parent;
+        return(frame,parent);
+    }
+    // The context message has no proof of its sender: another web process can
+    // name this tab. The space limit keeps the damage to the named tab.
     private bool WebRequestNotification(string name,JsonElement data)
     {
         // V2 headers/body bytes arrive only through the actual UI-page broker.
@@ -399,19 +416,28 @@ internal sealed partial class ExtensionRuntimeCoordinator
             }
             var method=Text(metadata,"method");if(method.Length is <1 or >64 || method.Any(value=>!char.IsAsciiLetterOrDigit(value) && !"!#$%&'*+-.^_`|~".Contains(value)))throw new ArgumentException("Invalid native HTTP method.");
             diagnosticCategory="document-principal";
-            var document=Text(metadata,"documentUrl");var principal=ReadLegacyWebRequestPrincipal(metadata,document);
+            var document=Text(metadata,"documentUrl");string around;
+            // A frame that starts in its own process doesn't know the page
+            // around it. The browser's frame tree does.
+            var principal=(EffectiveUrl:"",InitialMainNavigation:false);
+            if(subframe && Text(metadata,"documentPrincipalState")=="unavailable" && Text(metadata,"effectiveDocumentUrl").Length==0 && WebKitHost.IsBlankDocument(document)
+                && (around=host.BlankFramePrincipal(tab,WebRequestDecimal(data,"nativeFrameId"))).Length!=0){principal.EffectiveUrl=around;document="";}
+            else principal=ReadLegacyWebRequestPrincipal(metadata,document);
             var requestId=Text(metadata,"requestId");if(requestId.Length is <1 or >128 || requestId.Any(char.IsControl))requestId=task;
             diagnosticCategory="frame-attestation";
             var frame=Integer(data,"browserFrameId",-1);var parent=Integer(data,"parentFrameId",-1);if(frame<0 || parent< -1)throw new ArgumentException("Invalid native request frame identity.");
             var nativeMainFrame=type=="main_frame" && frame==0 && parent==-1?WebRequestDecimal(data,"nativeFrameId"):"";
             if(principal.InitialMainNavigation && (frame!=0 || parent!=-1 || type!="main_frame" || !host.IsInitialMainResource(tab,nativeMainFrame,url)))throw new UnauthorizedAccessException("The initial main navigation was not attested.");
+            // No native frame lookup for a request that is refused anyway.
+            var refused=!WebRequestSpace(tab) || webRequestIntercepts.ContainsKey(key);
+            if(!refused)(frame,parent)=WebRequestFrames(tab,data,frame,parent);
             var operation=new WebRequestIntercept(task,process,tab,url,method,type,process+":"+requestId,document,frame,parent,Volatile.Read(ref webRequestRevision),bridge.CaptureCreationLease()){
                 EventName=eventName,Metadata=metadata.Clone(),EffectiveDocumentUrl=principal.EffectiveUrl,InitialMainNavigation=principal.InitialMainNavigation,
                 AuthenticatedSubframeReplyToken=subframeToken,NativeSubframeReplyRoute=subframeRoute,
                 ProvisionalMainFrameId=nativeMainFrame.Length!=0 && host.IsCurrentProvisionalMainResource(tab,nativeMainFrame,url)?nativeMainFrame:""
             };
             TraceMainRequest(operation,"received","attested");
-            if(webRequestIntercepts.Count>=128 || webRequestIntercepts.ContainsKey(operation.Key)){
+            if(refused || webRequestIntercepts.ContainsKey(operation.Key)){
                 TraceMainRequest(operation,"decision","task-quota-or-duplicate");
                 operation.Cancellation.Dispose();dispatcher.TryEnqueue(()=>ResumeWebRequest(operation,new(true)));return true;
             }
@@ -458,6 +484,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
             // request still has its fail-closed deadline and cancellation path.
             if(StartupProtectedRequest(request))await startupProtection.WaitUntilReadyAsync(request.Cancellation.Token).ConfigureAwait(false);
             TraceMainRequest(request,"protection","initial-wait-complete");
+            // Only a background that can decide about this request holds it up.
+            var passive=new List<string>();
             var wake=await WebRequestUI(()=>{
                 if(!WebRequestCurrent(request))return Array.Empty<Task<Endpoint>>();
                 var owners=webRequestBackgroundInterests.Values.Where(value=>WebRequestGranted(value.Owner,request) && value.Filters.Values.Any(interest=>interest.EventName==request.EventName && interest.Filter.Matches(request))).ToArray();
@@ -465,7 +493,12 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 var blocking=request.Paused && (webRequestListeners.Values.Any(listener=>listener.EventName==request.EventName && WebRequestGranted(listener.Owner,request) && listener.Filter.Blocking && listener.Filter.Matches(request))
                     || owners.Any(owner=>owner.Filters.Values.Any(interest=>interest.EventName==request.EventName && interest.Filter.Blocking && interest.Filter.Matches(request))));
                 request.BlockingDecision=blocking;request.PublicResourceBlocking=blocking && request.PublicResourceOwner.Length!=0;
-                return owners.Where(value=>value.Owner.Background!=null).Select(value=>EnsureBackground(value.Owner.Id).Ready.Task).ToArray();
+                var needed=new List<Task<Endpoint>>();
+                foreach(var owner in owners.Where(value=>value.Owner.Background!=null)){
+                    if(request.Paused && owner.Filters.Values.Any(interest=>interest.EventName==request.EventName && interest.Filter.Blocking && interest.Filter.Matches(request)))needed.Add(EnsureBackground(owner.Owner.Id).Ready.Task);
+                    else passive.Add(owner.Owner.Id);
+                }
+                return needed.ToArray();
             }).ConfigureAwait(false);
             if(wake.Length!=0)await Task.WhenAll(wake).WaitAsync(request.Cancellation.Token).ConfigureAwait(false);
             TraceMainRequest(request,"background","wait-complete");
@@ -483,11 +516,16 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 ApplyDeclarativeHeaderStart(request);
                 if(!request.BlockingDecision && !request.DeclarativeHeaderDecision)ResumeWebRequest(request,new());return true;
             }).ConfigureAwait(false);
+            // Observers start after the request was released. Those that are awake
+            // get the event now with everyone else, the others when they are ready.
+            var late=passive.Count==0?Array.Empty<Task>():await WebRequestUI(()=>passive.Select(id=>PassiveBackground(id,5)).Where(task=>!task.IsCompleted).ToArray()).ConfigureAwait(false);
+            var delivered=new HashSet<WebRequestListener>(ReferenceEqualityComparer.Instance);
             if(request.EventName is "onBeforeSendHeaders" or "onHeadersReceived"){
                 // Each header listener sees the accepted edits of its preceding
                 // listener. Never race independent full-header replacements.
                 var listeners=await WebRequestUI(()=>webRequestListeners.Values.Where(value=>value.EventName==request.EventName).OrderBy(value=>value.Serial).ToArray()).ConfigureAwait(false);
                 foreach(var listener in listeners){
+                    delivered.Add(listener);
                     var invocation=await WebRequestUI(()=>DeliverWebRequest(request,listener)).ConfigureAwait(false);if(invocation==null)continue;
                     var decision=await invocation.Reply.Task.WaitAsync(request.Cancellation.Token).ConfigureAwait(false);
                     var cancelled=await WebRequestUI(()=>{
@@ -509,10 +547,20 @@ internal sealed partial class ExtensionRuntimeCoordinator
             }else{
                 var replies=await WebRequestUI(()=>{
                     if(!WebRequestCurrent(request) || !WebRequestProtectionCurrent(request))throw new OperationCanceledException();
-                    foreach(var listener in webRequestListeners.Values.OrderBy(value=>value.Serial).ToArray())DeliverWebRequest(request,listener);
+                    foreach(var listener in webRequestListeners.Values.OrderBy(value=>value.Serial).ToArray()){delivered.Add(listener);DeliverWebRequest(request,listener);}
                     return request.Invocations.Select(value=>value.Reply.Task).ToArray();
                 }).ConfigureAwait(false);
                 if(replies.Length!=0)await Task.WhenAll(replies).WaitAsync(request.Cancellation.Token).ConfigureAwait(false);
+            }
+            if(late.Length!=0){
+                // Every decision is in. The request goes on before the wait.
+                await WebRequestUI(()=>{ReassertDeclarativeHeaders(request);ResumeWebRequest(request,WebRequestDecisionFor(request));return true;}).ConfigureAwait(false);
+                await Task.WhenAll(late).WaitAsync(request.Cancellation.Token).ConfigureAwait(false);
+                await WebRequestUI(()=>{
+                    if(!WebRequestCurrent(request) || !WebRequestProtectionCurrent(request))return false;
+                    foreach(var listener in webRequestListeners.Values.Where(value=>passive.Contains(value.Owner.Id) && !delivered.Contains(value)).OrderBy(value=>value.Serial).ToArray())DeliverWebRequest(request,listener);
+                    return true;
+                }).ConfigureAwait(false);
             }
         }catch(OperationCanceledException){request.FailedClosed=true;TraceMainRequest(request,"work-error","cancelled");}
         catch(Exception error){request.FailedClosed=true;TraceMainRequest(request,"work-error",MainRequestDiagnosticError(error));Log.Write("Extension request interception: "+error.GetType().Name);}

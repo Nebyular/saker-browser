@@ -3,16 +3,20 @@ import Foundation
 import Security
 import Synchronization
 
-/// The Saker Sync Server's HTTP API (saker-sync-server: docs/sync/saker-sync-v1.md, section 7). HTTPS only. A server whose certificate
+/// The Saker Sync Server's HTTP API (saker-sync-server: docs/sync/saker-sync-v1.md and -v2.md, section 7). HTTPS only. A server whose certificate
 /// macOS doesn't trust is reached only through a pin the user confirmed: the SHA-256 of the certificate's
 /// SubjectPublicKeyInfo. Nothing here accepts an unchecked certificate.
 final class SyncClient: Sendable {
     let server: SyncServerAddress
     let token: String?
+    /// The account's version of the protocol: its token works only under that version's paths.
+    let version: Int
+    private var root: String { "v\(version)/" }
     private let session: URLSession
     private let trust: TrustDelegate
 
-    init(server: SyncServerAddress, token: String? = nil) {
+    init(server: SyncServerAddress, token: String? = nil, version: Int = 2) {
+        self.version = version
         self.server = server
         self.token = token
         trust = TrustDelegate(pin: server.pin)
@@ -28,7 +32,10 @@ final class SyncClient: Sendable {
 
     deinit { session.finishTasksAndInvalidate() }
 
-    func with(token: String?) -> SyncClient { SyncClient(server: server, token: token) }
+    func with(token: String?) -> SyncClient { SyncClient(server: server, token: token, version: version) }
+
+    /// Ends the requests under way, so a server that answers slowly for ever can't hold anything up after Turn Off.
+    func cancelRequests() { session.getAllTasks { tasks in tasks.forEach { $0.cancel() } } }
 
     /// Tests only: URL protocols that answer for made-up `.stub.test` hosts. Nil in the app.
     static let testProtocols = Mutex<[AnyClass]?>(nil)
@@ -94,6 +101,7 @@ final class SyncClient: Sendable {
             throw error
         } catch {
             if let refused = trust.takeRefusal() { throw refused }
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw SyncError.cancelled }
             throw SyncError.transport(error.localizedDescription)
         }
     }
@@ -116,65 +124,129 @@ final class SyncClient: Sendable {
 
     // MARK: API
 
-    /// Section 7.2. Refuses a server that doesn't speak protocol 1.
+    /// Section 7.2, at the same address for every version. Refuses a server that doesn't speak this client's version.
     func info() async throws -> SyncAPI.Info {
         let info = try await call(try request("GET", "v1/info", authorised: false), as: SyncAPI.Info.self)
-        guard info.protocol.contains(1) else { throw SyncError.unsupportedServer }
+        guard info.protocol.contains(version) else { throw version == 2 ? SyncError.serverTooOld : SyncError.unsupportedServer }
         return info
     }
 
-    func prelogin(username: String) async throws -> SyncAPI.KDF {
+    /// A new account, a sign-in, a passphrase change or an account's deletion: gets a challenge, lets `body` make the
+    /// request from the proof, and sends it over connections to one and the same server key (section 7.3).
+    private func proved<Response: Sendable>(_ username: String, _ purpose: String,
+                                            keys: @MainActor (SyncAPI.KDF) async throws -> (signing: P256.Signing.PrivateKey, detail: Data),
+                                            send: (SyncClient, SyncAPI.Proof) async throws -> Response) async throws -> Response {
+        for attempt in 0... {
+            // A client of its own, so every connection it makes is known.
+            let client = SyncClient(server: server, token: token)
+            let (kdf, challenge) = try await client.prelogin(username: username)
+            guard (16...256).contains(challenge.count) else { throw SyncError.badResponse }
+            let made = Date()
+            let (signing, detail) = try await keys(kdf)
+            guard let spki = client.trust.settle() else { throw SyncError.badResponse }
+            // Working out the keys can take longer than a challenge lasts.
+            if Date().timeIntervalSince(made) > 90, attempt < 3 { continue }
+            let host = try server.proofHost
+            let message = SyncCrypto.proofMessage(purpose: purpose, username: username, host: host, spki: spki, challenge: challenge, detail: detail)
+            let proof = SyncAPI.Proof(challenge: challenge, host: host, spki: spki, signature: try signing.signature(for: message).rawRepresentation)
+            do {
+                return try await send(client, proof)
+            } catch SyncError.server(409, "challenge", _, _) where attempt == 0 {
+                continue
+            }
+        }
+        throw SyncError.badResponse
+    }
+
+    /// The key parameters and a challenge for a proof.
+    func prelogin(username: String) async throws -> (kdf: SyncAPI.KDF, challenge: Data) {
         struct Body: Encodable { var username: String }
-        struct Response: Decodable { var kdf: SyncAPI.KDF }
-        return try await call(try request("POST", "v1/prelogin", body: Body(username: username), authorised: false), as: Response.self).kdf
+        struct Response: Decodable { var kdf: SyncAPI.KDF; var challenge: Data? }
+        let answer = try await call(try request("POST", root + "prelogin", body: Body(username: username), authorised: false), as: Response.self)
+        return (answer.kdf, answer.challenge ?? Data())
     }
 
-    func createAccount(_ body: SyncAPI.NewAccount) async throws -> SyncAPI.Session {
-        try await call(try request("POST", "v1/accounts", body: body, authorised: false), expect: [201, 200], as: SyncAPI.Session.self)
+    func createAccount(username: String, invite: String?, keys: SyncCrypto.Keys2, kdf: SyncAPI.KDF, bundle: SyncAPI.Bundle,
+                       deviceName: String) async throws -> SyncAPI.Session {
+        struct Body: Encodable {
+            var username: String, invite: String?, publicKey: Data, kdf: SyncAPI.KDF, bundle: SyncAPI.Bundle
+            var proof: SyncAPI.Proof, deviceName: String, platform = "macos"
+        }
+        return try await proved(username, "create", keys: { _ in (keys.signingKey, keys.publicKey) }) { client, proof in
+            try await client.call(try client.request("POST", "v2/accounts", body: Body(
+                username: username, invite: invite, publicKey: keys.publicKey, kdf: kdf, bundle: bundle, proof: proof, deviceName: deviceName),
+                authorised: false), expect: [201, 200], as: SyncAPI.Session.self)
+        }
     }
 
-    func signIn(username: String, authKey: Data, deviceName: String) async throws -> SyncAPI.Session {
+    /// `keys` makes the keys from the account's parameters, after checking them.
+    func signIn(username: String, deviceName: String, keys: @MainActor (SyncAPI.KDF) async throws -> SyncCrypto.Keys2) async throws -> SyncAPI.Session {
+        struct Body: Encodable { var username: String; var proof: SyncAPI.Proof; var deviceName: String; var platform = "macos" }
+        return try await proved(username, "session", keys: { (try await keys($0).signingKey, Data()) }) { client, proof in
+            try await client.call(try client.request("POST", "v2/sessions", body: Body(username: username, proof: proof, deviceName: deviceName),
+                                                     authorised: false), as: SyncAPI.Session.self)
+        }
+    }
+
+    /// `current` makes the current keys from the account's parameters. The proof names the new public key.
+    func changePassphrase(username: String, new: SyncCrypto.Keys2, kdf: SyncAPI.KDF, bundle: SyncAPI.Bundle,
+                          current: @MainActor (SyncAPI.KDF) async throws -> SyncCrypto.Keys2) async throws -> Int64 {
+        struct Body: Encodable { var proof: SyncAPI.Proof; var publicKey: Data; var kdf: SyncAPI.KDF; var bundle: SyncAPI.Bundle }
+        struct Response: Decodable { var revision: Int64 }
+        return try await proved(username, "passphrase", keys: { (try await current($0).signingKey, new.publicKey) }) { client, proof in
+            try await client.call(try client.request("POST", "v2/account/passphrase", body: Body(
+                proof: proof, publicKey: new.publicKey, kdf: kdf, bundle: bundle)), as: Response.self).revision
+        }
+    }
+
+    /// Moves a version 1 account to version 2 (section 9), with its version 1 token and a proof made with the new key.
+    func upgrade(username: String, authKey: Data, new: SyncCrypto.Keys2, kdf: SyncAPI.KDF, bundle: SyncAPI.Bundle) async throws -> Int64 {
+        struct Body: Encodable { var authKey: Data; var proof: SyncAPI.Proof; var publicKey: Data; var kdf: SyncAPI.KDF; var bundle: SyncAPI.Bundle }
+        struct Response: Decodable { var revision: Int64 }
+        return try await proved(username, "upgrade", keys: { _ in (new.signingKey, new.publicKey) }) { client, proof in
+            try await client.call(try client.request("POST", "v2/account/upgrade", body: Body(
+                authKey: authKey, proof: proof, publicKey: new.publicKey, kdf: kdf, bundle: bundle)), as: Response.self).revision
+        }
+    }
+
+    /// Version 1's sign-in, only to move a signed-out profile's account to version 2 (section 9).
+    func signInToUpgrade(username: String, authKey: Data, deviceName: String) async throws -> SyncAPI.Session {
         struct Body: Encodable { var username: String; var authKey: Data; var deviceName: String; var platform = "macos" }
         return try await call(try request("POST", "v1/sessions", body: Body(username: username, authKey: authKey, deviceName: deviceName),
                                           authorised: false), as: SyncAPI.Session.self)
     }
 
     func signOut() async throws {
-        try await callEmpty(try request("DELETE", "v1/sessions/current"))
-    }
-
-    func changePassphrase(_ body: SyncAPI.PassphraseChange) async throws -> Int64 {
-        struct Response: Decodable { var revision: Int64 }
-        return try await call(try request("POST", "v1/account/passphrase", body: body), as: Response.self).revision
+        try await callEmpty(try request("DELETE", root + "sessions/current"))
     }
 
     func deleteSpace(_ space: String) async throws {
-        try await callEmpty(try request("DELETE", "v1/spaces/" + space))
+        try await callEmpty(try request("DELETE", root + "spaces/" + space))
     }
 
     func devices() async throws -> [SyncAPI.Device] {
-        try await call(try request("GET", "v1/devices"), as: [SyncAPI.Device].self)
+        try await call(try request("GET", root + "devices"), as: [SyncAPI.Device].self)
     }
 
     func removeDevice(_ id: String) async throws {
         guard id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw SyncError.badResponse }
-        try await callEmpty(try request("DELETE", "v1/devices/" + id))
+        try await callEmpty(try request("DELETE", root + "devices/" + id))
     }
 
     func bundle() async throws -> SyncAPI.Bundle {
-        try await call(try request("GET", "v1/bundle"), limit: Self.bundleResponseLimit, as: SyncAPI.Bundle.self)
+        try await call(try request("GET", root + "bundle"), limit: Self.bundleResponseLimit, as: SyncAPI.Bundle.self)
     }
 
     /// Stores the bundle as `revision` (the current one plus 1). A conflict throws `bundleConflict` with the
     /// server's current bundle.
     func putBundle(_ bundle: SyncAPI.Bundle) async throws -> SyncAPI.Bundle {
-        try await call(try request("PUT", "v1/bundle", body: bundle), limit: Self.bundleResponseLimit, as: SyncAPI.Bundle.self)
+        try await call(try request("PUT", root + "bundle", body: bundle), limit: Self.bundleResponseLimit, as: SyncAPI.Bundle.self)
     }
 
     func records(since cursor: Int64, space: String?, limit: Int = 500) async throws -> SyncAPI.RecordsPage {
         var query = [URLQueryItem(name: "since", value: String(cursor)), URLQueryItem(name: "limit", value: String(limit))]
         if let space { query.append(URLQueryItem(name: "space", value: space)) }
-        return try await call(try request("GET", "v1/records", query: query), limit: Self.recordsResponseLimit, as: SyncAPI.RecordsPage.self)
+        return try await call(try request("GET", root + "records", query: query), limit: Self.recordsResponseLimit, as: SyncAPI.RecordsPage.self)
     }
 
     /// Sends records encrypted with the keys of bundle `bundleRevision`. If the bundle has changed since, nothing is
@@ -182,13 +254,13 @@ final class SyncClient: Sendable {
     func post(_ records: [SyncAPI.Envelope], bundleRevision: Int64) async throws -> Int64 {
         struct Body: Encodable { var records: [SyncAPI.Envelope]; var bundleRevision: Int64 }
         struct Response: Decodable { var cursor: Int64 }
-        return try await call(try request("POST", "v1/records", body: Body(records: records, bundleRevision: bundleRevision)),
+        return try await call(try request("POST", root + "records", body: Body(records: records, bundleRevision: bundleRevision)),
                               as: Response.self).cursor
     }
 
     /// Section 7.8: yields each change's cursor until the stream ends (the server closes it after an hour).
     func events() async throws -> AsyncThrowingStream<Int64, any Error> {
-        var request = try request("GET", "v1/events")
+        var request = try request("GET", root + "events")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         // The server sends a comment every 30 seconds; more than 90 seconds of silence means the stream is gone.
         request.timeoutInterval = 90
@@ -273,12 +345,50 @@ struct SyncServerAddress: Codable, Equatable, Sendable {
         return url
     }
 
+    /// The host and port a proof names (version 2, section 7.3): lower case, the port always written, IPv6 in brackets in its
+    /// shortest form.
+    var proofHost: String {
+        get throws {
+            guard var host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty, host.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
+                throw SyncError.invalidAddress
+            }
+            if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+            if host.contains(":") {
+                var address = in6_addr(), text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                guard inet_pton(AF_INET6, host, &address) == 1, inet_ntop(AF_INET6, &address, &text, socklen_t(text.count)) != nil else {
+                    throw SyncError.invalidAddress
+                }
+                host = "[" + String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) + "]"
+            }
+            return host + ":\(url.port ?? 443)"
+        }
+    }
+
     /// The pin from an invite link (`sha256/<hex>`) or typed hex, with or without colons.
     static func parsePin(_ text: String) -> String? {
         var hex = text.trimmingCharacters(in: .whitespaces).lowercased()
         if hex.hasPrefix("sha256/") { hex.removeFirst(7) }
         hex = hex.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: " ", with: "")
         return hex.count == 64 && hex.allSatisfy(\.isHexDigit) ? hex : nil
+    }
+
+    /// What to do with the certificate a server presented when its address was checked.
+    enum Check: Equatable {
+        /// Use the server at this address, with its pin if it has one.
+        case use(SyncServerAddress)
+        /// macOS doesn't trust the certificate and no invite vouches for it: the user compares its fingerprint.
+        case ask
+        /// The invite for this server names another key (spec 10.1).
+        case refuse
+    }
+
+    /// An invite's pin counts only for the server the invite is for, and there it must match, whether or not macOS
+    /// trusts the certificate.
+    static func check(_ url: URL, presented certificate: SyncCertificate, trusted: Bool, invite: SyncInviteLink?) -> Check {
+        if let invite, invite.server == url, let pin = invite.pin {
+            return certificate.spkiSHA256 == pin ? .use(SyncServerAddress(url: url, pin: pin)) : .refuse
+        }
+        return trusted ? .use(SyncServerAddress(url: url, pin: nil)) : .ask
     }
 }
 
@@ -321,16 +431,19 @@ struct SyncCertificate: Equatable, Sendable {
 
     init(spkiSHA256: String, subject: String, validUntil: Date?) {
         self.spkiSHA256 = spkiSHA256
-        self.subject = subject
+        self.subject = Self.shown(subject)
         self.validUntil = validUntil
     }
 
     init?(_ certificate: SecCertificate) {
         guard let spki = Self.subjectPublicKeyInfo(of: SecCertificateCopyData(certificate) as Data) else { return nil }
         spkiSHA256 = SHA256.hash(data: spki).map { String(format: "%02x", $0) }.joined()
-        subject = SecCertificateCopySubjectSummary(certificate) as String? ?? "Unknown"
+        subject = Self.shown(SecCertificateCopySubjectSummary(certificate) as String?)
         validUntil = SecCertificateCopyNotValidAfterDate(certificate) as Date?
     }
+
+    /// The subject is whatever the certificate's maker wrote, shown before anyone trusts it: one short, clean line.
+    private static func shown(_ subject: String?) -> String { SyncEngine.cleanText(subject, max: 64) ?? "Unknown" }
 
     /// The DER SubjectPublicKeyInfo of an X.509 certificate: the seventh element of tbsCertificate, counting the
     /// optional `[0]` version.
@@ -370,10 +483,27 @@ struct SyncCertificate: Equatable, Sendable {
 private final class TrustDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     let pin: String?
     private let state = Mutex<(seen: SyncCertificate?, refusal: SyncError?)>((nil, nil))
+    /// Every server key this session has connected to, and whether no other is allowed from now on (`settle`).
+    private let keys = Mutex<(seen: Set<String>, settled: Bool)>(([], false))
 
     init(pin: String?) { self.pin = pin }
 
     func lastSeen() -> SyncCertificate? { state.withLock { $0.seen } }
+
+    /// The one server key (its SPKI's SHA-256) this session has connected to, for a proof; no other is accepted after it.
+    /// Nil if there has been more than one.
+    func settle() -> Data? {
+        keys.withLock { keys in
+            #if DEBUG
+            // Tests' made-up servers have no certificate.
+            if keys.seen.isEmpty, SyncClient.testProtocols.withLock({ $0 != nil }) { return Data(count: 32) }
+            #endif
+            guard keys.seen.count == 1, let hex = keys.seen.first else { return nil }
+            keys.settled = true
+            let digits = Array(hex.utf8)
+            return Data(stride(from: 0, to: digits.count, by: 2).compactMap { UInt8(String(decoding: digits[$0..<$0 + 2], as: UTF8.self), radix: 16) })
+        }
+    }
 
     func takeRefusal() -> SyncError? {
         state.withLock { value in
@@ -396,6 +526,15 @@ private final class TrustDelegate: NSObject, URLSessionTaskDelegate, Sendable {
         guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
               let certificate = SyncCertificate(leaf) else { return (.cancelAuthenticationChallenge, nil) }
         state.withLock { $0.seen = certificate }
+        let known = keys.withLock { keys in
+            if keys.settled, !keys.seen.contains(certificate.spkiSHA256) { return false }
+            keys.seen.insert(certificate.spkiSHA256)
+            return true
+        }
+        guard known else {
+            state.withLock { $0.refusal = .serverChanged }
+            return (.cancelAuthenticationChallenge, nil)
+        }
         if let pin {
             // Pinned: only that key, whether or not macOS also trusts the certificate.
             guard certificate.spkiSHA256 == pin else {
@@ -421,6 +560,23 @@ enum SyncAPI {
             var batchRecords = 500
             var batchBytes = 4_194_304
             var accountBytes = 1_073_741_824
+
+            init() {}
+
+            /// The server's numbers are used in arithmetic and to size batches, so they are kept to what a server may be
+            /// set to (its own settings allow no more).
+            init(from decoder: any Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                func limit(_ key: CodingKeys, atMost most: Int) throws -> Int {
+                    let value = try values.decode(Int.self, forKey: key)
+                    guard value > 0 else { throw DecodingError.dataCorruptedError(forKey: key, in: values, debugDescription: "Not a limit") }
+                    return min(value, most)
+                }
+                recordBytes = try limit(.recordBytes, atMost: 16 << 20)
+                batchRecords = try limit(.batchRecords, atMost: 5_000)
+                batchBytes = try limit(.batchBytes, atMost: 64 << 20)
+                accountBytes = try limit(.accountBytes, atMost: 1 << 40)
+            }
         }
         var server: String
         var version: String
@@ -441,21 +597,12 @@ enum SyncAPI {
         var revision: Int64?
     }
 
-    struct NewAccount: Encodable, Sendable {
-        var username: String
-        var invite: String?
-        var authKey: Data
-        var kdf: KDF
-        var bundle: Bundle
-        var deviceName: String
-        var platform = "macos"
-    }
-
-    struct PassphraseChange: Encodable, Sendable {
-        var authKey: Data
-        var newAuthKey: Data
-        var kdf: KDF
-        var bundle: Bundle
+    /// Shows the server that the client knows the passphrase, for this server and this request only (section 7.3).
+    struct Proof: Codable, Equatable, Sendable {
+        var challenge: Data
+        var host: String
+        var spki: Data
+        var signature: Data
     }
 
     struct Session: Codable, Equatable, Sendable {
@@ -504,6 +651,18 @@ enum SyncAPI {
             deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
             cursor = try values.decodeIfPresent(Int64.self, forKey: .cursor)
             device = try values.decodeIfPresent(String.self, forKey: .device)
+            // The lengths the server itself allows (spec 7.7). Names are kept in memory before anything is decrypted, so
+            // longer ones are refused here.
+            guard space.utf8.count <= 64, collection.utf8.count <= 32, id.utf8.count <= 64, (device?.utf8.count ?? 0) <= 64,
+                  (nonce?.count ?? 0) <= 64 else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "A record's name is too long"))
+            }
+        }
+
+        /// What the record takes in memory, near enough: all of it, not just what is encrypted.
+        var size: Int {
+            (ciphertext?.count ?? 0) + (nonce?.count ?? 0) + space.utf8.count + collection.utf8.count + id.utf8.count
+                + (device?.utf8.count ?? 0) + 64
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -528,6 +687,32 @@ enum SyncAPI {
         var more: Bool
         var bundleRevision: Int64
         var oldest: Int64
+    }
+}
+
+/// Limits on reading records page by page, fixed here: what the server says of itself doesn't count.
+struct SyncReadLimit {
+    /// The most a sync downloads; a server sending more is refused rather than filling the memory or the disk.
+    static let records = 250_000, bytes = 1 << 30, pages = 10_000
+
+    var maxRecords = Self.records
+    /// Nil when pages aren't kept.
+    var maxBytes: Int? = Self.bytes
+    private var count = 0, size = 0, pages = 0
+
+    init(maxRecords: Int = Self.records, maxBytes: Int? = Self.bytes) {
+        self.maxRecords = maxRecords
+        self.maxBytes = maxBytes
+    }
+
+    /// Throws when the pages since `since` don't lead anywhere (an empty page, or a cursor that stands still, with more
+    /// to come) or add up to more than Saker accepts.
+    mutating func take(_ page: SyncAPI.RecordsPage, since: Int64) throws {
+        if page.more, page.records.isEmpty || page.cursor <= since { throw SyncError.badResponse }
+        count += page.records.count
+        size += page.records.reduce(0) { $0 + $1.size }
+        pages += 1
+        guard count <= maxRecords, size <= maxBytes ?? .max, pages <= Self.pages else { throw SyncError.tooMuchData }
     }
 }
 
@@ -557,6 +742,25 @@ enum SyncError: Error, Equatable, LocalizedError {
     case staleBundle
     /// The server sent more than Saker accepts in one sync.
     case tooMuchData
+    /// The server kept refusing the last step of a key rotation (spec 3.5), so the old keys still work.
+    case rotationUnfinished
+    /// Signing in again: the account's salt isn't the one this device last used, as after a passphrase change.
+    case passphraseChanged
+    /// The server speaks only version 1 of the protocol.
+    case serverTooOld
+    /// 421: the server isn't where the client thinks it is, so something in between answered.
+    case wrongAddress
+    /// The server's key changed between two connections of one sign-in.
+    case serverChanged
+    /// Another device is changing the space's keys, or hasn't finished: it goes first (section 3.5).
+    case rotationElsewhere
+    /// The account is still on version 1, and this needs version 2 (section 9).
+    case needsUpgrade
+    /// 403: the account uses the other version of the protocol, so another device moved it, or this one did without
+    /// hearing back (section 9).
+    case wrongVersion
+    /// The passphrase typed isn't the one this Mac last used, so nothing was sent.
+    case passphraseMismatch
     case cancelled
 
     static func from(status: Int, data: Data, response: HTTPURLResponse) -> SyncError {
@@ -570,10 +774,12 @@ enum SyncError: Error, Equatable, LocalizedError {
         }
         let body = try? JSONDecoder().decode(Body.self, from: data)
         if status == 401 { return .signedOut }
+        if status == 421 { return .wrongAddress }
         if status == 409, let body, let nonce = body.nonce, let ciphertext = body.ciphertext {
             return .bundleConflict(SyncAPI.Bundle(nonce: nonce, ciphertext: ciphertext, revision: body.revision))
         }
         if status == 409, body?.bundleRevision != nil { return .staleBundle }
+        if status == 403, body?.error == "wrong-version" { return .wrongVersion }
         let retry = response.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             .map { min(max($0, 0), 86_400) }
         return .server(status: status, code: sanitisedCode(body?.error), message: sanitisedMessage(body?.message), retryAfter: retry)
@@ -603,7 +809,7 @@ enum SyncError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidAddress: "Enter the server's address, such as https://nas.local:8443."
         case .insecureAddress: "Saker Sync needs an https:// address."
-        case .unsupportedServer: "This server doesn't speak Saker Sync version 1."
+        case .unsupportedServer: "This account needs an update before it can sync with this server."
         case .untrustedCertificate: "macOS doesn't trust this server's certificate. Check its fingerprint before going on."
         case .certificateChanged(let certificate):
             "The server's certificate changed (now \(certificate.grouped)). Saker won't connect until you confirm the new one."
@@ -621,7 +827,8 @@ enum SyncError: Error, Equatable, LocalizedError {
                     + (message.isEmpty ? "" : " It said: “\(message)”")
             }
         case .bundleConflict: "Another device changed the account's keys at the same time. Try again."
-        case .wrongPassphrase: "The passphrase is wrong."
+        case .wrongPassphrase:
+            "The username or passphrase is wrong, or the account needs an update on a device that already uses it."
         case .damagedBundle: "The account's keys could not be read."
         case .bundleRollback: "The server sent older account keys than this Mac already has. Saker won't use them; check the server."
         case .bundleMismatch: "The server sent account keys that don't match their revision. Saker won't use them; check the server."
@@ -629,6 +836,20 @@ enum SyncError: Error, Equatable, LocalizedError {
             "The account's keys were written by an earlier test version of Saker Sync, which Saker no longer accepts. Delete the account on the server, then set up sync again."
         case .staleBundle: "The account's keys changed while Saker was sending. It will try again."
         case .tooMuchData: "The server sent more data than Saker accepts in one sync."
+        case .rotationUnfinished:
+            "The server didn't let Saker finish changing the account's keys. Until it does, a removed device's keys may still work. Saker will try again at the next sync."
+        case .passphraseChanged:
+            "The server says this account's passphrase was changed. Sign in only if you changed it."
+        case .serverTooOld: "Saker can't sync with this server until it's updated."
+        case .wrongAddress:
+            "This connection doesn't lead straight to your server, so Saker didn't sign in. A proxy, security software or someone else may be in between."
+        case .serverChanged: "The server's certificate changed during sign-in. Try again."
+        case .rotationElsewhere:
+            "Another device started changing this account's keys and hasn't finished. Open Saker on it, let it sync, then try again."
+        case .wrongVersion: "This account was updated on another device. Sign in again with your passphrase."
+        case .needsUpgrade: "This account needs an update. Choose Update Account in Settings › Sync."
+        case .passphraseMismatch:
+            "That isn't the passphrase this Mac last used, so nothing was sent. If you changed it on another device, update the account there."
         case .cancelled: "Cancelled."
         }
     }

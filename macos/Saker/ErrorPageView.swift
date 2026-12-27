@@ -62,10 +62,15 @@ struct ErrorPageView: View {
             }
         case .unsupported:
             EmptyView()
+        case _ where failure.continuesInsecurely:
+            // Return tries the secure address again; the insecure page takes a deliberate click.
+            Button("Try Again") { tab.reload() }.keyboardShortcut(.defaultAction)
+            Button(failure.action) { tab.continueInsecurely() }
+                .help("Open this site over HTTP until Saker quits")
         default:
             Button(failure.action) { tab.reload() }
                 .keyboardShortcut(.defaultAction)
-                .help(failure.continuesInsecurely ? "Open this site over HTTP until Saker quits" : failure.action)
+                .help(failure.action)
         }
     }
 
@@ -95,7 +100,7 @@ struct ErrorPageView: View {
         Task {
             let response: NSApplication.ModalResponse
             if let host = tab.webView.window { response = await alert.beginSheetModal(for: host) } else { response = alert.runModal() }
-            if response == .alertSecondButtonReturn { tab.trustCertificateAndContinue() }
+            if response == .alertSecondButtonReturn { tab.trustCertificateAndContinue(from: failure) }
         }
     }
 }

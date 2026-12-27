@@ -33,8 +33,12 @@ private struct SyncErrorText: View {
 private struct SyncSetupSections: View {
     private var sync = SyncManager.shared
     @State private var address = ""
-    @State private var invitePin: String?
+    /// The invite link last pasted. Its pin counts only for its own server.
+    @State private var inviteLink: SyncInviteLink?
     @State private var checking = false
+    /// The address being checked, and which check it is: one for an address changed since is ignored.
+    @State private var checkedURL: URL?
+    @State private var checkNumber = 0
     @State private var checkError: String?
     /// The certificate to confirm, when macOS doesn't trust it.
     @State private var certificate: SyncCertificate?
@@ -54,7 +58,10 @@ private struct SyncSetupSections: View {
                     TextField("Server address", text: $address, prompt: Text("https://nas.local:8443"))
                         .labelsHidden()
                         .onSubmit(check)
-                        .onChange(of: address) { server = nil; certificate = nil; info = nil; checkError = nil }
+                        .onChange(of: address) {
+                            server = nil; certificate = nil; info = nil; checkError = nil
+                            if checking, (try? SyncServerAddress.parse(address)) != checkedURL { checkNumber += 1; checking = false }
+                        }
                     Button("Check", action: check).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || checking)
                 }
             }
@@ -65,9 +72,9 @@ private struct SyncSetupSections: View {
                     Text("macOS doesn't trust this server's certificate. It may be the server's own self-signed one. Check that this fingerprint matches the one on the server's admin page or invite before trusting it:")
                         .font(.callout)
                     Text(certificate.grouped).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("Certificate for \(certificate.subject)").font(.caption).foregroundStyle(.secondary)
+                    CertificateSubjectText(certificate: certificate)
                     HStack {
-                        Button("Trust This Certificate") { confirmCertificate(certificate) }
+                        Button("Trust This Certificate") { if let checkedURL { confirmCertificate(certificate, url: checkedURL) } }
                         Button("Cancel") { self.certificate = nil }
                     }
                 }
@@ -75,6 +82,7 @@ private struct SyncSetupSections: View {
             if let server {
                 LabeledContent("Server") {
                     VStack(alignment: .trailing) {
+                        Text(server.url.absoluteString).textSelection(.enabled)
                         Text(server.pin == nil ? "Certificate trusted by macOS" : "Certificate pinned")
                         if let pin = server.pin {
                             Text(SyncCertificate(spkiSHA256: pin, subject: "", validUntil: nil).grouped)
@@ -86,7 +94,7 @@ private struct SyncSetupSections: View {
         } header: {
             Text("Saker Sync")
         } footer: {
-            Text("Keeps this profile's favourites, Reading List, history, saved addresses, name and settings the same on your Macs and PCs, through a Saker Sync Server you run yourself. Your other devices also see the tabs open here, and suggest the extensions you use, which they install only if you choose. Everything is encrypted on this Mac with your passphrase; the server can't read it. Private windows' history and tabs never sync; favourites and Reading List pages you save from one do.")
+            Text("Keeps this profile's favourites, Reading List, history, saved addresses, name and settings the same on your Macs and PCs, through a Saker Sync Server you run yourself. Pinned tabs and tab groups are the same on every device, and each device can list the tabs open on the others. Extensions from addons.mozilla.org are installed on your other devices too; their own settings aren't copied. Everything is encrypted on this Mac with your passphrase, so the server can't read it. It does see your username, your devices' names, and how much you sync and when. History and tabs from private windows never sync, but favourites and Reading List pages you save in one do.")
                 .font(.caption).foregroundStyle(.secondary)
         }
 
@@ -105,7 +113,7 @@ private struct SyncSetupSections: View {
                 SecureField("Passphrase", text: $passphrase)
                 if creating {
                     SecureField("Confirm passphrase", text: $confirm)
-                    PassphraseStrengthView(passphrase: $passphrase, confirm: $confirm)
+                    PassphraseStrengthView(passphrase: $passphrase, confirm: $confirm, known: known)
                 }
                 HStack {
                     Button(creating ? "Create Account" : "Sign In") { submit(server) }
@@ -116,18 +124,21 @@ private struct SyncSetupSections: View {
                 SyncErrorText(text: sync.lastError)
             } footer: {
                 Text(creating
-                     ? "Choose a passphrase of at least \(SyncCrypto.minimumPassphraseLength) characters that's hard to guess, and keep it in your password manager. If it's lost, nobody can recover it, not even the server's owner: the synced data can't be read, and you start again from a device that still has it."
-                     : "Use the passphrase you chose when you created the account. It never leaves this Mac.")
+                     ? "Choose a passphrase of at least \(SyncCrypto.minimumPassphraseLength) characters that's hard to guess, and keep it in your password manager. If you lose it, nobody can recover it, not even the server's owner. The synced data can't be read without it, so you'd have to start again from a device that still has your data."
+                     : "Use the passphrase you chose when you created the account. It never leaves this Mac. If you have accounts on two servers, give each its own passphrase: a dishonest server could otherwise use your sign-in on the other.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
+    /// What someone guessing the passphrase already knows.
+    private var known: [String] { PassphraseStrength.known(username: username, server: server?.url) }
+
     private var canSubmit: Bool {
         let name = username.trimmingCharacters(in: .whitespaces)
         guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$"#, options: .regularExpression) != nil else { return false }
         if creating {
-            return PassphraseStrength.cached(passphrase).acceptable && passphrase == confirm
+            return PassphraseStrength.cached(passphrase, known: known).acceptable && passphrase == confirm
                 && (info?.registration != "invite" || !invite.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         return !passphrase.isEmpty
@@ -142,7 +153,7 @@ private struct SyncSetupSections: View {
             text = link.server.absoluteString
             address = text
             invite = link.invite
-            invitePin = link.pin
+            inviteLink = link
             creating = true
         }
         let url: URL
@@ -151,36 +162,47 @@ private struct SyncSetupSections: View {
             return
         }
         checking = true
+        checkedURL = url
+        checkNumber += 1
+        let number = checkNumber
         Task {
-            defer { checking = false }
+            defer { if number == checkNumber { checking = false } }
             do {
                 let result = try await SyncClient.inspect(url)
-                if result.trusted {
-                    server = SyncServerAddress(url: url, pin: nil)
-                    info = result.info
-                } else if let invitePin, invitePin == result.certificate.spkiSHA256 {
-                    // The invite carried the pin: nothing to ask.
-                    confirmCertificate(result.certificate, url: url)
-                } else {
-                    certificate = result.certificate
+                guard isCurrent(number, url) else { return }
+                switch SyncServerAddress.check(url, presented: result.certificate, trusted: result.trusted, invite: inviteLink) {
+                case .use(let address):
+                    if let known = result.info { use(address, known) } else { confirmCertificate(result.certificate, url: url) }
+                case .ask: certificate = result.certificate
+                case .refuse:
+                    checkError = "This isn't the server the invite is for: its certificate doesn't match the invite. Someone may be intercepting the connection. Ask whoever invited you for a new invite."
                 }
             } catch {
-                checkError = error.localizedDescription
+                if isCurrent(number, url) { checkError = error.localizedDescription }
             }
         }
     }
 
-    private func confirmCertificate(_ certificate: SyncCertificate, url: URL? = nil) {
-        guard let url = url ?? (try? SyncServerAddress.parse(address)) else { return }
-        let pinned = SyncServerAddress(url: url, pin: certificate.spkiSHA256)
+    /// Whether an answer still belongs to the address in the field: a slow server mustn't be chosen after it changed.
+    private func isCurrent(_ number: Int, _ url: URL) -> Bool {
+        number == checkNumber && (try? SyncServerAddress.parse(address)) == url
+    }
+
+    private func use(_ address: SyncServerAddress, _ info: SyncAPI.Info) {
+        server = address
+        self.info = info
+        certificate = nil
+        if info.registration == "closed" { creating = false }
+    }
+
+    private func confirmCertificate(_ certificate: SyncCertificate, url: URL) {
+        let pinned = SyncServerAddress(url: url, pin: certificate.spkiSHA256), number = checkNumber
         Task {
             do {
-                info = try await SyncClient(server: pinned).info()
-                server = pinned
-                self.certificate = nil
-                if info?.registration == "closed" { creating = false }
+                let info = try await SyncClient(server: pinned).info()
+                if isCurrent(number, url) { use(pinned, info) }
             } catch {
-                checkError = error.localizedDescription
+                if isCurrent(number, url) { checkError = error.localizedDescription }
             }
         }
     }
@@ -201,16 +223,26 @@ private struct SyncSetupSections: View {
     }
 }
 
+/// Whom a certificate says it is for: its maker's words, so in quotation marks.
+private struct CertificateSubjectText: View {
+    let certificate: SyncCertificate
+
+    var body: some View {
+        Text("The certificate says it's for “\(certificate.subject)”.").font(.caption).foregroundStyle(.secondary)
+    }
+}
+
 /// How the estimate reads under a new passphrase field, and the Suggest a Passphrase button.
 private struct PassphraseStrengthView: View {
     @Binding var passphrase: String
     @Binding var confirm: String
+    let known: [String]
     @State private var suggested: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !passphrase.isEmpty {
-                let strength = PassphraseStrength.cached(passphrase)
+                let strength = PassphraseStrength.cached(passphrase, known: known)
                 Text(strength.label).font(.caption).foregroundStyle(strength.colour)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -248,6 +280,12 @@ private struct PassphraseStrengthView: View {
 }
 
 extension PassphraseStrength {
+    /// The words someone with the server's data tries first for this account: its username, the server's address, and
+    /// this Mac's and profile's names.
+    @MainActor static func known(username: String, server: URL?) -> [String] {
+        [username.trimmingCharacters(in: .whitespaces), server?.host() ?? "", ActiveProfile.shared.name, SyncManager.serverDeviceName]
+    }
+
     var label: String {
         if !longEnough { return "Too short: use at least \(SyncCrypto.minimumPassphraseLength) characters." }
         if !acceptable { return "Too easy to guess. " + (advice ?? "Add more words or characters.") }
@@ -311,6 +349,10 @@ private struct SyncFirstSyncSections: View {
 
     var body: some View {
         Section {
+            if sync.startedAgain {
+                Text("Some of this profile's data was damaged or missing when Saker opened. Nothing was deleted from your other devices. Sync again to bring back what the server has.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let plan = sync.firstSyncPlan {
                 Text(Self.sentence(adds: plan.uploads, to: "the server")).fixedSize(horizontal: false, vertical: true)
                 Text(Self.sentence(adds: plan.downloads, to: "this profile", from: true)).fixedSize(horizontal: false, vertical: true)
@@ -326,13 +368,20 @@ private struct SyncFirstSyncSections: View {
                     Text("\(plan.skipped) item\(plan.skipped == 1 ? "" : "s") on the server couldn't be read and will be skipped.")
                         .font(.caption).foregroundStyle(.orange)
                 }
+                if let addOns = plan.addOns, !addOns.isEmpty {
+                    Text("Installs from addons.mozilla.org, with the permissions you allowed on your other device: \(addOns.joined(separator: ", ")). Ones you add there later are installed automatically too.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    InstallExtensionsToggle()
+                }
                 HStack {
                     Button("Sync") { Task { await sync.confirmFirstSync() } }.keyboardShortcut(.defaultAction)
                     Button("Cancel") { Task { await sync.turnOff() } }
                 }
             } else if sync.lastError == nil {
                 ProgressView("Comparing this profile with the server…").controlSize(.small)
+                Button("Cancel") { Task { await sync.turnOff() } }
             } else {
+                if sync.waitsForRotation { OnlyDeviceButton() }
                 Button("Try Again") { Task { await sync.prepareFirstSync() } }
                 Button("Cancel") { Task { await sync.turnOff() } }
             }
@@ -340,7 +389,7 @@ private struct SyncFirstSyncSections: View {
         } header: {
             Text("First sync")
         } footer: {
-            Text("The same favourite or page saved on both is kept once. Where both have a setting or page, the server's wins. History from both is kept. Extensions are only suggested, never installed. Nothing is sent until you click Sync.")
+            Text("A favourite or page saved on both is kept once. If they differ, or a setting does, the server's version is used. History from both is kept. Nothing is sent until you click Sync.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -348,6 +397,7 @@ private struct SyncFirstSyncSections: View {
     static func sentence(adds counts: [String: Int], to target: String, from: Bool = false) -> String {
         let parts = [(SyncEngine.favourites, "favourite", "favourites"), (SyncEngine.readingList, "Reading List item", "Reading List items"),
                      (SyncEngine.history, "history visit", "history visits"), (SyncEngine.addresses, "saved address", "saved addresses"),
+                     (SyncEngine.sharedTabs, "pinned or grouped tab", "pinned or grouped tabs"),
                      (SyncEngine.extensions, "extension", "extensions"), (SyncEngine.settings, "setting", "settings")]
             .compactMap { key, one, many in counts[key].flatMap { $0 > 0 ? "\($0.formatted()) \($0 == 1 ? one : many)" : nil } }
         let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts.first
@@ -365,7 +415,8 @@ private struct SyncStatusSections: View {
     @State private var changingPassphrase = false
     @State private var confirmingTurnOff = false
     @State private var removing: SyncAPI.Device?
-    @State private var confirmingCertificate = false
+    /// The changed certificate the user is asked about: the one that is pinned, even if another arrives meanwhile.
+    @State private var confirmingCertificate: SyncCertificate?
 
     var body: some View {
         if let link = sync.link {
@@ -379,24 +430,23 @@ private struct SyncStatusSections: View {
                 LabeledContent("This Mac", value: link.deviceName)
             }
         }
+        if sync.needsUpgrade { SyncUpgradeSection() }
         Section {
-            if sync.status == .signedOut {
+            if sync.status == .signedOut, !sync.needsUpgrade {
                 Text("This Mac was signed out, perhaps because the passphrase changed on another device or this Mac was removed. Sign in again to keep syncing.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     SecureField("Passphrase", text: $passphrase)
-                    Button("Sign In") {
-                        working = true
-                        let secret = passphrase
-                        Task {
-                            await sync.signInAgain(passphrase: secret)
-                            working = false
-                            if sync.status != .signedOut { passphrase = "" }
-                        }
-                    }
+                    Button("Sign In") { signInAgain() }
                     .disabled(passphrase.isEmpty || working)
                 }
-            } else {
+                if sync.askingPassphraseChanged {
+                    Text("If you didn't change it, don't sign in: the server may be dishonest.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Button("I Changed the Passphrase: Sign In") { signInAgain(passphraseChanged: true) }
+                        .disabled(passphrase.isEmpty || working)
+                }
+            } else if sync.status != .signedOut {
                 LabeledContent("Last synced") {
                     if sync.status == .syncing {
                         HStack { ProgressView().controlSize(.small); Text("Syncing…") }
@@ -415,20 +465,42 @@ private struct SyncStatusSections: View {
                     Text("\(sync.tooLarge) item\(sync.tooLarge == 1 ? " is" : "s are") larger than the server accepts and \(sync.tooLarge == 1 ? "isn't" : "aren't") synced. Shorten \(sync.tooLarge == 1 ? "it" : "them") to sync.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-                Button("Sync Now") { sync.syncNow() }.disabled(sync.status == .syncing || sync.changedCertificate != nil)
+                if sync.overLimit > 0 {
+                    Text("\(sync.overLimit) item\(sync.overLimit == 1 ? "" : "s") from other devices \(sync.overLimit == 1 ? "isn't" : "aren't") shown here: this profile already has as many favourites, Reading List pages or addresses as sync can add. Nothing was deleted.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Button("Sync Now") { sync.syncNow() }.disabled(sync.status == .syncing || sync.changedCertificate != nil || sync.lateRemoval != nil)
             }
             SyncErrorText(text: sync.lastError)
+            if let removal = sync.lateRemoval {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("History was cleared on another device, or limited to fewer days, before this Mac started syncing. Saker has only just found out. Doing the same here would remove \(removal.visits.formatted()) history visit\(removal.visits == 1 ? "" : "s") from this Mac. Sync is paused until you choose.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Keep My History") { sync.answerLateRemoval(removal, keep: true) }.keyboardShortcut(.defaultAction)
+                        Button("Remove", role: .destructive) { sync.answerLateRemoval(removal, keep: false) }
+                    }
+                }
+            }
             if let certificate = sync.changedCertificate {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("The server now presents a different certificate. Saker won't connect until you confirm it. Check that its fingerprint matches the one on the server's admin page:")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                     Text(certificate.grouped).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("Certificate for \(certificate.subject)").font(.caption).foregroundStyle(.secondary)
-                    Button("Trust the New Certificate…") { confirmingCertificate = true }
+                    CertificateSubjectText(certificate: certificate)
+                    Button("Trust the New Certificate…") { confirmingCertificate = certificate }
                 }
             }
         } header: {
             Text("Status")
+        }
+        if !sync.needsUpgrade {
+            Section {
+                InstallExtensionsToggle()
+            } footer: {
+                Text("Extensions you add on another device are installed here from addons.mozilla.org with the permissions you allowed there. If one asks for more, it waits in Settings › Extensions for you to review. Safari extensions, and extensions' own settings, don't sync.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         Section {
             ForEach(sync.devices) { device in
@@ -450,16 +522,18 @@ private struct SyncStatusSections: View {
             Text("Removing a device signs it out, and its open tabs disappear from your other devices. It keeps what it already synced.").font(.caption).foregroundStyle(.secondary)
         }
         Section {
-            Button("Change Passphrase…") { changingPassphrase = true }.disabled(sync.status == .signedOut)
+            Button("Change Passphrase…") { changingPassphrase = true }.disabled(sync.status == .signedOut || sync.needsUpgrade)
+            // Also while syncing, which it stops: a server could otherwise keep a sync going to keep it on.
             Button("Turn Off Sync for This Profile…", role: .destructive) { confirmingTurnOff = true }
-                .disabled(sync.status == .syncing)
         }
-        .task { if sync.status != .signedOut { await sync.refreshDevices() } }
+        // Not while a changed certificate waits to be compared: another connection could replace it under the user's eyes.
+        .task { if sync.status != .signedOut, sync.changedCertificate == nil { await sync.refreshDevices() } }
         .sheet(isPresented: $changingPassphrase) { ChangePassphraseSheet() }
-        .confirmationDialog("Trust the server's new certificate?", isPresented: $confirmingCertificate) {
-            Button("Trust This Certificate") { sync.trustChangedCertificate() }
-        } message: {
-            Text("Only if its fingerprint, \(sync.changedCertificate?.grouped ?? ""), matches the one on the server's admin page. A certificate you didn't expect can mean someone is intercepting the connection.")
+        .confirmationDialog("Trust the server's new certificate?", isPresented: Binding(get: { confirmingCertificate != nil }, set: { if !$0 { confirmingCertificate = nil } }),
+                            presenting: confirmingCertificate) { certificate in
+            Button("Trust This Certificate") { sync.trustChangedCertificate(certificate) }
+        } message: { certificate in
+            Text("Only if its fingerprint, \(certificate.grouped), matches the one on the server's admin page. A certificate you didn't expect can mean someone is intercepting the connection.")
         }
         .confirmationDialog("Turn off sync for this profile?", isPresented: $confirmingTurnOff) {
             Button("Turn Off Sync", role: .destructive) { Task { await sync.turnOff() } }
@@ -477,7 +551,17 @@ private struct SyncStatusSections: View {
                 removing = nil
             }
         } message: {
-            Text("It is signed out and must sign in again with the passphrase to sync. If it was lost or stolen, change the passphrase too, so it can't read anything synced from now on. It keeps what it already synced.")
+            Text("It is signed out and must sign in again with the passphrase to sync. If it was lost or stolen, change the passphrase too, so it can't read anything synced from now on. It keeps what it already synced and, with a copy of the server's data, could still check whether a page it guesses is in your Reading List or an extension is in your list.")
+        }
+    }
+
+    private func signInAgain(passphraseChanged: Bool = false) {
+        working = true
+        let secret = passphrase
+        Task {
+            await sync.signInAgain(passphrase: secret, passphraseChanged: passphraseChanged)
+            working = false
+            if sync.status != .signedOut { passphrase = "" }
         }
     }
 
@@ -485,6 +569,60 @@ private struct SyncStatusSections: View {
         let platform = device.platform == "macos" ? "Mac" : device.platform == "windows" ? "Windows" : device.platform
         guard let seen = try? Date(device.lastSeen, strategy: .iso8601) else { return platform }
         return "\(platform), last seen \(seen.formatted(.relative(presentation: .named)))"
+    }
+}
+
+private struct InstallExtensionsToggle: View {
+    var body: some View {
+        @Bindable var sync = SyncManager.shared
+        Toggle("Install extensions from my other devices", isOn: $sync.installsExtensions)
+    }
+}
+
+/// The account is still on version 1 (Saker 0.1.2 and earlier).
+private struct SyncUpgradeSection: View {
+    private var sync = SyncManager.shared
+    @State private var passphrase = ""
+    @State private var working = false
+
+    var body: some View {
+        Section {
+            Text("This account can also sync pinned tabs, tab groups and extensions, with stronger sign-in protection. Enter your passphrase to update it.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Back up your sync server first. Your other devices will be signed out: update Saker on them, then sign in again.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                SecureField("Passphrase", text: $passphrase)
+                Button("Update Account") {
+                    working = true
+                    let secret = passphrase
+                    Task {
+                        await sync.upgradeAccount(passphrase: secret)
+                        working = false
+                        if !sync.needsUpgrade { passphrase = "" }
+                    }
+                }
+                .disabled(passphrase.isEmpty || working)
+                if working { ProgressView().controlSize(.small) }
+            }
+        } header: {
+            Text("Update your account")
+        }
+    }
+}
+
+/// For a key change started on a device that no longer exists.
+private struct OnlyDeviceButton: View {
+    private var sync = SyncManager.shared
+    @State private var confirming = false
+
+    var body: some View {
+        Button("That Device Is Gone…") { confirming = true }
+            .confirmationDialog("Finish without the other device?", isPresented: $confirming) {
+                Button("Finish on This Mac") { Task { await sync.finishAsOnlyDevice() } }
+            } message: {
+                Text("Do this only if no other device still syncs with this account. This Mac then accepts everything on the server as it is, including anything a device you removed may have changed.")
+            }
     }
 }
 
@@ -496,6 +634,8 @@ private struct ChangePassphraseSheet: View {
     @State private var confirm = ""
     @State private var working = false
 
+    private var known: [String] { PassphraseStrength.known(username: sync.link?.username ?? "", server: sync.link?.server.url) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Change Passphrase").font(.headline)
@@ -504,7 +644,7 @@ private struct ChangePassphraseSheet: View {
                 SecureField("New passphrase", text: $new)
                 SecureField("Confirm new passphrase", text: $confirm)
             }
-            PassphraseStrengthView(passphrase: $new, confirm: $confirm)
+            PassphraseStrengthView(passphrase: $new, confirm: $confirm, known: known)
             Text("Other devices are signed out and sign in again with the new passphrase. A lost passphrase can't be recovered.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SyncErrorText(text: sync.lastError)
@@ -521,7 +661,7 @@ private struct ChangePassphraseSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(current.isEmpty || !PassphraseStrength.cached(new).acceptable || new != confirm || working)
+                .disabled(current.isEmpty || !PassphraseStrength.cached(new, known: known).acceptable || new != confirm || working)
             }
         }
         .padding(20)

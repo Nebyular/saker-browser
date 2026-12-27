@@ -16,6 +16,8 @@ struct FeedbackView: View {
     @State private var title = ""
     @State private var details = ""
     @State private var picture: NSImage?
+    /// The private window the picture is of; the picture goes when it closes.
+    @State private var privateSource: ObjectIdentifier?
     @State private var message = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -53,7 +55,7 @@ struct FeedbackView: View {
                 .accessibilityLabel("Description")
             HStack {
                 Button(picture == nil ? "Add Picture of Current Page" : "Take Picture Again", action: takePicture)
-                if picture != nil { Button("Remove Picture") { picture = nil } }
+                if picture != nil { Button("Remove Picture") { removePicture() } }
             }
             if let picture {
                 Image(nsImage: picture).resizable().scaledToFit().frame(maxHeight: 140)
@@ -73,6 +75,28 @@ struct FeedbackView: View {
         }
         .padding(20)
         .frame(width: 520)
+        // macOS keeps this window's contents after it closes.
+        .onAppear(perform: reset)
+        .onDisappear(perform: reset)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            // The browser window's own handling of this may come after.
+            Task { @MainActor in
+                if let privateSource, !BrowserWindowModel.orderedOpenWindows().contains(where: { ObjectIdentifier($0) == privateSource }) { removePicture() }
+            }
+        }
+    }
+
+    private func removePicture() {
+        picture = nil
+        privateSource = nil
+    }
+
+    private func reset() {
+        kind = .bug
+        title = ""
+        details = ""
+        message = ""
+        removePicture()
     }
 
     private var report: String {
@@ -87,13 +111,14 @@ struct FeedbackView: View {
     }
 
     private func takePicture() {
-        guard let webView = BrowserWindowModel.lastActive?.selectedTab?.webView else {
+        guard let window = BrowserWindowModel.lastActive, let webView = window.selectedTab?.webView else {
             message = "Open a page in a Saker window first."
             return
         }
         webView.takeSnapshot(with: nil) { image, _ in
             MainActor.assumeIsolated {
                 picture = image
+                privateSource = window.isPrivate ? ObjectIdentifier(window) : nil
                 message = image == nil ? "The picture could not be taken." : ""
             }
         }

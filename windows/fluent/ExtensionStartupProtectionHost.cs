@@ -17,7 +17,7 @@ internal sealed partial class WebKitHost
     internal bool HoldsUnretiredTabs=>tabs.Any(tab=>!tab.Closed && Unretired(tab));
     internal bool IsUnretiredTab(EngineTab tab)=>!tab.Closed && Unretired(tab);
     private void RefreshUnretiredPage(IntPtr page){if(tabs.FirstOrDefault(value=>!value.Closed && value.Page==page) is {} tab)changed(tab);}
-    internal const string UnretiredRestartText="Extension changes need a restart of Saker. This tab cannot load pages until then.";
+    internal const string UnretiredRestartText="Restart Saker to finish the extension changes. This tab can't load pages until then.";
     private bool HoldUnretiredPage(IntPtr page)
     {
         var tab=tabs.FirstOrDefault(value=>!value.Closed && value.Page==page);
@@ -91,7 +91,7 @@ internal sealed partial class WebKitHost
             if(startupProtectionPending||startupProtectionDisposed)break;
             if(Unretired(pair.Key) || !startupNavigations.Remove(pair.Key,out var work))continue;
             var tab=pair.Key;
-            if(disposed||tab.Closed||tab.Page!=work.Page||tab.RendererTerminated){work.Reject("Navigation ended while extension protection was starting.");continue;}
+            if(disposed||tab.Closed||tab.Page!=work.Page||tab.RendererTerminated){work.Reject("The page stopped loading while your extensions were starting.");continue;}
             try{work.Start();}catch(Exception error){work.Reject("Deferred navigation failed: "+error.GetType().Name);}
         }
     }
@@ -104,7 +104,7 @@ internal sealed partial class WebKitHost
         if(tab.IsExtensionHost||!startupProtectionPending && !Unretired(tab))return false;
         if(startupProtectionDisposed||disposed||tab.Closed){reject("The browser tab has closed.");return true;}
         CancelStartupNavigation(tab,"A newer navigation replaced the pending request.");
-        if(startupNavigations.Count>=512){reject("Too many navigations are waiting for extension protection.");return true;}
+        if(startupNavigations.Count>=512){reject("Too many pages are waiting for your extensions to start.");return true;}
         startupNavigations.Add(tab,new(tab.Page,start,reject,state,url));
         Log.Write("Navigation waiting for extension request protection tab="+tab.Id);return true;
     }

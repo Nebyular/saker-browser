@@ -16,11 +16,11 @@ public sealed partial class MainWindow
         var bundles=new ComboBox{Header="Saved import",ItemsSource=archive.Bundles.OrderByDescending(b=>b.ImportedUtc).ToArray(),DisplayMemberPath=nameof(ImportedSessionBundleRecord.Label),HorizontalAlignment=HorizontalAlignment.Stretch};
         var windows=new ComboBox{Header="Source window",HorizontalAlignment=HorizontalAlignment.Stretch};
         var details=Label("");var tabs=new ListView{MaxHeight=220,SelectionMode=ListViewSelectionMode.None};
-        var notice=Label(archive.Bundles.Count==0?"No imported sessions yet. Use Library → Import browser data to choose a Chrome or Edge session snapshot.":"Inspect a saved source window, then add its tabs in the background. Your current tab stays selected; pages load when you select them.");
+        var notice=Label(archive.Bundles.Count==0?"No imported sessions yet. To add one, choose Library → Import browser data and a Chrome or Edge session file.":"Look through a saved window, then add its tabs in the background. You stay on your current tab, and each page loads when you select it.");
         var add=new Button{Content="Add window's tabs in background",IsEnabled=false};
         var retry=new Button{Content="Retry saving",Visibility=Visibility.Collapsed};
         var body=Form();body.Children.Add(bundles);body.Children.Add(windows);body.Children.Add(details);body.Children.Add(tabs);
-        body.Children.Add(Label("This action adds the selected window to the current browser window. Window layout, groups, splits and source navigation metadata stay in the archive. Browser-specific back/forward history and form state are not applied."));
+        body.Children.Add(Label("This adds the saved window's tabs to the current window. Its layout, tab groups and split views aren't recreated, but they stay in the saved import. Back and forward history and anything typed into forms aren't restored."));
         var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};actions.Children.Add(add);actions.Children.Add(retry);body.Children.Add(actions);body.Children.Add(notice);
         var dialog=new ContentDialog{Title="Imported sessions",Content=new ScrollViewer{Content=body,MaxHeight=620,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},CloseButtonText="Close",DefaultButton=ContentDialogButton.Close};
         bool busy=false,unsaved=false;
@@ -48,7 +48,7 @@ public sealed partial class MainWindow
             try{
                 if(!ReferenceEquals(archive,owner.ImportedSessionArchive) || !archive.Bundles.Any(b=>ReferenceEquals(b,bundle)))throw new InvalidOperationException("Imported sessions changed. Close this window and reopen Imported sessions.");
                 var expected=owner.SavedSessionSnapshot;
-                var records=ImportedSessionOpening.Prepare(choice.Window,BrowserTabs.TabItems.Count);
+                var records=ImportedSessionOpening.Prepare(choice.Window,TabCount);
                 // Reserve rollback bookkeeping before any XAML item/ID exists.
                 // List growth after a successful append could otherwise lose
                 // the only reference identifying an item owned by this batch.
@@ -58,7 +58,7 @@ public sealed partial class MainWindow
                 using(var batch=BeginSessionTabBatch(saveOnDispose:false)){
                     try{
                         foreach(var record in records)prepared.Add(AppendDeferredSessionTab(record));
-                        owner.CommitSessionSnapshot(expected,archive,LogicalSessionTabs(),LogicalSessionSelectedIndex());committed=true;
+                        owner.CommitSessionSnapshot(expected,archive,LogicalSessionTabs(),LogicalSessionSelectedIndex(),TabGroupInfos());committed=true;
                     }catch{
                         // Before publication these IDs/items were never exposed
                         // to extensions or persisted. Remove only our own batch.
@@ -74,13 +74,13 @@ public sealed partial class MainWindow
             }catch(Exception error){
                 if(Alive()){
                     unsaved=committed;
-                    notice.Text=committed?"The tabs were added, but saving was not confirmed. Keep the browser open and retry saving. "+error.Message:"No tabs were added. "+error.Message;
+                    notice.Text=committed?"The tabs were added, but Saker couldn't confirm that they were saved. Keep Saker open and choose Retry saving. "+error.Message:"No tabs were added. "+error.Message;
                 }
             }finally{if(Alive()){busy=false;Controls();}}
         };
         retry.Click+=async(_,_)=>{
             if(!Alive() || busy || !unsaved)return;busy=true;Controls();
-            try{await owner.FlushAsync();if(Alive()){unsaved=false;notice.Text="Saved. The background tabs and original archive are retained.";}}
+            try{await owner.FlushAsync();if(Alive()){unsaved=false;notice.Text="Saved. The new tabs and the original import are both kept.";}}
             catch(Exception error){if(Alive())notice.Text="Saving was not confirmed: "+error.Message;}
             finally{if(Alive()){busy=false;Controls();}}
         };

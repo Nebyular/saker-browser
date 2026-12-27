@@ -39,6 +39,25 @@ public sealed partial class MainWindow : IExtensionWindowBrowser
     private bool mainExtensionWindowEverActive;
     private void ExtensionMainActivationChanged(bool active)
     {if(active){mainExtensionWindowEverActive=true;lastFocusedExtensionWindow=1;}host?.PublishExtensionWindowFocus(active?1:-1);}
+    private readonly HashSet<IntPtr> hiddenExtensionWindows=[];
+    // Extension windows stay above the main window, so they could cover a browser
+    // dialog or take its place under the pointer. Hide them while one is open.
+    private void UpdateExtensionWindowVisibility()
+    {
+        if(closing || host==null)return;
+        if(appDialogActive){
+            var foreground=false;
+            foreach(var handle in host.ExtensionWindowHandles()){
+                if(!NativeWindow.IsWindowVisible(handle))continue;
+                foreground|=ExtensionWindowFacts.IsForeground(handle);hiddenExtensionWindows.Add(handle);WK.ShowWindow(handle,0);
+            }
+            host?.DismissExtensionActionPopups();if(foreground)Activate();
+        }else if(hiddenExtensionWindows.Count!=0){
+            var hidden=hiddenExtensionWindows.ToArray();hiddenExtensionWindows.Clear();
+            var live=host.ExtensionWindowHandles();
+            foreach(var handle in hidden)if(live.Contains(handle))WK.ShowWindow(handle,8); // Shown again without taking focus.
+        }
+    }
     private void RequireExtensionWindowThread()
     {
         if(!DispatcherQueue.HasThreadAccess)throw new InvalidOperationException("Browser windows belong to the UI dispatcher.");
@@ -91,6 +110,7 @@ public sealed partial class MainWindow : IExtensionWindowBrowser
         host?.RequireExtensionCreationWork();
         RequireExtensionWindowThread();if(windowCloseRequested)throw new InvalidOperationException("The browser is closing.");
         if(id==1){if(AppWindow.Presenter is OverlappedPresenter {State:OverlappedPresenterState.Minimized} presenter)presenter.Restore();Activate();return ExtensionWindowFacts.Snapshot(AppWindow,WinRT.Interop.WindowNative.GetWindowHandle(this),1,"normal");}
+        if(host!.CanShowExtensionUi?.Invoke()!=true)throw new InvalidOperationException("Extension windows are unavailable during another browser interaction.");
         var popup=ExtensionPopup(id);popup.Show();return popup.Snapshot(id);
     }
     Task IExtensionWindowBrowser.ClosePopupAsync(int id)

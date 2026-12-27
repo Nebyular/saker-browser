@@ -81,7 +81,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
             options=ExtensionNotificationOptions.Parse(Value(args,"options"),method=="notifications.update"?previous?.Options:null);
             _=ExtensionManager.NotificationIconPath(options.IconUrl,owner.Id);
         }
-        if(pending.Count>=1024 || notificationOperations.Count>=32 || notificationOperations.Values.Count(value=>value.Owner.Id==owner.Id)>=8)throw new InvalidOperationException("The notification operation queue is full.");
+        RequirePendingSpace(sender);
+        if(notificationOperations.Count>=32 || notificationOperations.Values.Count(value=>value.Owner.Id==owner.Id)>=8)throw new InvalidOperationException("The notification operation queue is full.");
         var token=Token();pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};notificationOperations.Add(token,(owner,new()));notificationPendingKeys.Add(key);
         if(!TryQueueCreationWork(()=>RunNotificationMutation(token,sender,owner,id,method,options,previous),()=>FinishNotificationOperation(token,key,null,"The notification caller was retired."))){
             pending.Remove(token);if(notificationOperations.Remove(token,out var rejected))rejected.Cancel.Dispose();notificationPendingKeys.Remove(key);throw new InvalidOperationException("The notification operation could not be queued.");

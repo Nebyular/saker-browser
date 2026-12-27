@@ -61,9 +61,9 @@ internal static class ImportDownloadChromium
         }
         var skipped=0;var visits=includeVisits?ImportSqlite.ReadChromium(memory,cancellation,out skipped):new List<ProfileImportVisit>();
         memory.VerifySourceUnchanged();
-        var warnings=new List<string>{"Download history is inert source metadata. Files are not copied, opened, checked or resumed; source status/danger flags are not local safety or existence decisions.","Opaque embedder download data is omitted with its original byte length. Credential-bearing and inline data URLs are omitted by field/index. This is not an all-fields-lossless migration."};
-        warnings.Add($"Captured {records.Count} download records with {omissionCount} typed field omissions. Source current/target paths and remaining URLs can contain private metadata.");
-        if(memory.ClosedWalHeaderNormalized)warnings.Add("Only the stable closed database's private memory header was normalized; source bytes remained unchanged. Live or sidecar-bearing WAL is refused.");
+        var warnings=new List<string>{"This is only a list of past downloads. The files aren't copied, opened, checked or resumed. The other browser's status and warnings don't tell you whether a file is safe or still there.","The other browser's internal download data is left out, and only its size is recorded. Addresses that contain sign-in details or the file's own data are left out too, so this isn't a complete copy."};
+        warnings.Add($"Found {records.Count} download records, with {omissionCount} fields left out. The file locations and addresses that remain may contain private details.");
+        if(memory.ClosedWalHeaderNormalized)warnings.Add("Saker read a private copy of the database, and the original isn't changed. It refuses one that the other browser is still using or left temporary files beside.");
         return new(Array.AsReadOnly(records.ToArray()),Array.AsReadOnly(visits.ToArray()),skipped,provenance,Array.AsReadOnly(warnings.ToArray()),omissionCount);
     }
     private static InvalidDataException Invalid()=>new("Unsupported or malformed Chromium History70 download metadata");

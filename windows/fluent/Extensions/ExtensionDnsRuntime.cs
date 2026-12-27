@@ -4,12 +4,12 @@ namespace SakerBrowser.Extensions;
 
 internal sealed partial class ExtensionRuntimeCoordinator
 {
-    private sealed class DnsOperation(Endpoint sender,InstalledExtension owner,string id,long revision,ExtensionDnsNative.Request request)
+    private sealed class DnsOperation(Endpoint sender,InstalledExtension owner,string id,long revision,long serial,ExtensionDnsNative.Request request)
     {
         internal readonly Endpoint Sender=sender;
         internal readonly InstalledExtension Owner=owner;
         internal readonly string Id=id;
-        internal readonly long Revision=revision;
+        internal readonly long Revision=revision,Serial=serial;
         internal readonly ExtensionDnsNative.Request Request=request;
         internal readonly CancellationTokenSource Cancellation=new();
         internal bool Running;
@@ -17,6 +17,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private readonly Dictionary<string,DnsOperation> dnsOperations=[];
     private long dnsRevision;
     private int runningDns;
+    private long dnsSerial;
+    private readonly Dictionary<string,long> dnsServed=new(StringComparer.Ordinal);
     private bool HasDnsWork(string id)=>dnsOperations.Values.Any(value=>value.Sender.Id==id && DnsCurrent(value));
     private object DispatchDns(Endpoint sender,string method,JsonElement args)
     {
@@ -29,7 +31,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(!ExtensionDnsNative.Supported)throw new PlatformNotSupportedException("Windows DNS is unavailable.");
         var request=ExtensionDnsNative.Parse(args);
         if(dnsOperations.Count>=64 || dnsOperations.Values.Count(value=>value.Sender.Id==sender.Id)>=8)throw new InvalidOperationException("DNS lookup queue is full.");
-        var id=Token();var operation=new DnsOperation(sender,owner,id,Volatile.Read(ref dnsRevision),request);dnsOperations.Add(id,operation);
+        var id=Token();var operation=new DnsOperation(sender,owner,id,Volatile.Read(ref dnsRevision),++dnsSerial,request);dnsOperations.Add(id,operation);
+        operation.Cancellation.Token.Register(()=>dispatcher.TryEnqueue(PumpDns));
         operation.Cancellation.CancelAfter(TimeSpan.FromSeconds(15));
         // Queue after returning the token: literal/cache hits can finish inline
         // in Windows and must not beat JS deferredCall mailbox registration.
@@ -42,12 +45,32 @@ internal sealed partial class ExtensionRuntimeCoordinator
         && manager.Installed.Any(value=>ReferenceEquals(value,operation.Owner) && value.Enabled && value.Unsupported.Length==0) && manager.HasPermission(operation.Owner,"dns");
     private void PumpDns()
     {
-        foreach(var operation in dnsOperations.Values.Where(value=>!value.Running).OrderBy(value=>value.Request.Priority).ToArray()){
-            if(runningDns>=4)break;
-            operation.Running=true;runningDns++;
-            if(!DnsCurrent(operation))operation.Cancellation.Cancel();
-            _=Task.Run(()=>RunDns(operation));
+        // A waiting lookup that expired or lost its page ends without a turn.
+        var ended=dnsOperations.Values.Where(value=>!value.Running && !DnsCurrent(value)).ToArray();
+        foreach(var operation in ended)FinishDns(operation,null,null);
+        if(ended.Length!=0 && !disposed)Schedule();
+        // Extensions take turns, and one can use only half of the slots. The
+        // priority it chooses orders its own lookups, never another extension's.
+        while(runningDns<4){
+            var next=dnsOperations.Values.Where(value=>!value.Running && dnsOperations.Values.Count(other=>other.Running && other.Sender.Id==value.Sender.Id)<2)
+                .OrderBy(value=>dnsServed.GetValueOrDefault(value.Sender.Id)).ThenBy(value=>value.Request.Priority).ThenBy(value=>value.Serial).FirstOrDefault();
+            if(next==null)break;
+            dnsServed[next.Sender.Id]=++dnsSerial;next.Running=true;runningDns++;
+            _=Task.Run(()=>RunDns(next));
         }
+    }
+    private void FinishDns(DnsOperation operation,object? response,string? error)
+    {
+        try{
+            if(DnsRecipientCurrent(operation)){
+                // Revocation may send an error to that same still-live
+                // document, but never releases addresses to a stale grant.
+                bool current=DnsCurrent(operation);
+                bridge.SendEvent(new{target=operation.Sender.Target,type="runtime.reply",requestId=operation.Id,response=current?response:null,error=current?error:"DNS authority was retired or the lookup was cancelled."});
+                Touch(operation.Sender.Id,parentApi:true);
+            }
+        }catch(Exception failure){Log.Write("DNS reply: "+failure.GetType().Name);}
+        finally{dnsOperations.Remove(operation.Id);if(operation.Running)runningDns--;operation.Cancellation.Dispose();}
     }
     private async Task RunDns(DnsOperation operation)
     {
@@ -60,17 +83,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         catch(ExtensionDnsNative.DnsFailure failure){error=failure.Message;}
         catch(Exception){error="DNS lookup failed in the Windows resolver.";}
         var completedResponse=response;var completedError=error;
-        if(!dispatcher.TryEnqueue(()=>{
-            try{
-                if(DnsRecipientCurrent(operation)){
-                    // Revocation may send an error to that same still-live
-                    // document, but never releases addresses to a stale grant.
-                    bool current=DnsCurrent(operation);
-                    bridge.SendEvent(new{target=operation.Sender.Target,type="runtime.reply",requestId=operation.Id,response=current?completedResponse:null,error=current?completedError:"DNS authority was retired or the lookup was cancelled."});
-                    Touch(operation.Sender.Id,parentApi:true);
-                }
-            }finally{dnsOperations.Remove(operation.Id);runningDns--;operation.Cancellation.Dispose();PumpDns();Schedule();}
-        }))operation.Cancellation.Dispose();
+        if(!dispatcher.TryEnqueue(()=>{FinishDns(operation,completedResponse,completedError);PumpDns();Schedule();}))operation.Cancellation.Dispose();
     }
     private void RemoveDnsEndpoint(Endpoint endpoint)
     {foreach(var operation in dnsOperations.Values.Where(value=>value.Sender==endpoint))operation.Cancellation.Cancel();}

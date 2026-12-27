@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         discardAssessmentRunning=true;
         try {
             var generation=tab.DocumentGeneration;
-            var dialog=new ContentDialog {Title="Discard this tab?",Content=new TextBlock {Text="This releases the live page. Selecting the tab again reloads it from its saved navigation history. In-page state and unsaved work are not backed up.",TextWrapping=TextWrapping.Wrap,MaxWidth=480},PrimaryButtonText="Check and discard",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+            var dialog=new ContentDialog {Title="Discard this tab?",Content=new TextBlock {Text="This unloads the page to free memory. It loads again when you select the tab. Unsaved work on the page isn't kept.",TextWrapping=TextWrapping.Wrap,MaxWidth=480},PrimaryButtonText="Check and discard",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
             if(await ShowAppDialogAsync(dialog)!=ContentDialogResult.Primary || closing || tab.Closed || SelectedTab!=tab || host==null || generation!=tab.DocumentGeneration)return;
             var assessment=await host.CheckManualDiscardAsync(tab);
             if(closing || tab.Closed || SelectedTab!=tab || host==null)return;
@@ -42,7 +42,8 @@ public sealed partial class MainWindow
     }
     private bool HandleResourceCloseCancelled(EngineTab tab) {
         if(!tab.ResourceDiscardPending)return false;
-        tab.ResourceDiscardPending=false;if(!closing){StatusText.Text="Discard cancelled; the live page was retained.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
+        tab.ResourceDiscardPending=false;tab.CloseWhenAsleep=false;var automatic=tab.AutomaticSleepPending;tab.AutomaticSleepPending=false;tab.LastUsedTick=Environment.TickCount64;
+        if(!closing){if(!automatic)StatusText.Text="Cancelled. The page is still loaded.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
         CancelExtensionRecycle("A page asked to stay. Extension changes apply after a restart.",false);return true;
     }
     private void CommitResourceDiscard(EngineTab tab) {
@@ -51,7 +52,7 @@ public sealed partial class MainWindow
             var currentUrl=WebKitHost.RecoverableUrl(tab);
             var session=new SessionTab(currentUrl,tab.Zoom,tab.Title,tab.Pinned,host.BrowserFileIntentSnapshot(tab,currentUrl));
             var record=new ResourceDiscardedTab(host.CaptureAndDiscard(tab),session);discardedResourceTabs.Add(record);
-            items.Remove(tab);recordedVisits.Remove(tab);restoreZoom.Remove(tab);item.Tag=record;item.Header=session.Title+" — discarded";
+            items.Remove(tab);recordedVisits.Remove(tab);restoreZoom.Remove(tab);item.Tag=record;item.Header=session.Title+(tab.AutomaticSleepPending?" — asleep":" — discarded");
             var flyout=new MenuFlyout {ShouldConstrainToRootBounds=false};var restore=new MenuFlyoutItem {Text="Restore tab"};
             // Restoring replaces ContextFlyout; closing removes its anchor.
             // Defer both until dismissal and keep the captured record identity.
@@ -59,14 +60,20 @@ public sealed partial class MainWindow
                 && discardedResourceTabs.Contains(record) && BrowserTabs.TabItems.Contains(item);
             restore.Click+=(_,_)=>MenuAction(()=>{if(StillOwned()){BrowserTabs.SelectedItem=item;RestoreDiscardedSelection();}});flyout.Items.Add(restore);
             var close=new MenuFlyoutItem {Text="Close tab"};close.Click+=(_,_)=>MenuAction(()=>{if(StillOwned())TryCloseDiscardedTab(item);});flyout.Items.Add(close);item.ContextFlyout=flyout;
-            flyout.Opening+=(_,_)=>TrackChromeFlyout(flyout,true);
+            flyout.Opening+=(_,_)=>{
+                // The window's groups may have changed since the tab went to sleep.
+                while(flyout.Items.Count>2)flyout.Items.RemoveAt(2);
+                foreach(var entry in TabGroupMenuItems(item,action=>MenuAction(()=>{if(StillOwned())action();})))flyout.Items.Add(entry);
+                TrackChromeFlyout(flyout,true);
+            };
             flyout.Closed+=(_,_)=>TrackChromeFlyout(flyout,false);
             host.UpdateVisibility();RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();
             PublishExtensionTabState();
-            if(!windowCloseRequested)discardedResourceRestoreButton?.Focus(FocusState.Programmatic);
+            if(!windowCloseRequested && !tab.AutomaticSleepPending)discardedResourceRestoreButton?.Focus(FocusState.Programmatic);
             Log.Write("Native view discarded tab="+tab.Id+"; session snapshot retained");
             if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);
             ExtensionRecycleTabDiscarded();
+            SharedTabSlept(tab,item);
         }catch(Exception error){tab.ResourceDiscardPending=false;Log.Write("Discard snapshot: "+error.GetType().Name);StatusText.Text="The tab could not be discarded.";CancelExtensionRecycle("Restarting to apply extension changes.",true);}
     }
     private bool RestoreDiscardedSelection() {
@@ -83,14 +90,16 @@ public sealed partial class MainWindow
         PublishExtensionTabState();
         return true;
     }
-    private bool TryCloseDiscardedTab(TabViewItem item) {
+    // `remember`: another device closed it, so the user can get it back here.
+    private bool TryCloseDiscardedTab(TabViewItem item,bool remember=false) {
         if(item.Tag is not ResourceDiscardedTab record)return false;
         var index=BrowserTabs.TabItems.IndexOf(item);var selected=ReferenceEquals(BrowserTabs.SelectedItem,item);
+        if(remember)RememberClosedTab(record.Snapshot,item);
         selecting=true;
-        try{BrowserTabs.TabItems.Remove(item);discardedResourceTabs.Remove(record);record.Dispose();}finally{selecting=false;}
+        try{BrowserTabs.TabItems.Remove(item);discardedResourceTabs.Remove(record);if(!remember)record.Dispose();}finally{selecting=false;}
         NotifyExtensionTabClosed(record.Snapshot.ExtensionTabId);
-        if(BrowserTabs.TabItems.Count==0){RequestWindowClose();return true;}
-        if(selected){var previous=selecting;selecting=true;try{BrowserTabs.SelectedIndex=Math.Min(index,BrowserTabs.TabItems.Count-1);}finally{selecting=previous;}if(bulkCloseReturnTab==null)ApplySelectedLogicalTab();}
+        if(TabCount==0){RequestWindowClose();return true;}
+        if(selected){var previous=selecting;selecting=true;try{SelectNearTab(index);}finally{selecting=previous;}if(bulkCloseReturnTab==null)ApplySelectedLogicalTab();}
         RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();return true;
     }
     private IReadOnlyList<SessionTab> ResourceAwareSessionTabs()=>BrowserTabs.TabItems.OfType<TabViewItem>().Select(LogicalSessionTab).Where(value=>value!=null).Cast<SessionTab>().ToArray();
@@ -100,17 +109,17 @@ public sealed partial class MainWindow
         if(discardedResourcePanel==null && placeholder) {
             discardedResourcePanel=new StackPanel {Spacing=16,MaxWidth=600,Margin=new Thickness(32),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
             discardedResourcePanel.Children.Add(new TextBlock {Text="This tab was discarded",FontSize=28});
-            discardedResourcePanel.Children.Add(new TextBlock {Text="Its live page has been released. Restore to reload its saved navigation history.",TextWrapping=TextWrapping.Wrap});
+            discardedResourcePanel.Children.Add(new TextBlock {Text="This page was unloaded to free memory. Restore the tab to load it again with its history.",TextWrapping=TextWrapping.Wrap});
             discardedResourceRestoreButton=new Button {Content="Restore tab"};discardedResourceRestoreButton.Click+=(_,_)=>ApplySelectedLogicalTab();discardedResourcePanel.Children.Add(discardedResourceRestoreButton);WebViewport.Children.Add(discardedResourcePanel);
         }
-        if(discardedResourcePanel!=null){discardedResourcePanel.Visibility=placeholder?Visibility.Visible:Visibility.Collapsed;var labels=discardedResourcePanel.Children.OfType<TextBlock>().ToArray();labels[0].Text=deferred!=null?"Saved tab is waiting to load":"This tab was discarded";labels[1].Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Its address and tab settings are preserved. Retry loading this tab.":"Its live page has been released. Restore to reload its saved navigation history.";}
+        if(discardedResourcePanel!=null){discardedResourcePanel.Visibility=placeholder?Visibility.Visible:Visibility.Collapsed;var labels=discardedResourcePanel.Children.OfType<TextBlock>().ToArray();labels[0].Text=deferred!=null?"Saved tab is waiting to load":"This tab was discarded";labels[1].Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Its address and settings are safe. Try loading it again.":"This page was unloaded to free memory. Restore the tab to load it again with its history.";}
         AddressBox.IsReadOnly=placeholder;
         if(placeholder) {
             var session=record?.Session??deferred!.Session;
             updatingAddress=true;try{AddressBox.Text=session.Url=="about:blank"?"":session.Url;}finally{updatingAddress=false;}
             FindPanel.Visibility=Visibility.Collapsed;LoadingBar.Visibility=Visibility.Collapsed;ErrorBar.IsOpen=false;
             BackButton.IsEnabled=ForwardButton.IsEnabled=ReloadButton.IsEnabled=false;PictureInPictureButton.Visibility=Visibility.Collapsed;
-            StatusText.Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Saved tab — select Restore tab to retry":"Tab discarded — restore to reload";
+            StatusText.Text=ExtensionChangesHoldTabs?ExtensionChangesHoldText:deferred!=null?"Saved tab. Select Restore tab to try again":"Tab unloaded. Restore it to load the page";
             if(startPage!=null)startPage.Visibility=Visibility.Collapsed;startPageVisible=false;
         }
         UpdateOverlaySuppression();

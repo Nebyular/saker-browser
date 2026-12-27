@@ -12,7 +12,15 @@ internal sealed record GitHubProfileStamp(string InstallIdentity,string ProfileK
 {
     internal const string FileName="saker-profile-compatibility.json";
     internal const string ActivityFileName="saker-update-in-progress.json";
-    internal byte[] Bytes()=>JsonSerializer.SerializeToUtf8Bytes(new{schemaVersion=2,installIdentity=InstallIdentity,profileKey=ProfileKey,profileId=ProfileId,lineageRootId=LineageRootId,lineageId=LineageId,channel=Channel,version=Version,profileSchema=ProfileSchema,engineCompatibility=EngineCompatibility,replacementId=ReplacementId});
+    // Written field by field: the update helper is a native program, where JsonSerializer cannot inspect types.
+    internal byte[] Bytes()
+    {
+        using var output=new MemoryStream();
+        using(var json=new Utf8JsonWriter(output)){
+            json.WriteStartObject();json.WriteNumber("schemaVersion",2);json.WriteString("installIdentity",InstallIdentity);json.WriteString("profileKey",ProfileKey);json.WriteString("profileId",ProfileId);json.WriteString("lineageRootId",LineageRootId);json.WriteString("lineageId",LineageId);json.WriteString("channel",Channel);json.WriteString("version",Version);json.WriteNumber("profileSchema",ProfileSchema);json.WriteString("engineCompatibility",EngineCompatibility);json.WriteString("replacementId",ReplacementId);json.WriteEndObject();
+        }
+        return output.ToArray();
+    }
     internal static string ProfileIdentity(string id)
     {
         GitHubUpdateProtocol.Need(id=="default"||id.Length==32&&id.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f'),"Invalid compatibility profile identity.");return id;

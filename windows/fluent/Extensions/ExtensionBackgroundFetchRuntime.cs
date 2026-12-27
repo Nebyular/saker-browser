@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace SakerBrowser.Extensions;
@@ -18,6 +20,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private readonly Dictionary<string,BackgroundFetch> backgroundFetches=[];
     private readonly Dictionary<string,FetchProbe> fetchProbes=[];
     private long fetchRevision;
+    private const int MaximumFetchEnvelopeBytes=2*1024*1024; // As SendBackgroundFetchEvent.
+    private static readonly JsonSerializerOptions fetchJson=new(){Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     private object? DispatchBackgroundFetch(Endpoint sender,string method,JsonElement args)
     {
         if(sender.Role!="background" || sender.NativeCreation?.Role!=1 || !backgrounds.TryGetValue(sender.Id,out var background)
@@ -45,9 +49,9 @@ internal sealed partial class ExtensionRuntimeCoordinator
         }
         var httpMethod=args.TryGetProperty("method",out var methodValue)?methodValue.ValueKind==JsonValueKind.String?methodValue.GetString()!:throw new ArgumentException("Invalid extension HTTP method."):"GET";
         var request=ExtensionBackgroundFetchTransport.PrepareRequest(httpMethod,requestHeaders.ToArray(),requestBody);
+        if(backgroundFetches.Count>=32 || backgroundFetches.Values.Count(value=>value.Sender.Id==sender.Id)>=16)throw new InvalidOperationException("Background fetch burst queue is full.");
         var package=EnabledExtension(sender.Id);
         if(!ReferenceEquals(package,background.Package) || !manager.HasHostPermission(sender.Id,uri.AbsoluteUri))throw new UnauthorizedAccessException("The extension has no declared host permission.");
-        if(backgroundFetches.Count>=32 || backgroundFetches.Values.Count(value=>value.Sender.Id==sender.Id)>=16)throw new InvalidOperationException("Background fetch burst queue is full.");
         var fetch=new BackgroundFetch(sender,package,Token(),background.FetchSlots);backgroundFetches.Add(fetch.RequestId,fetch);
         // Queue wait is included in the whole admitted operation deadline.
         fetch.Cancellation.CancelAfter(ExtensionBackgroundFetchTransport.MaximumDuration);
@@ -103,13 +107,22 @@ internal sealed partial class ExtensionRuntimeCoordinator
         finally {if(globalSlot)backgroundFetchSlots.Release();if(extensionSlot)fetch.ExtensionSlots.Release();}
         // Even error delivery is targeted to the exact native Document. A
         // retired owner is silently drained; it cannot wake a replacement page.
-        var envelope=JsonSerializer.Serialize(new {target=fetch.Sender.Target,type="background.fetch.result",requestId=fetch.RequestId,response,error,nativeAuthorityKey=fetch.Sender.NativeCreation!.AuthorityKey});
+        string Envelope(object? value,string? failure)=>JsonSerializer.Serialize(new {target=fetch.Sender.Target,type="background.fetch.result",requestId=fetch.RequestId,response=value,error=failure,nativeAuthorityKey=fetch.Sender.NativeCreation!.AuthorityKey},fetchJson);
+        const string failed="Background HTTP(S) request failed or exceeded its limits.";
+        // A response that cannot be delivered must still answer the extension,
+        // or its request would wait for ever.
+        string envelope;
+        try{envelope=Envelope(response,error);if(Encoding.UTF8.GetByteCount(envelope)>MaximumFetchEnvelopeBytes)envelope=Envelope(null,failed);}
+        catch(Exception){envelope=Envelope(null,failed);}
         if(!dispatcher.TryEnqueue(()=>{
             try {
                 if(FetchCurrent(fetch,revision,allowCancelled:true)) {
-                    bridge.SendBackgroundFetchEvent(envelope);Touch(fetch.Sender.Id,parentApi:true);
+                    try{bridge.SendBackgroundFetchEvent(envelope);}
+                    catch(Exception problem){Log.Write("Background fetch delivery: "+problem.GetType().Name);bridge.SendBackgroundFetchEvent(Envelope(null,failed));}
+                    Touch(fetch.Sender.Id,parentApi:true);
                 }
-            }finally {backgroundFetches.Remove(fetch.RequestId);fetch.Cancellation.Dispose();Schedule();}
+            }catch(Exception problem){Log.Write("Background fetch reply: "+problem.GetType().Name);}
+            finally {backgroundFetches.Remove(fetch.RequestId);fetch.Cancellation.Dispose();Schedule();}
         }))fetch.Cancellation.Dispose();
     }
     private void RemoveBackgroundFetchEndpoint(Endpoint endpoint)

@@ -10,7 +10,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
     private object DispatchHandlerBehaviorChanged(Endpoint sender,InstalledExtension owner,JsonElement args)
     {
         WebRequestKeys(args);
-        if(pending.Count>=1024)throw new InvalidOperationException("Too many extension operations.");
+        RequirePendingSpace(sender);
         if(!handlerCacheCalls.TryGetValue(owner.Id,out var calls))handlerCacheCalls[owner.Id]=calls=new();
         var now=Stopwatch.GetTimestamp();while(calls.TryPeek(out var oldest) && Stopwatch.GetElapsedTime(oldest,now)>=TimeSpan.FromMinutes(10))calls.Dequeue();
         if(calls.Count>=20)throw new InvalidOperationException("handlerBehaviorChanged exceeds 20 calls per ten minutes.");

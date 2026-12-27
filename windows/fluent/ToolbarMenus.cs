@@ -41,11 +41,28 @@ public sealed partial class MainWindow
         if(!menuIsOpen && !menuCommandInvoked && !closing) {
             // An outside-dismiss gesture can still own native input here.
             // The stable menu button remains focusable after the chip vanishes.
-            if(invoker==ZoomButton && !ShouldShowZoomButton())MenuButton.Focus(FocusState.Programmatic);
+            if(invoker==ZoomButton && !ShouldShowZoomButton() || invoker is {Visibility:Visibility.Collapsed})MenuButton.Focus(FocusState.Programmatic);
             else invoker?.Focus(FocusState.Programmatic);
         }
         UpdateToolbarCommandState();
         PumpDownloadApplications();
+    }
+    private InterfacePreferences interfacePreferences=new();
+    private async Task InitializeInterfacePreferencesAsync(ProfileStore owner)
+    {
+        var loaded=await InterfacePreferences.LoadAsync(owner.DirectoryPath);
+        if(closing || !ReferenceEquals(profile,owner))return;
+        interfacePreferences=loaded;ApplyInterfacePreferences();
+    }
+    private void ApplyInterfacePreferences()
+    {
+        if(host!=null){host.HttpsOnly=interfacePreferences.HttpsOnly;host.GlobalPrivacyControl=interfacePreferences.GlobalPrivacyControl;host.AutoplaySound=interfacePreferences.AutoplaySound;}
+        UpdateSleepTimer();UpdateToolbarCommandState();
+    }
+    private async Task SaveInterfacePreferencesAsync(ProfileStore owner,InterfacePreferences value)
+    {
+        if(value==interfacePreferences)return;
+        interfacePreferences=value;ApplyInterfacePreferences();await value.SaveAsync(owner.DirectoryPath);
     }
     private void LibraryMenuOpening(object sender,object args)=>BeginChromeMenu(LibraryButton,LibraryMenu);
     private void ToolbarMenuClosed(object sender,object args)=>EndChromeMenu(LibraryMenu);
@@ -69,14 +86,12 @@ public sealed partial class MainWindow
     {
         // SizeChanged can run while InitializeComponent is constructing XAML.
         if(LibraryBookmarkMenuItem==null || ToolbarZoomInButton==null || host==null)return;
-        LibrarySavedFormValuesMenuItem.IsEnabled=CanManageSavedFormValues;
-        LibraryFillFormValueMenuItem.IsEnabled=CanFillSavedFormValue;
         LibraryBookmarkMenuItem.IsEnabled=BookmarkPageMenuItem.IsEnabled;
         LibraryBookmarkMenuItem.Text=BookmarkPageMenuItem.Text;
         LibraryAddReadingListMenuItem.IsEnabled=AddReadingListMenuItem.IsEnabled=SelectedTab is {IsExtensionHost:false} readingTab && ReadingListPage(readingTab.Committed) && !IsPrivateExtensionResource(readingTab.Committed);
         var active=host.Downloads.Count(item=>item.IsActive);
         LibraryDownloadsMenuItem.Text=active==0 ? "Downloads" : $"Downloads · {active} active";
-        AutomationProperties.SetName(LibraryButton,active==0 ? "Library" : $"Library, {active} active downloads");
+        LibraryButton.Visibility=interfacePreferences.ShowBookmarksButton?Visibility.Visible:Visibility.Collapsed;
         var available=HasLivePageForCommands;
         var zoom=available ? host.GetZoom(SelectedTab!) : 1;
         var percent=$"{zoom:P0}";

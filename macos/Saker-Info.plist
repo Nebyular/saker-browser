@@ -26,6 +26,21 @@
 				<string>https</string>
 			</array>
 		</dict>
+		<dict>
+			<!-- Server links from other apps. An alternate handler: an FTP app the user already has stays first. -->
+			<key>CFBundleURLName</key>
+			<string>File server URL</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ftp</string>
+				<string>ftps</string>
+				<string>sftp</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>

@@ -251,11 +251,16 @@ internal sealed class ExtensionResourceSchemeRuntime : IDisposable
             dispatcher.TryEnqueue(()=>ReviewAndServe(operation));
         }catch{try{if(pending.TryGetValue(taskId,out var failed))Retire(failed,false);native.Abort(taskId);}catch{/* A native callback must never unwind into WebKit. */}}
     }
+    // The guard must see the file that will be read, not another spelling of
+    // its address (a doubled slash or needless escapes). The query stays: an
+    // extension can keep a secret there.
+    internal static string ReviewUrl(string prefix,string path,string address)
+        =>prefix+string.Join('/',path.Split('/').Select(Uri.EscapeDataString))+(Uri.TryCreate(address,UriKind.Absolute,out var url)?url.Query:"");
     private async void ReviewAndServe(Pending operation)
     {
         try{
-            if(!Current(operation) || !Admit(operation,out var owner,out _,out var privateResource)){Retire(operation,true);return;}
-            if(!privateResource && AccessReview!=null && !await AccessReview(new(operation.Page.NativePage,owner!.Id,operation.Page.Owner?.Id,operation.Facts),operation.Cancellation.Token)){
+            if(!Current(operation) || !Admit(operation,out var owner,out var path,out var privateResource)){Retire(operation,true);return;}
+            if(!privateResource && AccessReview!=null && !await AccessReview(new(operation.Page.NativePage,owner!.Id,operation.Page.Owner?.Id,operation.Facts with {Url=ReviewUrl(SupportsOrigins?OriginScheme+"://"+owner.Id+"/":Scheme+"://"+owner.Id+"/"+runToken+"/",path,operation.Facts.Url)}),operation.Cancellation.Token)){
                 Retire(operation,true);return;
             }
             if(!Current(operation)){Retire(operation,true);return;}
@@ -345,4 +350,4 @@ internal sealed class ExtensionResourceSchemeRuntime : IDisposable
     }
 }
 
-internal sealed record ExtensionResourceAccess(IntPtr Page,string OwnerId,string? PageOwnerId,ExtensionResourceRequestFacts Facts);
+internal sealed record ExtensionResourceAccess(IntPtr Page,string OwnerId,string? PageOwnerId,ExtensionResourceRequestFacts Facts,string Type="other");

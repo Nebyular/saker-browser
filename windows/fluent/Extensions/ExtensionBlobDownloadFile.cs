@@ -19,7 +19,15 @@ internal sealed class ExtensionBlobDownloadFile
     internal string Path {get;}
     internal long Written {get;private set;}
     private ExtensionBlobDownloadFile(string path,FileStream value){Path=path;stream=value;}
+    // Returns the name without invisible characters, which can make a program
+    // look like a document. Always use the returned name.
     internal static string ValidateFilename(string name)
+    {
+        CheckFilename(name);var clean=DisplayText.Clean(name,150);CheckFilename(clean);
+        if(DownloadFileName.ActsByItself(clean)){clean+=".download";CheckFilename(clean);}
+        return clean;
+    }
+    private static void CheckFilename(string name)
     {
         if(name.Length is <1 or >150 || name!=name.Trim() || name.EndsWith('.') || name.EndsWith(' ')
             || name.Any(value=>char.IsControl(value) || "<>:\"/\\|?*".Contains(value)) || name is "." or "..")throw new ArgumentException("The download filename must be a valid Windows leaf name.");
@@ -27,11 +35,10 @@ internal sealed class ExtensionBlobDownloadFile
             || stem.Equals("AUX",StringComparison.OrdinalIgnoreCase) || stem.Equals("NUL",StringComparison.OrdinalIgnoreCase)
             || stem.Equals("CONIN$",StringComparison.OrdinalIgnoreCase) || stem.Equals("CONOUT$",StringComparison.OrdinalIgnoreCase)
             || stem.Length==4 && (stem.StartsWith("COM",StringComparison.OrdinalIgnoreCase) || stem.StartsWith("LPT",StringComparison.OrdinalIgnoreCase)) && (stem[3] is >= '0' and <= '9' or '¹' or '²' or '³'))throw new ArgumentException("A reserved Windows filename is not allowed.");
-        return name;
     }
     internal static Task<ExtensionBlobDownloadFile> CreateAsync(string directory,string filename,CancellationToken token)=>Task.Run(()=>
     {
-        token.ThrowIfCancellationRequested();ValidateFilename(filename);
+        token.ThrowIfCancellationRequested();filename=ValidateFilename(filename);
         var folder=System.IO.Path.GetFullPath(directory);Directory.CreateDirectory(folder);
         for(var suffix=0;suffix<1000;suffix++){
             token.ThrowIfCancellationRequested();var leaf=suffix==0?filename:System.IO.Path.GetFileNameWithoutExtension(filename)+" ("+suffix+")"+System.IO.Path.GetExtension(filename);
@@ -76,17 +83,23 @@ internal sealed class ExtensionBlobDownloadFile
             await output.FlushAsync(token).ConfigureAwait(false);output.Flush(flushToDisk:true);token.ThrowIfCancellationRequested();
             if(!MarkDelete(output.SafeFileHandle,delete:false))throw new Win32Exception(Marshal.GetLastWin32Error());
             var trusted=true;try{
+            try{
                 // The ADS handle shares DELETE with our main handle, but the
                 // main handle still denies rename/delete by everyone else.
                 // File.WriteAllText's default sharing would conflict here.
-                using var zoneHandle=CreateFileW(Path+":Zone.Identifier",0x40000000,7,IntPtr.Zero,2,0x40000000,IntPtr.Zero);
+                using var zoneHandle=CreateFileW(ExtendedPath(Path)+":Zone.Identifier",0x40000000,7,IntPtr.Zero,2,0x40000000,IntPtr.Zero);
                 if(zoneHandle.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
                 using var zone=new FileStream(zoneHandle,FileAccess.Write,1,isAsync:true);
                 await zone.WriteAsync("[ZoneTransfer]\r\nZoneId=3\r\n"u8.ToArray(),token).ConfigureAwait(false);await zone.FlushAsync(token).ConfigureAwait(false);zone.Flush(flushToDisk:true);
-            }catch(OperationCanceledException){throw;}catch{trusted=false;}
+            }catch(OperationCanceledException){throw;}
+            // Windows warns about files from the web only with this mark. Where
+            // the disk can hold it, a download without it fails.
+            catch(Exception error){if(SupportsNamedStreams(output.SafeFileHandle))throw new IOException("The download could not be marked as coming from the web.",error);trusted=false;}
+            token.ThrowIfCancellationRequested();
+            }catch{MarkDelete(output.SafeFileHandle);throw;}
             // The path is still protected against rename/replacement while
             // writing its trust stream. Completion follows actual file closure.
-            token.ThrowIfCancellationRequested();output.Dispose();stream=null;livePaths.TryRemove(Path,out _);Volatile.Write(ref completed,true);return trusted;
+            output.Dispose();stream=null;livePaths.TryRemove(Path,out _);Volatile.Write(ref completed,true);return trusted;
         }finally{gate.Release();}
     }
     internal async Task<bool> AbortAsync()
@@ -97,8 +110,13 @@ internal sealed class ExtensionBlobDownloadFile
             var removed=MarkDelete(output.SafeFileHandle);output.Dispose();stream=null;livePaths.TryRemove(Path,out _);return removed;
         }finally{gate.Release();}
     }
+    // The mark's name makes a path longer than the file's own: without this
+    // form a long file name could be saved but not marked.
+    private static string ExtendedPath(string path)=>path.StartsWith(@"\\?\",StringComparison.Ordinal)?path:path.StartsWith(@"\\",StringComparison.Ordinal)?@"\\?\UNC\"+path[2..]:@"\\?\"+path;
+    private static bool SupportsNamedStreams(SafeFileHandle handle)=>GetVolumeInformationByHandleW(handle,IntPtr.Zero,0,out _,out _,out var flags,IntPtr.Zero,0) && (flags&0x00040000)!=0;
     private static bool MarkDelete(SafeFileHandle handle,bool delete=true){var disposition=new FileDisposition{Delete=delete?(byte)1:(byte)0};return SetFileInformationByHandle(handle,4,ref disposition,(uint)Marshal.SizeOf<FileDisposition>());}
     [StructLayout(LayoutKind.Sequential)] private struct FileDisposition{internal byte Delete;}
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern SafeFileHandle CreateFileW(string path,uint access,uint sharing,IntPtr security,uint creation,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool GetVolumeInformationByHandleW(SafeFileHandle handle,IntPtr name,uint nameLength,out uint serial,out uint maximumComponent,out uint flags,IntPtr fileSystem,uint fileSystemLength);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool SetFileInformationByHandle(SafeFileHandle handle,int kind,ref FileDisposition data,uint bytes);
 }

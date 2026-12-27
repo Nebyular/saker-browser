@@ -10,6 +10,8 @@ internal sealed partial class WebKitHost
     private ExtensionFrameProductionRegistry? privateFrameRegistry;
     private void ConfigureProductionPrivateFramePreferences(IntPtr prefs,ExtensionManager? manager,ExtensionFrameProductionOptions? requested)
     {
+        // A private window has no extensions but keeps the same site isolation.
+        if(PrivateWindowSettings.Active)EnableSiteIsolation(prefs);
         if(requested==null)return;requested.Validate();
         if(manager==null || extensionBridge?.NativeCreationAdmitted!=true || tabs.Count!=0)throw new NotSupportedException("Private frames require an admitted creator before pages exist.");
         // Existing native-creator admission binds the full loaded module set.
@@ -21,9 +23,13 @@ internal sealed partial class WebKitHost
         // preference applies to ordinary pages of THIS opted-in host as well;
         // it is not a per-frame toggle or a memory/battery optimization claim.
         // Leave SharedProcess and GPU/WebGL at their original native defaults.
+        EnableSiteIsolation(prefs);
+        privateFrameOptions=requested;
+    }
+    private static void EnableSiteIsolation(IntPtr prefs)
+    {
         var key=WK.WKStringCreateWithUTF8CString(Encoding.UTF8.GetBytes("SiteIsolationEnabled\0"));
         try{WK.WKPreferencesSetExperimentalFeatureForKey(prefs,true,key);}finally{WK.WKRelease(key);}
-        privateFrameOptions=requested;
     }
     private void InitializeProductionPrivateFrames(ExtensionManager? manager)
     {
@@ -32,6 +38,7 @@ internal sealed partial class WebKitHost
         privateRootFrameNative=ExtensionPrivateRootFrameNative.TryCreate(nativeModule);
         var native=ExtensionFrameProductionNative.TryCreate(nativeModule)??throw new NotSupportedException("The real native target-parent/owner APIs are unavailable.");
         var resources=ExtensionFrameResourceRuntime.TryCreate(manager,nativeModule)??throw new NotSupportedException("Private resource policy APIs are unavailable.");
+        resources.AccessReview=extensionResourceReview;reviewedFrameResources=resources;
         ExtensionFrameRuntimeHost? runtime=null;
         try{
             runtime=extensionRuntime.CreateFrameRuntimeHost(nativeModule,requireEvents:privateFrameOptions.Events,requirePorts:privateFrameOptions.Ports)??throw new NotSupportedException("Private runtime APIs are unavailable.");

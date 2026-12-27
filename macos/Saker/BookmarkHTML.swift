@@ -25,9 +25,35 @@ enum BookmarkHTML {
     static let depthLimit = 64
     static let folderLimit = 10_000
 
-    private static let token = try! NSRegularExpression(
-        pattern: #"<h3([^>]*)>(.*?)</h3>|<a\s([^>]*)>(.*?)</a>|<dl[^>]*>|</dl\s*>"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let opening = try! NSRegularExpression(pattern: #"<h3|<a\s|<dl|</dl\s*>"#, options: .caseInsensitive)
+
+    private enum Token { case folder(attributes: String, name: String), link(attributes: String, title: String), listStart, listEnd }
+
+    /// Calls `use` for each folder name, link and list tag in order. Every search goes forwards only, so a file full of tags that
+    /// never end takes no longer to read than any other.
+    private static func eachToken(in text: NSString, _ use: (Token) throws -> Void) rethrows {
+        var position = 0
+        var hasNoMore = Set<String>()
+        func find(_ mark: String, from start: Int) -> NSRange? {
+            guard !hasNoMore.contains(mark) else { return nil }
+            let found = text.range(of: mark, options: [.caseInsensitive, .literal], range: NSRange(location: start, length: text.length - start))
+            if found.location == NSNotFound { hasNoMore.insert(mark); return nil }
+            return found
+        }
+        while let start = opening.firstMatch(in: text as String, range: NSRange(location: position, length: text.length - position))?.range {
+            let tag = text.substring(with: start).lowercased()
+            position = NSMaxRange(start)
+            if tag.hasPrefix("</") { try use(.listEnd); continue }
+            // No tag ends any more, so there is nothing left to read but the ends of lists.
+            guard let end = find(">", from: position) else { continue }
+            if tag == "<dl" { position = NSMaxRange(end); try use(.listStart); continue }
+            guard let close = find(tag == "<h3" ? "</h3>" : "</a>", from: NSMaxRange(end)) else { continue }
+            let attributes = text.substring(with: NSRange(location: position, length: end.location - position))
+            let content = text.substring(with: NSRange(location: NSMaxRange(end), length: close.location - NSMaxRange(end)))
+            position = NSMaxRange(close)
+            try use(tag == "<h3" ? .folder(attributes: attributes, name: content) : .link(attributes: attributes, title: content))
+        }
+    }
 
     static func parse(_ html: String) throws -> ImportResult {
         guard html.range(of: "<dl", options: .caseInsensitive) != nil else { throw ImportError.notABookmarkFile }
@@ -37,34 +63,30 @@ enum BookmarkHTML {
         var folders = Set<String>()
         var stack: [(folder: String, readingList: Bool)] = [("", false)]
         var pending: (name: String, readingList: Bool)?
-        let text = html as NSString
-        for match in token.matches(in: html, range: NSRange(location: 0, length: text.length)) {
-            func group(_ index: Int) -> String? {
-                let range = match.range(at: index)
-                return range.location == NSNotFound ? nil : text.substring(with: range)
-            }
-            if let attributes = group(1), let name = group(2) {
-                let plainName = plain(name)
+        try eachToken(in: html as NSString) { token in
+            switch token {
+            case .folder(let attributes, let name):
+                let plainName = BrowsingDataRules.folder(plain(name))
                 pending = (plainName, attribute("ID", in: attributes) == "com.apple.ReadingList" || plainName == "com.apple.ReadingList")
-            } else if let attributes = group(3), let title = group(4) {
+            case .link(let attributes, let title):
                 guard let href = attribute("HREF", in: attributes), let url = URL(string: href),
-                      BrowsingDataRules.isRecordable(url) else {
+                      let address = BrowsingDataRules.storable(url) else {
                     skipped += 1
-                    continue
+                    return
                 }
                 guard entries.count + readingList.count < bookmarkLimit else { throw ImportError.tooManyBookmarks }
-                let entry = Entry(title: String(plain(title).prefix(4096)), url: url.absoluteString,
+                let entry = Entry(title: BrowsingDataRules.title(plain(title)), url: address,
                                   folder: stack[stack.count - 1].readingList ? "" : stack[stack.count - 1].folder)
                 if stack[stack.count - 1].readingList { readingList.append(entry) } else { entries.append(entry) }
-            } else if text.substring(with: match.range).hasPrefix("</") {
+            case .listEnd:
                 if stack.count > 1 { stack.removeLast() }
-            } else {
+            case .listStart:
                 guard stack.count < depthLimit else { throw ImportError.nestedTooDeeply }
                 let parent = stack[stack.count - 1]
                 let readingList = parent.readingList || pending?.readingList == true
                 var folder = parent.folder
                 if let name = pending?.name, !name.isEmpty, !readingList {
-                    folder = String((parent.folder.isEmpty ? name : parent.folder + " / " + name).prefix(256))
+                    folder = BrowsingDataRules.folder(parent.folder.isEmpty ? name : parent.folder + " / " + name)
                     folders.insert(folder)
                     guard folders.count <= folderLimit else { throw ImportError.tooManyFolders }
                 }
@@ -126,7 +148,12 @@ enum BookmarkHTML {
 
     /// Text without tags and with HTML entities decoded, trimmed.
     private static func plain(_ html: String) -> String {
-        let withoutTags = html.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        var withoutTags = "", rest = html[...]
+        while let start = rest.firstIndex(of: "<"), let end = rest[start...].firstIndex(of: ">") {
+            withoutTags += rest[..<start]
+            rest = rest[rest.index(after: end)...]
+        }
+        withoutTags += rest
         return decode(withoutTags).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

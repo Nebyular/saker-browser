@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CryptoKit
 import UserNotifications
 import WebKit
 
@@ -15,11 +16,14 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
     private final class Client {
         let port: WKWebExtension.MessagePort
         let contextID: String
+        /// Has the idle permission, so it hears when the user goes away.
+        let watchesIdle: Bool
         var idleInterval: TimeInterval = 60
         var idleState = "active"
-        init(port: WKWebExtension.MessagePort, contextID: String) {
+        init(port: WKWebExtension.MessagePort, contextID: String, watchesIdle: Bool) {
             self.port = port
             self.contextID = contextID
+            self.watchesIdle = watchesIdle
         }
     }
 
@@ -40,11 +44,13 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
 
     /// Called synchronously from WebKit's delegate call, so the handler is in place before the first message.
     func attach(_ port: WKWebExtension.MessagePort, for context: WKWebExtensionContext) {
-        let client = Client(port: port, contextID: context.uniqueIdentifier)
+        let client = Client(port: port, contextID: context.uniqueIdentifier,
+                            watchesIdle: ExtensionDataServices.permissions(of: context).contains("idle"))
         clients.append(client)
         port.messageHandler = { [weak self, weak client] message, _ in
             MainActor.assumeIsolated {
-                guard let self, let client, let request = message as? [String: Any] else { return }
+                // A page left over from an extension that was turned off gets no more answers.
+                guard let self, let client, self.clients.contains(where: { $0 === client }), let request = message as? [String: Any] else { return }
                 self.handle(request, from: client, context: context)
             }
         }
@@ -52,6 +58,13 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
             MainActor.assumeIsolated { self?.clients.removeAll { $0 === client } }
         }
         startIdleTimer()
+    }
+
+    /// The extension was turned off or removed: its connections end.
+    func disconnect(_ contextID: String) {
+        let ended = clients.filter { $0.contextID == contextID }
+        clients.removeAll { $0.contextID == contextID }
+        ended.forEach { $0.port.disconnect() }
     }
 
     private func handle(_ request: [String: Any], from client: Client, context: WKWebExtensionContext) {
@@ -74,12 +87,14 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func perform(_ call: String, _ args: [Any], client: Client, context: WKWebExtensionContext) async throws -> Any? {
+        if let needed = Self.permissionNeeded(for: call), !ExtensionDataServices.permissions(of: context).contains(needed) {
+            throw ServiceError(message: "\(call) needs the “\(needed)” permission")
+        }
         switch call {
         case "idle.queryState":
-            return idleState(threshold: (args.first as? NSNumber)?.doubleValue ?? 60)
+            return idleState(threshold: Self.idleThreshold(args.first))
         case "idle.setDetectionInterval":
-            // Chromium and Firefox require at least 15 seconds.
-            client.idleInterval = max(15, (args.first as? NSNumber)?.doubleValue ?? 60)
+            client.idleInterval = Self.idleThreshold(args.first)
             client.idleState = idleState(threshold: client.idleInterval)
             return nil
         case "notifications.create":
@@ -97,6 +112,17 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
             if let answer = try await ExtensionDataServices.perform(call, args, context: context) { return answer }
             throw ServiceError(message: "\(call) is not supported in Saker")
         }
+    }
+
+    /// The permission Firefox requires for the calls answered here; the other services check their own.
+    static func permissionNeeded(for call: String) -> String? {
+        ["idle", "notifications"].first { call.hasPrefix($0 + ".") }
+    }
+
+    /// Chromium and Firefox count at least 15 seconds as idle, so an extension can't follow each key press.
+    static func idleThreshold(_ value: Any?) -> TimeInterval {
+        guard let seconds = (value as? NSNumber)?.doubleValue, seconds.isFinite else { return 60 }
+        return max(15, seconds)
     }
 
     /// downloads.download needs the downloads permission, as in Firefox (add-ons asking only for native messaging,
@@ -182,7 +208,7 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
     /// Polls input every 5 seconds (with a second's slack, so macOS can group wake-ups) while an extension listens
     /// and the screen is on. Locking and unlocking arrive as notifications, so the timer stops while locked.
     private func startIdleTimer() {
-        guard idleTimer == nil, !screenLocked, !clients.isEmpty else { return }
+        guard idleTimer == nil, !screenLocked, clients.contains(where: \.watchesIdle) else { return }
         idleTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             MainActor.assumeIsolated { ExtensionServices.shared.checkIdle() }
         }
@@ -190,14 +216,13 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func checkIdle() {
-        if clients.isEmpty || screenLocked {
+        if !clients.contains(where: \.watchesIdle) || screenLocked {
             idleTimer?.invalidate()
             idleTimer = nil
         } else {
             startIdleTimer()
         }
-        guard !clients.isEmpty else { return }
-        for client in clients {
+        for client in clients where client.watchesIdle {
             let state = idleState(threshold: client.idleInterval)
             guard state != client.idleState else { continue }
             client.idleState = state
@@ -226,29 +251,49 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
         guard let id = args.first as? String, let options = args.last as? [String: Any] else { return false }
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
         guard let existing = delivered.first(where: { $0.request.identifier == notificationIdentifier(id, context) }) else { return false }
-        var merged: [String: Any] = ["title": existing.request.content.title, "message": existing.request.content.body]
+        // What the extension gave, not the text shown, which has Saker's additions.
+        var merged = existing.request.content.userInfo["options"] as? [String: Any] ?? [:]
         merged.merge(options) { $1 }
         try await post(id: id, options: merged, context: context)
         return true
     }
 
+    private var posted = ExtensionRate(limit: 60)
+
     private func post(id: String, options: [String: Any], context: WKWebExtensionContext) async throws {
+        guard posted.allows(context.uniqueIdentifier) else { throw ServiceError(message: "Too many notifications at once") }
         let center = UNUserNotificationCenter.current()
         let granted = try await center.requestAuthorization(options: [.alert, .sound])
         guard granted else { throw ServiceError(message: "Notifications are turned off for Saker in System Settings.") }
-        let content = UNMutableNotificationContent()
-        content.title = String((options["title"] as? String ?? context.webExtension.displayName ?? "Extension").prefix(200))
-        content.body = String((options["message"] as? String ?? "").prefix(1000))
-        if let subtitle = options["contextMessage"] as? String { content.subtitle = String(subtitle.prefix(200)) }
+        let content = Self.content(options, extensionName: context.webExtension.shownName)
         let buttons = (options["buttons"] as? [[String: Any]] ?? []).prefix(2).compactMap { $0["title"] as? String }
-        content.categoryIdentifier = await category(for: buttons)
+        content.categoryIdentifier = await category(for: buttons, contextID: context.uniqueIdentifier)
         let request = UNNotificationRequest(identifier: notificationIdentifier(id, context), content: content, trigger: nil)
         try await center.add(request)
     }
 
+    /// The notification as shown. Its subtitle, where a website's has the site, always names the extension; the
+    /// extension's own second line (contextMessage) joins the message.
+    static func content(_ options: [String: Any], extensionName: String) -> UNMutableNotificationContent {
+        func text(_ key: String, _ limit: Int) -> String { String((options[key] as? String ?? "").prefix(limit)) }
+        let content = UNMutableNotificationContent()
+        let title = text("title", 200)
+        content.title = title.isEmpty ? extensionName : title
+        content.subtitle = "Extension: " + extensionName
+        content.body = [text("message", 1000), text("contextMessage", 200)].filter { !$0.isEmpty }.joined(separator: "\n")
+        content.userInfo = ["options": ["title": title, "message": text("message", 1000), "contextMessage": text("contextMessage", 200)]]
+        return content
+    }
+
+    /// One category for each extension and list of titles, so no extension decides another's buttons.
+    static func categoryIdentifier(for buttons: [String], contextID: String) -> String {
+        let named = (try? JSONEncoder().encode([contextID] + buttons)) ?? Data(contextID.utf8)
+        return "saker.extension." + SHA256.hash(data: named).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// A category whose actions are the notification's buttons ("button0", "button1"), and which reports dismissals.
-    private func category(for buttons: [String]) async -> String {
-        let identifier = "saker.extension." + buttons.joined(separator: "\u{1F}")
+    private func category(for buttons: [String], contextID: String) async -> String {
+        let identifier = Self.categoryIdentifier(for: buttons, contextID: contextID)
         let center = UNUserNotificationCenter.current()
         var categories = await center.notificationCategories()
         if !categories.contains(where: { $0.identifier == identifier }) {
@@ -310,37 +355,74 @@ final class ExtensionServices: NSObject, UNUserNotificationCenterDelegate {
     /// `downloads.download`. The stand-in script reads `blob:` and `data:` addresses itself and sends the bytes, since
     /// only the extension's page can read them; other addresses download in the current tab's web view.
     private func download(_ options: [String: Any], context: WKWebExtensionContext) async throws -> Int {
+        let window = try downloadWindow(incognito: options["incognito"] as? Bool, for: context)
         let suggested = (options["filename"] as? String).map { ($0 as NSString).lastPathComponent }
         if let base64 = options["data"] as? String {
             guard base64.utf8.count <= Self.downloadLimit / 3 * 4 + 4, let data = Data(base64Encoded: base64) else {
                 throw ServiceError(message: "The download is too large or damaged.")
             }
             let name = DownloadNaming.safeFilename(suggested ?? "download")
-            let destination: URL
-            if options["saveAs"] as? Bool == true {
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = name
-                guard panel.runModal() == .OK, let chosen = panel.url else { throw ServiceError(message: "Download cancelled.") }
-                destination = chosen
-            } else {
-                guard let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
-                    throw ServiceError(message: "Downloads are unavailable.")
-                }
-                destination = DownloadNaming.uniqueDestination(in: folder, for: name)
+            guard let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+                throw ServiceError(message: "Downloads are unavailable.")
             }
-            try data.write(to: destination, options: .withoutOverwriting)
-            let item = DownloadManager.shared.addSaved(destination, from: options["source"] as? String)
+            let privateWindow = window?.isPrivate == true ? window : nil
+            let destination: URL
+            // The extension may ask for the panel; the user's own setting (Ask where to save each file) counts always.
+            if options["saveAs"] as? Bool == true || ProfileStore.shared.settings.askWhereToSave {
+                guard let host = window?.window else { throw ServiceError(message: "Download cancelled.") }
+                let chosen = await ExtensionPrompts.shared.ask(.file, by: context.uniqueIdentifier) { () -> URL? in
+                    let panel = NSSavePanel()
+                    panel.directoryURL = folder
+                    panel.nameFieldStringValue = DownloadNaming.uniqueDestination(in: folder, for: name).lastPathComponent
+                    panel.canCreateDirectories = true
+                    panel.message = "The extension “\(context.webExtension.shownName)” wants to save this file."
+                    return await ExtensionPrompts.whileOpen(host, cancel: { panel.cancel(nil) }) {
+                        await panel.beginSheetModal(for: host) == .OK ? panel.url : nil
+                    }
+                }
+                guard let chosen else { throw ServiceError(message: "Download cancelled.") }
+                destination = chosen
+                // The panel already asked about replacing an existing file.
+                try data.write(to: destination)
+            } else {
+                destination = DownloadNaming.uniqueDestination(in: folder, for: name)
+                try data.write(to: destination, options: .withoutOverwriting)
+            }
+            // From the extension itself, whatever page it says the file came from.
+            let item = DownloadManager.shared.addSaved(destination, from: context.baseURL.absoluteString, privateWindow: privateWindow)
             send(event: "downloads.onChanged", args: [["id": item.extensionID, "state": ["previous": "in_progress", "current": "complete"]]],
                  toContext: context.uniqueIdentifier)
             return item.extensionID
         }
         guard let address = options["url"] as? String, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              let webView = BrowserWindowModel.lastActive.flatMap({ !$0.isPrivate || context.hasAccessToPrivateData ? $0 : nil })?
-                .selectedTab?.webView ?? BrowserWindowModel.orderedOpenWindows().last(where: { !$0.isPrivate })?.selectedTab?.webView else {
+              let webView = window?.selectedTab?.webView else {
             throw ServiceError(message: "This download address is not supported.")
         }
-        let download = await webView.startDownload(using: URLRequest(url: url))
-        return DownloadManager.shared.track(download, from: webView).extensionID
+        let store = webView.configuration.websiteDataStore
+        let target = Self.downloadAddress(url, httpsOnly: ProfileStore.shared.settings.httpsOnly) { BrowserTab.allowsInsecure($0, in: store) }
+        return await withCheckedContinuation { continuation in
+            webView.startDownload(using: URLRequest(url: target)) {
+                continuation.resume(returning: DownloadManager.shared.track($0, from: webView).extensionID)
+            }
+        }
+    }
+
+    /// The window a download belongs to: a private one when the extension says so (`incognito`) or, when it doesn't say,
+    /// when the user is in one it is allowed in, so a private page's file is never listed as an ordinary download.
+    private func downloadWindow(incognito: Bool?, for context: WKWebExtensionContext) throws -> BrowserWindowModel? {
+        guard incognito != true || context.hasAccessToPrivateData else {
+            throw ServiceError(message: "This extension is not allowed in private windows.")
+        }
+        let open = BrowserWindowModel.orderedOpenWindows().filter { incognito == nil || $0.isPrivate == incognito }
+        let window = ExtensionManager.window(among: open, last: BrowserWindowModel.lastActive, privateAccess: context.hasAccessToPrivateData)
+        guard window != nil || incognito != true else { throw ServiceError(message: "No private window is open.") }
+        return window
+    }
+
+    /// HTTPS-only mode covers what extensions download, as it does a click on a link.
+    static func downloadAddress(_ url: URL, httpsOnly: Bool, allowed: (URL) -> Bool) -> URL {
+        guard httpsOnly, !allowed(url) else { return url }
+        return BrowsingDataRules.httpsUpgrade(of: url) ?? url
     }
 }
 

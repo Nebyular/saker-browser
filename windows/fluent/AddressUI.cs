@@ -14,21 +14,21 @@ public sealed partial class MainWindow
         while(!closing && ReferenceEquals(profile,owner)){
             var before=owner.SecureDataSnapshot;var search=new TextBox{PlaceholderText="Search saved names and source formats"};var list=new ListView{MaxHeight=300};var body=Form();body.Children.Add(search);body.Children.Add(list);
             var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var add=new Button{Content="Add"};var edit=new Button{Content="View or edit",IsEnabled=false};var remove=new Button{Content="Delete",IsEnabled=false};var retry=new Button{Content="Retry saving",Visibility=owner.LastWriteError==null?Visibility.Collapsed:Visibility.Visible};
-            actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);actions.Children.Add(retry);body.Children.Add(actions);var status=Label(notice);body.Children.Add(status);body.Children.Add(Label("Contact details are encrypted for your Windows account. Choose an entry to view or edit its details. Address autofill is not available yet."));
+            actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);actions.Children.Add(retry);body.Children.Add(actions);var status=Label(notice);body.Children.Add(status);body.Children.Add(Label("Contact details are encrypted for your Windows account. Choose an entry to view or edit it. Saker can't fill in addresses for you yet."));
             var dialog=new ContentDialog{Title="Saved addresses and contacts",Content=new ScrollViewer{Content=body,MaxHeight=520},CloseButtonText="Close"};string? action=null;VaultAddressMetadata? selected=null;
             void Refresh(){list.Items.Clear();foreach(var value in before.Addresses.Where(value=>value.Label.Contains(search.Text,StringComparison.OrdinalIgnoreCase)||value.SourceFormat.Contains(search.Text,StringComparison.OrdinalIgnoreCase)).Take(200))list.Items.Add(new ListViewItem{Tag=value,Content=$"{value.Label}\n{value.SourceFormat} · saved {value.ModifiedUtc.ToLocalTime():g}"});edit.IsEnabled=remove.IsEnabled=false;status.Text=(notice==""?"":notice+"\n")+$"{before.Addresses.Count:N0} saved contacts; showing up to 200 matches.";}
             void Choose(string value){selected=(list.SelectedItem as ListViewItem)?.Tag as VaultAddressMetadata;if(value is not ("add" or "retry")&&selected==null)return;action=value;dialog.Hide();}
             search.TextChanged+=(_,_)=>Refresh();list.SelectionChanged+=(_,_)=>edit.IsEnabled=remove.IsEnabled=list.SelectedItem!=null;add.Click+=(_,_)=>Choose("add");edit.Click+=(_,_)=>Choose("edit");remove.Click+=(_,_)=>Choose("delete");retry.Click+=(_,_)=>Choose("retry");Refresh();
             await ShowAppDialogAsync(dialog);if(action==null||closing||!ReferenceEquals(profile,owner))return;notice="";
             try{
-                if(action=="retry"){await owner.FlushAsync();notice="Saved contacts were written to disk.";continue;}
+                if(action=="retry"){await owner.FlushAsync();notice="Contacts saved.";continue;}
                 if(!ReferenceEquals(before,owner.SecureDataSnapshot))throw new InvalidOperationException("Saved data changed. Choose the entry again.");
                 if(action=="delete"){
-                    var confirm=new ContentDialog{Title="Delete saved contact?",Content=selected!.Label+"\nOther saved entries stay in this profile. Older secure-data recovery copies are removed.",PrimaryButtonText="Delete",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+                    var confirm=new ContentDialog{Title="Delete saved contact?",Content=selected!.Label+"\nOther saved entries stay in this profile. Older encrypted recovery copies are deleted.",PrimaryButtonText="Delete",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
                     if(await ShowAppDialogAsync(confirm)!=ContentDialogResult.Primary)continue;
                     if(closing||!ReferenceEquals(profile,owner))return;var prepared=await before.PrepareRemoveAsync(VaultRecordKind.Address,selected.Id);if(closing||!ReferenceEquals(profile,owner))return;await owner.CommitSecureDataAsync(before,prepared);notice="Contact deleted.";
                 }else if(await EditSavedAddressAsync(owner,before,selected))notice="Contact saved.";
-            }catch(Exception error){notice=error is InvalidOperationException or ArgumentException or VaultDataException?error.Message:"Saving was not confirmed. Reopen this list and use Retry saving.";}
+            }catch(Exception error){notice=error is InvalidOperationException or ArgumentException or VaultDataException?error.Message:"Saker couldn't confirm that this was saved. Open this list again and choose Retry saving.";}
         }
     }
 
@@ -63,8 +63,8 @@ public sealed partial class MainWindow
                 if(chromium?.IsNull==true){empty=new CheckBox{Content="Save an empty value for this field",IsChecked=false};box.PlaceholderText="No value in the source";body.Children.Add(empty);var choice=empty;box.TextChanged+=(_,_)=>choice.Visibility=box.Text.Length==0?Visibility.Visible:Visibility.Collapsed;}
                 fields.Add(new(property,component,item,box,text,chromium,empty));
             }
-            if(fields.Any(value=>value.Chromium!=null))body.Children.Add(Label("Editing one field does not change other name or address fields. Imported source history is retained; these details are not independently verified."));
-            body.Children.Add(Label(retained==0?"Edits keep the contact's original source fields and groups.":$"{retained:N0} additional fields or values are retained unchanged, including unsupported fields and attachments. Attachments are not opened or downloaded."));var status=Label("");body.Children.Add(status);
+            if(fields.Any(value=>value.Chromium!=null))body.Children.Add(Label("Editing one field doesn't change the others. Saker keeps a record of where the contact was imported from, but doesn't check that its details are right."));
+            body.Children.Add(Label(retained==0?"The contact's original fields and groups are kept when you edit it.":$"{retained:N0} other fields or values are kept as they are, including attachments and ones Saker doesn't support. Attachments aren't opened or downloaded."));var status=Label("");body.Children.Add(status);
             var dialog=new ContentDialog{Title=entry==null?"Add contact":"View or edit contact",Content=new ScrollViewer{Content=body,MaxHeight=480},PrimaryButtonText="Save",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
             dialog.PrimaryButtonClick+=async(_,args)=>{
                 args.Cancel=true;if(busy)return;var deferral=args.GetDeferral();busy=true;dialog.IsPrimaryButtonEnabled=false;label.IsEnabled=false;foreach(var field in fields){field.Box.IsEnabled=false;if(field.EmptyChoice!=null)field.EmptyChoice.IsEnabled=false;}
@@ -74,8 +74,8 @@ public sealed partial class MainWindow
                     using var record=AddressEditorRecord(lease,fields);using var input=new VaultAddressInput(label.Text,record);
                     var prepared=await before.PrepareAddressUpsertAsync(input,entry?.Id);
                     if(closing||!ReferenceEquals(profile,owner))return;await owner.CommitSecureDataAsync(before,prepared);saved=true;args.Cancel=false;
-                }catch(VaultDuplicateKeyException){status.Text="This contact already exists. Close this editor and choose that entry to edit it.";}
-                catch(Exception error){status.Text=error is InvalidOperationException or ArgumentException or VaultDataException?error.Message:"Saving was not confirmed. Close this editor and use Retry saving in Saved addresses and contacts.";}
+                }catch(VaultDuplicateKeyException){status.Text="This contact already exists. Close this editor and choose it in the list to edit it.";}
+                catch(Exception error){status.Text=error is InvalidOperationException or ArgumentException or VaultDataException?error.Message:"Saker couldn't confirm that this was saved. Close this editor and choose Retry saving in Saved addresses and contacts.";}
                 finally{busy=false;dialog.IsPrimaryButtonEnabled=true;label.IsEnabled=true;foreach(var field in fields){field.Box.IsEnabled=true;if(field.EmptyChoice!=null)field.EmptyChoice.IsEnabled=true;}deferral.Complete();}
             };
             dialog.Closing+=(_,args)=>{if(busy&&!closing&&!windowCloseRequested)args.Cancel=true;};await ShowAppDialogAsync(dialog);return saved;

@@ -61,8 +61,11 @@ internal sealed class ExtensionNativeMessagingTransport : IDisposable
         if(!OperatingSystem.IsWindows())throw Failure("Native messaging is only available on Windows in this build.");
         if(!ValidApplication(application) || sourceId.Length is 0 or >256 || sourceId.Any(char.IsControl))throw Failure("Invalid native application or extension identifier.");
         token.ThrowIfCancellationRequested();
-        var manifestPath=FindManifest(application);
+        // Until the application is known to allow this extension, every failure
+        // looks the same to it: it must not learn what is installed.
+        var permitted=false;
         try{
+            var manifestPath=FindManifest(application);
             using var manifest=OpenPlainFile(manifestPath,".json");
             if(manifest.Length is 0 or >MaximumManifestBytes)throw Failure("The registered native application manifest is invalid or too large.");
             var bytes=new byte[checked((int)manifest.Length)];manifest.ReadExactly(bytes);
@@ -74,12 +77,13 @@ internal sealed class ExtensionNativeMessagingTransport : IDisposable
             if(Field(root,"name")!=application || Field(root,"type")!="stdio")throw Failure("The registered native application manifest has an unsupported name or connection type.");
             if(!root.TryGetProperty("allowed_extensions",out var allowed) || allowed.ValueKind!=JsonValueKind.Array || allowed.GetArrayLength() is 0 or >256)
                 throw Failure("This native application has no valid Firefox extension allowlist.");
-            bool permitted=false;
+            var listed=false;
             foreach(var item in allowed.EnumerateArray()){
                 if(item.ValueKind!=JsonValueKind.String || item.GetString() is not {Length:>0 and <=256} id || id.Any(char.IsControl))throw Failure("The native application extension allowlist is invalid.");
-                if(id==sourceId)permitted=true;
+                if(id==sourceId)listed=true;
             }
-            if(!permitted)throw Failure("This native application does not allow this extension.");
+            if(!listed)throw Failure("This native application does not allow this extension.");
+            permitted=true;
             var executable=Field(root,"path");
             if(executable.Length==0)throw Failure("The native application manifest has no executable path.");
             if(!Path.IsPathFullyQualified(executable))executable=Path.GetFullPath(executable,Path.GetDirectoryName(manifestPath)!);
@@ -114,11 +118,14 @@ internal sealed class ExtensionNativeMessagingTransport : IDisposable
             // browser-owned processes and must survive bridge cleanup.
             finally{if(owned!=null){try{if(!owned.HasExited)owned.Kill(entireProcessTree:false);}catch{}owned.Dispose();}}
         }
+        catch(NativeMessagingException error) when(!permitted){Log.Write("Native messaging refused: "+error.Message);throw NotAvailable();}
         catch(NativeMessagingException){throw;}
         catch(OperationCanceledException){throw;}
+        catch(Exception error) when(!permitted){Log.Write("Native messaging refused: "+error.GetType().Name);throw NotAvailable();}
         catch(Exception error) when(error is IOException or UnauthorizedAccessException or JsonException or DecoderFallbackException or ArgumentException or System.ComponentModel.Win32Exception or System.Security.SecurityException){throw Failure("The registered native application could not be read or started.");}
     }
 
+    private static NativeMessagingException NotAvailable()=>Failure("This native application is not installed or does not allow this extension.");
     private static string FindManifest(string application)
     {
         // Per-user registration wins. Within each hive, Firefox checks the
@@ -136,7 +143,7 @@ internal sealed class ExtensionNativeMessagingTransport : IDisposable
             catch(NativeMessagingException){throw;}
             catch(Exception error) when(error is IOException or UnauthorizedAccessException or System.Security.SecurityException){throw Failure("The native application registration could not be read.");}
         }
-        throw Failure("No native application named '"+application+"' is registered for Firefox.");
+        throw Failure("No native application of this name is registered for Firefox.");
     }
 
     private static bool LocalAbsolute(string path)

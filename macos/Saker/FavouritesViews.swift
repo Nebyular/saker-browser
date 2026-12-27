@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 /// folder, in the user's order.
 @MainActor
 enum FavouriteGroups {
-    static func loose() -> [BookmarkRecord] { ProfileStore.shared.bookmarks.filter { $0.folder.isEmpty } }
+    /// At most 1000 outside folders, and 2000 in 200 folders: the bar and the menus build every one, and more would
+    /// freeze them. Manage Favourites shows all.
+    static func loose() -> [BookmarkRecord] { Array(ProfileStore.shared.bookmarks.lazy.filter { $0.folder.isEmpty }.prefix(1000)) }
 
     static func folders() -> [(name: String, items: [BookmarkRecord])] {
         var order: [String] = []
@@ -14,7 +16,12 @@ enum FavouriteGroups {
             if items[record.folder] == nil { order.append(record.folder) }
             items[record.folder, default: []].append(record)
         }
-        return order.map { ($0, items[$0] ?? []) }
+        var room = 2000
+        return order.prefix(200).map { name in
+            let shown = Array((items[name] ?? []).prefix(room))
+            room -= shown.count
+            return (name, shown)
+        }
     }
 }
 
@@ -32,8 +39,23 @@ struct FavouritesMenuItems: View {
     }
 
     private func button(_ item: BookmarkRecord) -> some View {
-        Button(String(item.title.prefix(80))) { if let url = URL(string: item.url) { open(url) } }
-            .help(item.url)
+        Button { if let url = URL(string: item.url) { open(url) } } label: {
+            FavouriteMenuLabel(item: item)
+        }
+        .help(item.url)
+    }
+}
+
+/// A favourite in a menu: its site's icon and title.
+struct FavouriteMenuLabel: View {
+    let item: BookmarkRecord
+
+    var body: some View {
+        Label {
+            Text(String(item.title.prefix(80)))
+        } icon: {
+            if let icon = SiteIcons.shared.image(for: URL(string: item.url)) { Image(nsImage: icon) } else { Image(systemName: "globe") }
+        }
     }
 }
 
@@ -67,10 +89,27 @@ struct FavouriteStar: View {
 /// The toolbar's Favourites menu: add this page, the favourites with folders as submenus, the bar, and the manager.
 struct FavouritesMenuButton: View {
     let model: BrowserWindowModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu {
+            FavouritesMenuContent(model: model)
+        } label: {
+            Label("Favourites", systemImage: "star")
+                .frame(width: 28, height: 28)
+        }
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 4)
+        .help("Favourites")
+    }
+}
+
+/// What the Favourites button and the browser menu's Favourites submenu list.
+struct FavouritesMenuContent: View {
+    let model: BrowserWindowModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Group {
             Button(ProfileStore.shared.bookmark(for: model.selectedTab?.url) == nil ? "Add This Page" : "Edit This Favourite…") {
                 model.bookmarkCurrentPage()
             }
@@ -86,13 +125,7 @@ struct FavouritesMenuButton: View {
                 ProfileStore.shared.settings.showFavouritesBar.toggle()
             }
             Button("Manage Favourites…") { openWindow(id: "bookmarks") }
-        } label: {
-            Label("Favourites", systemImage: "list.star")
-                .frame(width: 28, height: 28)
         }
-        .menuIndicator(.hidden)
-        .padding(.horizontal, 4)
-        .help("Favourites")
     }
 }
 
@@ -108,7 +141,7 @@ struct FavouritesBar: View {
                 ForEach(FavouriteGroups.folders(), id: \.name) { folder in
                     Menu {
                         ForEach(folder.items) { item in
-                            Button(String(item.title.prefix(80))) { open(item, newTab: false) }
+                            Button { open(item, newTab: false) } label: { FavouriteMenuLabel(item: item) }
                         }
                         Divider()
                         Button("Open All in Tabs") { folder.items.forEach { open($0, newTab: true) } }
@@ -122,7 +155,11 @@ struct FavouritesBar: View {
                 }
                 ForEach(FavouriteGroups.loose()) { item in
                     Button { open(item, newTab: NSEvent.modifierFlags.contains(.command)) } label: {
-                        Text(item.title).lineLimit(1).frame(maxWidth: 160)
+                        HStack(spacing: 5) {
+                            SiteIcon(url: URL(string: item.url))
+                            Text(item.title).lineLimit(1)
+                        }
+                        .frame(maxWidth: 180)
                     }
                     .buttonStyle(.borderless)
                     .padding(.horizontal, 6)

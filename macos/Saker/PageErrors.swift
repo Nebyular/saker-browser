@@ -104,6 +104,17 @@ struct PageFailure: Equatable {
 }
 
 /// A certificate the system didn't trust: what is wrong with it, in plain words, and which certificate it is.
+extension WKWebsiteDataStore {
+    /// This store's own name while Saker runs. Its place in memory won't do: a later private window's may be the same.
+    @MainActor var sakerID: UUID {
+        if let known = objc_getAssociatedObject(self, &Self.sakerKey) as? UUID { return known }
+        let new = UUID()
+        objc_setAssociatedObject(self, &Self.sakerKey, new, .OBJC_ASSOCIATION_RETAIN)
+        return new
+    }
+    @MainActor private static var sakerKey: UInt8 = 0
+}
+
 struct CertificateProblem: Equatable {
     let host: String
     /// SHA-256 of the site's own (leaf) certificate.
@@ -111,6 +122,14 @@ struct CertificateProblem: Equatable {
     let reason: String
     let detail: String
     let revoked: Bool
+
+    init(host: String, fingerprint: Data, reason: String = "", detail: String = "", revoked: Bool) {
+        self.host = host
+        self.fingerprint = fingerprint
+        self.reason = reason
+        self.detail = detail
+        self.revoked = revoked
+    }
 
     init?(trust: SecTrust, url: URL, code: Int) {
         guard let host = url.host()?.lowercased(), let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
@@ -146,9 +165,11 @@ struct CertificateProblem: Equatable {
             }
         }
         self.revoked = revoked
-        let summary = SecCertificateCopySubjectSummary(leaf) as String? ?? "unknown"
+        // The certificate's own text goes on one line, so it can't add a fingerprint of its choosing. The
+        // system's description of the error would quote that text again: only the message for its code is shown.
+        let summary = BrowserTab.plainText(SecCertificateCopySubjectSummary(leaf) as String? ?? "unknown", limit: 100)
         detail = "Certificate: \(summary)\nSHA-256: \(fingerprint.map { String(format: "%02X", $0) }.joined(separator: ":"))"
-            + (cfError.map { "\n\(CFErrorCopyDescription($0) as String)" } ?? "")
+            + (SecCopyErrorMessageString(status, nil).map { "\n" + ($0 as String) } ?? "")
     }
 
     private static func trust(for leaf: SecCertificate, chain: SecTrust, host: String) -> SecTrust? {
@@ -167,28 +188,54 @@ struct CertificateProblem: Equatable {
 @MainActor
 enum CertificateExceptions {
     private struct Key: Hashable {
-        let store: ObjectIdentifier
+        let store: UUID
         let host: String
     }
     private static var trusted: [Key: Set<Data>] = [:]
 
     static func add(_ problem: CertificateProblem, in store: WKWebsiteDataStore) {
         guard !problem.revoked else { return }
-        trusted[Key(store: ObjectIdentifier(store), host: problem.host), default: []].insert(problem.fingerprint)
+        trusted[Key(store: store.sakerID, host: problem.host), default: []].insert(problem.fingerprint)
+        if store.isPersistent { remembered = Array(Set(remembered + [problem.host])) }
+    }
+
+    /// Sites with an exception, so what they stored over an untrusted connection goes when the exception does.
+    private static var rememberedKey: String { "SakerCertificateExceptionSites." + ActiveProfile.shared.id }
+    private static var remembered: [String] {
+        get { UserDefaults.standard.stringArray(forKey: rememberedKey) ?? [] }
+        set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: rememberedKey) }
+    }
+
+    /// Exceptions end when Saker quits; at the next start their sites' caches and service workers go too.
+    static func forgetEnded(in store: WKWebsiteDataStore) async {
+        let hosts = remembered
+        guard !hosts.isEmpty else { return }
+        for host in hosts { await removeCaches(of: host, in: store) }
+        remembered = remembered.filter { !hosts.contains($0) }
+    }
+
+    /// Removes what a site cached over the untrusted connection: its scripts could otherwise run later, over a trusted
+    /// one. Sign-ins and other data stay.
+    static func removeCaches(of host: String, in store: WKWebsiteDataStore) async {
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
+                                  WKWebsiteDataTypeServiceWorkerRegistrations]
+        let records = await store.dataRecords(ofTypes: types).filter { host == $0.displayName || host.hasSuffix("." + $0.displayName) }
+        if !records.isEmpty { await store.removeData(ofTypes: types, for: records) }
     }
 
     static func remove(host: String, in store: WKWebsiteDataStore) {
-        trusted[Key(store: ObjectIdentifier(store), host: host.lowercased())] = nil
+        trusted[Key(store: store.sakerID, host: host.lowercased())] = nil
+        Task { await removeCaches(of: host.lowercased(), in: store) }
     }
 
     static func hasException(for host: String, in store: WKWebsiteDataStore) -> Bool {
-        trusted[Key(store: ObjectIdentifier(store), host: host.lowercased())]?.isEmpty == false
+        trusted[Key(store: store.sakerID, host: host.lowercased())]?.isEmpty == false
     }
 
     /// Whether to accept a certificate the system rejects: only the exact certificate the user trusted for this
     /// host, and never a revoked one.
     static func allows(_ trust: SecTrust, host: String, in store: WKWebsiteDataStore) -> Bool {
-        guard let fingerprints = trusted[Key(store: ObjectIdentifier(store), host: host.lowercased())],
+        guard let fingerprints = trusted[Key(store: store.sakerID, host: host.lowercased())],
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
               fingerprints.contains(CertificateProblem.sha256(SecCertificateCopyData(leaf) as Data)) else { return false }
         var error: CFError?

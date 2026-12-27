@@ -227,7 +227,7 @@ struct SyncIntegrationTests {
         let oldKeys = try #require(a.engine).keys, revisionBefore = try #require(a.link).bundleRevision
         try await a.removeDevice(try #require(c.link).deviceID)
         let rotated = try #require(a.engine).keys
-        #expect(rotated.dataKey != oldKeys.dataKey && rotated.dataKeyNext == nil && rotated.idKey == oldKeys.idKey)
+        #expect(rotated.dataKey != oldKeys.dataKey && rotated.dataKeyNext == nil && rotated.idKey != oldKeys.idKey)
         #expect(a.link?.bundleRevision == revisionBefore + 2 && a.link?.rotationPending == nil)
         await #expect(throws: SyncError.signedOut) { _ = try await c.spaces() }
         let afterRotation = try await everything(a)
@@ -243,7 +243,7 @@ struct SyncIntegrationTests {
         profileB.data.favourites.append(BookmarkRecord(title: "After rotation", url: "https://rotated.example/", folder: ""))
         b.captureLocalChanges()
         try await b.sync()
-        #expect(try #require(b.engine).keys == rotated)
+        #expect(try #require(b.engine).keys.dataKey == rotated.dataKey)
         try await a.sync()
         #expect(profileA.titles().contains("After rotation") && a.lastSkipped == 0 && b.lastSkipped == 0)
         #expect(try await everything(a).allSatisfy { opens($0, with: rotated.dataKey) })
@@ -261,7 +261,7 @@ struct SyncIntegrationTests {
         #expect(rotatedAgain.dataKey != givenUp && rotatedAgain.dataKey != rotated.dataKey && rotatedAgain.dataKeyNext == nil)
         #expect(try await everything(a).allSatisfy { opens($0, with: rotatedAgain.dataKey) && !opens($0, with: givenUp) })
         try await b.sync()
-        #expect(try #require(b.engine).keys == rotatedAgain && b.lastSkipped == 0)
+        #expect(try #require(b.engine).keys.dataKey == rotatedAgain.dataKey && b.lastSkipped == 0)
 
         // A rotation left under way when the passphrase changes is given up too: its key was wrapped with the old
         // passphrase's masterKey.
@@ -283,9 +283,13 @@ struct SyncIntegrationTests {
         })
         await #expect(throws: SyncError.signedOut) { try await b.sync() }
         b.forgetToken()
-        try await b.signIn(server: server, username: username, passphrase: newPassphrase, deviceName: "Test Mac B")
+        // The account's salt is new: refused until the user says they changed the passphrase.
+        await #expect(throws: SyncError.passphraseChanged) {
+            try await b.signIn(server: server, username: username, passphrase: newPassphrase, deviceName: "Test Mac B")
+        }
+        try await b.signIn(server: server, username: username, passphrase: newPassphrase, deviceName: "Test Mac B", passphraseChanged: true)
         #expect(b.isLinked && !b.needsFirstSync)
-        #expect(try #require(b.engine).keys == afterChange)
+        #expect(try #require(b.engine).keys.dataKey == afterChange.dataKey)
         profileB.data.settings.showFavouritesBar = true
         b.captureLocalChanges()
         try await b.sync()
@@ -320,5 +324,90 @@ struct SyncIntegrationTests {
         try await b.sync()
         #expect(b.otherDevices.isEmpty)
         await b.turnOff()
+    }
+
+    // MARK: Moving an account (version 2, section 9)
+
+    /// "make" against Saker Sync Server 0.1.0, then "move" against 0.1.1 on the same data folder.
+    nonisolated static let movePhase = environment["SAKER_SYNC_TEST_MOVE"]
+
+    private final class TrustAll: NSObject, URLSessionDelegate {
+        func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            (.useCredential, challenge.protectionSpace.serverTrust.map(URLCredential.init(trust:)))
+        }
+    }
+
+    @Test(.enabled(if: SyncIntegrationTests.enabled && SyncIntegrationTests.movePhase != nil), .timeLimit(.minutes(3)))
+    func anAccountFrom010Moves() async throws {
+        let passphrase = "a passphrase that moves with its account"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("saker-sync-move", isDirectory: true)
+        let file = folder.appendingPathComponent("sync.json"), secretsFile = folder.appendingPathComponent("secrets.json")
+        let url = try SyncServerAddress.parse(try #require(Self.environment["SAKER_SYNC_TEST_URL"]))
+        let profile = MemoryProfile(name: "Moved")
+        let secrets = MemorySyncSecretStore()
+        let ids = (0..<4).map { UUID(uuidString: "00000000-0000-4000-8000-00000000000\($0)")! }
+        profile.data.favourites = [BookmarkRecord(id: ids[0], title: "WebKit", url: "https://webkit.org/", folder: "")]
+        profile.data.readingList = [ReadingListRecord(id: ids[1], title: "Read", url: "https://read.example/", added: Date(timeIntervalSince1970: 1_798_000_000))]
+        profile.data.history = [HistoryRecord(id: ids[2], url: "https://visited.example/", title: "Visited", visited: Date(timeIntervalSince1970: 1_798_300_000))]
+
+        if Self.movePhase == "make" {
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let pin = try await SyncClient.inspect(url).certificate.spkiSHA256
+            let salt = SyncCrypto.random(16), dataKey = SyncCrypto.random(32), idKey = SyncCrypto.random(32), space = UUID().uuidString.lowercased()
+            let keys = try SyncCrypto.deriveKeys(passphrase: passphrase, salt: salt, memoryKiB: 65536, iterations: 3)
+            let entry = JSONValue.object(["dataKey": .string(dataKey.base64EncodedString()), "idKey": .string(idKey.base64EncodedString())])
+            var bundle = try SyncBundle(plaintext: JSONValue.object(["v": .int(1), "spaces": .object([space: entry])]).canonicalData)
+            let sealed = try bundle.seal(masterKey: keys.masterKey, revision: 1)
+            var request = URLRequest(url: url.appendingPathComponent("v1/accounts"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "username": "mover", "invite": try #require(Self.environment["SAKER_SYNC_TEST_INVITE"]), "authKey": keys.authKey.base64EncodedString(),
+                "kdf": ["salt": salt.base64EncodedString(), "memory": 65536, "iterations": 3],
+                "bundle": ["nonce": sealed.nonce.base64EncodedString(), "ciphertext": sealed.ciphertext.base64EncodedString()],
+                "deviceName": "Old Mac", "platform": "macos"])
+            let (data, response) = try await URLSession(configuration: .ephemeral, delegate: TrustAll(), delegateQueue: nil).data(for: request)
+            #expect((response as? HTTPURLResponse)?.statusCode == 201, "\(String(decoding: data, as: UTF8.self))")
+            struct Made: Decodable { var device: String; var token: String }
+            let made = try JSONDecoder().decode(Made.self, from: data)
+            struct Saved: Encodable { var link: SyncLink; var state: SyncSpaceState }
+            var state = SyncSpaceState(device: made.device)
+            (state.merged, state.joined) = (true, 1)
+            let link = SyncLink(server: .init(url: url, pin: pin), username: "mover", deviceID: made.device, deviceName: "Old Mac", bundleRevision: 1, space: space, salt: salt)
+            try SyncSession.encoder.encode(Saved(link: link, state: state)).write(to: file)
+            try secrets.save(SyncSecrets(token: made.token, masterKey: keys.masterKey, bundle: bundle.plaintext), "move")
+            let session = SyncSession(file: file, secretStore: secrets, secretAccount: "move", local: profile)
+            try session.loadSecrets()
+            #expect(try await session.sync().sent > 0)
+            #expect(session.link?.accountVersion == 1)
+            try JSONEncoder().encode(try #require(try secrets.load("move"))).write(to: secretsFile)
+            // The state file is written in the background.
+            session.save()
+            try await Task.sleep(for: .seconds(1))
+            return
+        }
+
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try secrets.save(try JSONDecoder().decode(SyncSecrets.self, from: Data(contentsOf: secretsFile)), "move")
+        let session = SyncSession(file: file, secretStore: secrets, secretAccount: "move", local: profile)
+        try session.loadSecrets()
+        #expect(session.link?.accountVersion == 1)
+        try await session.sync()
+        await #expect(throws: SyncError.passphraseMismatch) { try await session.upgradeAccount(passphrase: "not that passphrase at all") }
+        try await session.upgradeAccount(passphrase: passphrase)
+        #expect(session.link?.accountVersion == 2 && !session.isRotating)
+        let keys = try #require(session.engine?.keys)
+        let records = try await everything(session)
+        #expect(records.count > 10 && records.allSatisfy { opens($0, with: keys.dataKey) })
+
+        // Another device signs in with version 2 and has it all.
+        let other = MemoryProfile(name: "PC")
+        let second = SyncSession(file: folder.appendingPathComponent("second.json"), secretStore: MemorySyncSecretStore(), secretAccount: "second", local: other)
+        try await second.signIn(server: try #require(session.link?.server), username: "mover", passphrase: passphrase, deviceName: "PC")
+        try second.linkExistingSpace(try #require(session.link?.space))
+        try await second.commitFirstSync(try await second.prepareFirstSync())
+        #expect(other.data.favourites.map(\.title) == ["WebKit"] && other.data.readingList.map(\.title) == ["Read"])
+        #expect(other.data.history.map(\.url) == ["https://visited.example/"])
     }
 }

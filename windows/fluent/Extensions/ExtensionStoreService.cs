@@ -109,6 +109,16 @@ internal static class ExtensionStoreService
         (PackagePath(uri) || uri.AbsolutePath.StartsWith("/user-media/addons/",StringComparison.Ordinal) && uri.AbsolutePath.EndsWith(".xpi",StringComparison.OrdinalIgnoreCase));
     internal static bool IsOfficialFinalPackageUrl(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri) && DownloadRedirect(uri);
 
+    // The listing of an add-on that is only known by its Firefox ID, and its current version.
+    internal static async Task<Uri> FindListingAsync(string sourceId,CancellationToken cancellation)=>(await FindAsync(sourceId,cancellation).ConfigureAwait(false)).Listing;
+    internal static async Task<(Uri Listing,string Version)> FindAsync(string sourceId,CancellationToken cancellation)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response=await SendAsync(new Uri("https://addons.mozilla.org/api/v5/addons/addon/"+Uri.EscapeDataString(sourceId)+"/?lang=en-US"),false,deadline.Token).ConfigureAwait(false);
+        using var document=JsonDocument.Parse(await ReadMetadataAsync(response,deadline.Token).ConfigureAwait(false),new(){MaxDepth=32});Unique(document.RootElement);
+        if(Text(document.RootElement,"guid",256)!=sourceId || !TryGetListing("https://addons.mozilla.org/firefox/addon/"+Text(document.RootElement,"slug",200)+"/",out var listing))throw new InvalidDataException("The package is not the expected extension.");
+        return (listing,document.RootElement.TryGetProperty("current_version",out var current)?Text(current,"version",200):throw new InvalidDataException("This listing has no public installable extension."));
+    }
     internal static Task<ExtensionStorePackage> DownloadAsync(Uri listing,CancellationToken cancellation=default)=>DownloadCoreAsync(listing,null,cancellation);
     internal static Task<ExtensionStorePackage> DownloadAsync(Uri listing,Uri expectedPackage,CancellationToken cancellation=default)=>DownloadCoreAsync(listing,expectedPackage,cancellation);
     private static async Task<ExtensionStorePackage> DownloadCoreAsync(Uri input,Uri? expectedPackage,CancellationToken cancellation)

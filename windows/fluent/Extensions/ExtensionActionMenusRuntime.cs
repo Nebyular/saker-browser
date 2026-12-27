@@ -27,7 +27,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
         internal long RegistryRevision;
         internal bool Shown,Closed,Retired;
     }
-    private sealed record ActionMenuEvent(ActionMenuWork Work,string Name,ExtensionMenuClick? Click=null,IReadOnlyList<string>? Modifiers=null,object[]? MenuIds=null);
+    private sealed record ActionMenuEvent(ActionMenuWork Work,string Name,ExtensionMenuClick? Click=null,IReadOnlyList<string>? Modifiers=null,IReadOnlyList<ExtensionMenuNode>? Shown=null);
     private readonly Dictionary<ExtensionActionMenuSession,ActionMenuWork> actionMenuSessions=[];
     private readonly Dictionary<string,Queue<ActionMenuEvent>> actionMenuEvents=[];
     private readonly HashSet<string> actionMenuDraining=[];
@@ -70,7 +70,9 @@ internal sealed partial class ExtensionRuntimeCoordinator
                 var owner=MenuOwnerFor(package);var session=new ExtensionActionMenuSession(package.Name);
                 var work=new ActionMenuWork(session,owner,"tab",tab,current,snapshot.Url){RegistryRevision=owner.Registry.Revision};
                 if(!CurrentActionMenu(work))continue;
-                session.Replace(owner.Registry.BuildAction("tab",work.Url));actionMenuSessions.Add(session,work);result.Add(session);
+                // One extension's items over the limit must not hide the others'.
+                try{session.Replace(owner.Registry.BuildAction("tab",work.Url));}catch(NotSupportedException error){Log.Write("Extension tab menu skipped: "+error.GetType().Name);continue;}
+                actionMenuSessions.Add(session,work);result.Add(session);
             }
             Schedule();return result.AsReadOnly();
         }catch{
@@ -78,12 +80,12 @@ internal sealed partial class ExtensionRuntimeCoordinator
             Schedule();throw;
         }
     }
-    private static IEnumerable<ExtensionMenuItem> ActionMenuItems(IReadOnlyList<ExtensionMenuNode> nodes)
-    {foreach(var node in nodes){yield return node.Item;foreach(var child in ActionMenuItems(node.Children))yield return child;}}
+    private static IEnumerable<ExtensionMenuItem> ActionMenuItems(IReadOnlyList<ExtensionMenuNode> nodes,bool withPatterns=true)
+    {foreach(var node in nodes){if(!withPatterns && node.Item.DocumentPatterns!=null)continue;yield return node.Item;foreach(var child in ActionMenuItems(node.Children,withPatterns))yield return child;}}
     internal void ShowActionMenu(ExtensionActionMenuSession session)
     {
         if(!actionMenuSessions.TryGetValue(session,out var work) || work.Shown || work.Closed || !CurrentActionMenu(work))return;
-        work.Shown=true;QueueActionMenuEvent(new(work,"shown",MenuIds:ActionMenuItems(session.Items).Select(value=>value.Id.Value).ToArray()));
+        work.Shown=true;QueueActionMenuEvent(new(work,"shown",Shown:session.Items));
     }
     internal void CloseActionMenu(ExtensionActionMenuSession session,ExtensionMenuItem? selected,IReadOnlyList<string> modifiers)
     {
@@ -136,7 +138,12 @@ internal sealed partial class ExtensionRuntimeCoordinator
                     if(item.Name=="clicked" && tab!=null)GrantUserActiveTab(id,tab.Id);
                     var listeners=item.Name switch{"shown"=>work.Owner.ShownListeners,"hidden"=>work.Owner.HiddenListeners,_=>work.Owner.Listeners};
                     object? info=null;
-                    if(item.Name=="shown")info=new{contexts=work.ContextName=="tab"?new[]{"tab"}:new[]{"all",work.ContextName},menuIds=item.MenuIds??[],editable=false};
+                    if(item.Name=="shown"){
+                        // An item limited to addresses would tell which address the
+                        // tab has, so it is left out when the tab cannot be read.
+                        var menuIds=ActionMenuItems(item.Shown??[],tab==null || CanReadTab(id,tab)).Select(value=>value.Id.Value).ToArray();
+                        info=new{contexts=work.ContextName=="tab"?new[]{"tab"}:new[]{"all",work.ContextName},menuIds,editable=false};
+                    }
                     else if(item.Click is {} click){var values=new Dictionary<string,object?>{{"menuItemId",click.Item.Id.Value},{"editable",false},{"modifiers",item.Modifiers??[]}};
                         if(click.Item.ParentId is {} parent)values["parentMenuItemId"]=parent.Value;if(click.WasChecked is {} before){values["wasChecked"]=before;values["checked"]=click.Checked;}info=values;}
                     // A toolbar has no pageUrl/frameUrl/frameId/hit-test token.

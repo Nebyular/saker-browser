@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         var cancel=new Button{Content="Keep history"};
         var confirmation=Form();confirmation.Visibility=Visibility.Collapsed;confirmation.Children.Add(confirmText);
         var confirmationActions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};confirmationActions.Children.Add(confirm);confirmationActions.Children.Add(cancel);confirmation.Children.Add(confirmationActions);
-        var notice=Label("Historical source flags do not verify a local file. Importing or viewing this list does not copy, open, check or resume files.");
+        var notice=Label("This list came from another browser, so it doesn't show whether the files are still there or safe. Importing or viewing it doesn't copy, open, check or resume any of them.");
         var body=Form();body.Children.Add(search);body.Children.Add(count);body.Children.Add(rows);
         body.Children.Add(new ScrollViewer{Content=details,MaxHeight=240,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
         var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};actions.Children.Add(remove);actions.Children.Add(clear);actions.Children.Add(retry);
@@ -54,15 +54,15 @@ public sealed partial class MainWindow
             // Bound realized captions; the complete archive stays searchable.
             var shown=matches.Take(200).Select(r=>new DownloadHistoryChoice(r,DownloadHistoryCaption(r))).ToArray();
             rows.ItemsSource=shown;
-            count.Text=$"{matches.Length:N0} matching · {snapshot.Records.Count:N0} saved"+(matches.Length>shown.Length?" · showing first 200; refine your search":"");
+            count.Text=$"{matches.Length:N0} matching · {snapshot.Records.Count:N0} saved"+(matches.Length>shown.Length?" · showing the first 200. Search to narrow them down":"");
             if(selected is {} id && shown.FirstOrDefault(r=>r.Record.Id==id) is {} choice)rows.SelectedItem=choice;
             else if(shown.Length>0)rows.SelectedIndex=0;
-            else {details.Text=snapshot.Records.Count==0?"No imported download history. Choose Library → Import browser data and opt in to Download history for an eligible Chrome or Edge profile.":"No records match your search.";Controls();}
+            else {details.Text=snapshot.Records.Count==0?"No imported download history. To add some, choose Library → Import browser data, pick a Chrome or Edge profile and turn on Download history.":"No records match your search.";Controls();}
         }
         bool Current()
         {
             if(ReferenceEquals(snapshot,owner.DownloadHistorySnapshot))return true;
-            Refresh();notice.Text="The saved history changed. Review the refreshed list before removing anything.";return false;
+            Refresh();notice.Text="The list has changed. Check it again before you remove anything.";return false;
         }
         rows.SelectionChanged+=(_,_)=>{
             ResetConfirmation();
@@ -73,13 +73,13 @@ public sealed partial class MainWindow
         remove.Click+=(_,_)=>{
             if(!Alive() || busy || unsaved || !Current() || rows.SelectedItem is not DownloadHistoryChoice choice)return;
             removePending=choice.Record.Id;clearPending=false;
-            confirmText.Text="Remove this saved history record? The downloaded file and the source browser are left untouched.";
+            confirmText.Text="Remove this record? The downloaded file and the other browser aren't changed.";
             confirmation.Visibility=Visibility.Visible;
         };
         clear.Click+=(_,_)=>{
             if(!Alive() || busy || unsaved || !Current() || snapshot.Records.Count==0)return;
             removePending=null;clearPending=true;
-            confirmText.Text=$"Remove all {snapshot.Records.Count:N0} imported history records? Downloaded files, current transfers and other browser data are left untouched.";
+            confirmText.Text=$"Remove all {snapshot.Records.Count:N0} imported history records? Downloaded files, downloads in progress and other browser data aren't changed.";
             confirmation.Visibility=Visibility.Visible;
         };
         cancel.Click+=(_,_)=>ResetConfirmation();
@@ -92,9 +92,9 @@ public sealed partial class MainWindow
                 if(clearPending){owner.ClearDownloadHistory();committed=true;}
                 else committed=owner.RemoveDownloadHistory(removePending!.Value);
                 ResetConfirmation();Refresh();
-                if(!committed){notice.Text="That record is no longer present. The list has been refreshed.";return;}
-                await owner.FlushAsync();if(Alive())notice.Text="Saved. Only imported history metadata was removed.";
-            }catch(Exception error){if(Alive()){unsaved=committed;notice.Text=committed?"The history changed, but saving was not confirmed. Keep the browser open and retry saving. "+error.Message:"History could not be changed: "+error.Message;}}
+                if(!committed){notice.Text="That record is already gone. The list is up to date now.";return;}
+                await owner.FlushAsync();if(Alive())notice.Text="Removed from the list and saved. No files were deleted.";
+            }catch(Exception error){if(Alive()){unsaved=committed;notice.Text=committed?"The list changed, but Saker couldn't confirm that it was saved. Keep Saker open and choose Retry saving. "+error.Message:"History could not be changed: "+error.Message;}}
             finally{if(Alive()){busy=false;Controls();}}
         };
         retry.Click+=async(_,_)=>{
@@ -136,7 +136,7 @@ public sealed partial class MainWindow
         Line("Received bytes",m.ReceivedBytes);Line("Total bytes",m.TotalBytesUnknown?"Unknown (source value 0)":m.TotalBytes.ToString(CultureInfo.InvariantCulture));
         Line("Source danger code",m.DangerType+" · historical source assessment only");Line("Source interrupt code",m.InterruptReason);
         Line("Source opened flag",m.Opened);Line("Source transient flag",m.Transient);
-        Line("Source content hash (Base64)",m.HashBase64.Length==0?"Not supplied":m.HashBase64+" · may describe partial content; no local verification");
+        Line("Source content hash (Base64)",m.HashBase64.Length==0?"Not supplied":m.HashBase64+" · may be incomplete; the file wasn't checked");
         Line("Referrer",m.Referrer);Line("Site URL",m.SiteUrl);Line("Tab URL",m.TabUrl);Line("Tab referrer",m.TabReferrerUrl);Line("HTTP method",m.HttpMethod);
         Line("Extension ID",m.ByExtensionId);Line("Extension name",m.ByExtensionName);Line("Web app ID",m.ByWebAppId);
         Line("ETag",m.Etag);Line("Last-Modified",m.LastModified);Line("MIME type",m.MimeType);Line("Original MIME type",m.OriginalMimeType);

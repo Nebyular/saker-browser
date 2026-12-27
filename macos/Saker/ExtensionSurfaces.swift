@@ -28,10 +28,17 @@ final class ExtensionSurfaces {
             ?? ((manifest["side_panel"] as? [String: Any])?["default_path"] as? String)
     }
 
-    /// An extension page address from a path in the manifest or an API call.
-    static func pageURL(_ path: String, in context: WKWebExtensionContext) -> URL? {
-        if let absolute = URL(string: path), absolute.scheme == context.baseURL.scheme, absolute.host() == context.baseURL.host() { return absolute }
-        return URL(string: path.hasPrefix("/") ? String(path.dropFirst()) : path, relativeTo: context.baseURL)?.absoluteURL
+    /// An extension page address from a path in the manifest or an API call; nil for anything but the extension's own.
+    static func pageURL(_ path: String, in context: WKWebExtensionContext) -> URL? { pageURL(path, base: context.baseURL) }
+
+    nonisolated static func pageURL(_ path: String, base: URL) -> URL? {
+        guard let url = URL(string: path.hasPrefix("/") ? String(path.dropFirst()) : path, relativeTo: base)?.absoluteURL,
+              isOwnPage(url, base: base) else { return nil }
+        return url
+    }
+
+    nonisolated static func isOwnPage(_ url: URL, base: URL) -> Bool {
+        url.scheme?.lowercased() == base.scheme?.lowercased() && url.host()?.lowercased() == base.host()?.lowercased()
     }
 
     func panel(for context: WKWebExtensionContext) -> URL? {
@@ -42,7 +49,17 @@ final class ExtensionSurfaces {
     func title(for context: WKWebExtensionContext) -> String {
         titles[context.uniqueIdentifier]
             ?? ((context.webExtension.manifest["sidebar_action"] as? [String: Any])?["default_title"] as? String)
-            ?? context.webExtension.displayName ?? "Extension"
+            ?? context.webExtension.shownName
+    }
+
+    /// The sidebar's name as Saker shows it: always the extension's own, with the title it gave after it.
+    func label(for context: WKWebExtensionContext) -> String {
+        Self.label(name: context.webExtension.shownName, title: title(for: context))
+    }
+
+    nonisolated static func label(name: String, title: String) -> String {
+        let title = ExtensionName.clean(title)
+        return title == name ? name : "\(name): \(title)"
     }
 
     /// Extensions with a sidebar, for View › Sidebar.
@@ -52,11 +69,12 @@ final class ExtensionSurfaces {
 
     func open(_ context: WKWebExtensionContext, in window: BrowserWindowModel? = BrowserWindowModel.lastActive) {
         guard let window, !window.isPrivate || context.hasAccessToPrivateData, let url = panel(for: context) else { return }
-        window.sidebar = ExtensionSidebar(contextID: context.uniqueIdentifier, url: url, title: title(for: context))
+        window.sidebar = ExtensionSidebar(contextID: context.uniqueIdentifier, url: url, title: label(for: context))
     }
 
-    func close(_ context: WKWebExtensionContext) {
-        for window in BrowserWindowModel.orderedOpenWindows() where window.sidebar?.contextID == context.uniqueIdentifier {
+    func close(_ context: WKWebExtensionContext, inPrivateWindowsOnly: Bool = false) {
+        for window in BrowserWindowModel.orderedOpenWindows()
+        where window.sidebar?.contextID == context.uniqueIdentifier && (window.isPrivate || !inPrivateWindowsOnly) {
             window.sidebar = nil
         }
     }
@@ -75,12 +93,25 @@ final class ExtensionSurfaces {
     /// An extension was turned off or removed: its sidebar closes and its theme ends.
     func extensionUnloaded(_ context: WKWebExtensionContext) {
         close(context)
+        panels[context.uniqueIdentifier] = nil
+        titles[context.uniqueIdentifier] = nil
+        opensOnActionClick.remove(context.uniqueIdentifier)
+        defaultSuggestions[context.uniqueIdentifier] = nil
+        if typingTo === context { typingTo = nil; suggestionHandler = nil }
         if themeOwner == context.uniqueIdentifier { theme = nil; themeOwner = nil }
     }
 
     private func refreshOpenSidebars(of context: WKWebExtensionContext) {
         for window in BrowserWindowModel.orderedOpenWindows() where window.sidebar?.contextID == context.uniqueIdentifier {
-            if let url = panel(for: context) { window.sidebar = ExtensionSidebar(contextID: context.uniqueIdentifier, url: url, title: title(for: context)) }
+            if let url = panel(for: context) { window.sidebar = ExtensionSidebar(contextID: context.uniqueIdentifier, url: url, title: label(for: context)) }
+        }
+    }
+
+    /// A sidebar opens only when the user has just used the extension, as in Firefox. VoiceOver presses buttons without
+    /// a click Saker can see, so with it on the extension's word is taken; the sidebar names the extension either way.
+    private func requireGesture(_ call: String, _ context: WKWebExtensionContext) throws {
+        guard ExtensionGestures.shared.isRecent(context.uniqueIdentifier) || NSWorkspace.shared.isVoiceOverEnabled else {
+            throw ExtensionServices.ServiceError(message: "\(call) may only be called after a click or key press")
         }
     }
 
@@ -90,12 +121,14 @@ final class ExtensionSurfaces {
         let window = BrowserWindowModel.lastActive
         switch call {
         case "sidebarAction.open", "sidePanel.open":
+            try requireGesture(call, context)
             open(context)
             return NSNull()
         case "sidebarAction.close":
             close(context)
             return NSNull()
         case "sidebarAction.toggle":
+            if window?.sidebar?.contextID != id { try requireGesture(call, context) }
             toggle(context)
             return NSNull()
         case "sidebarAction.isOpen":
@@ -136,18 +169,22 @@ final class ExtensionSurfaces {
 
     @ObservationIgnored private var defaultSuggestions: [String: String] = [:]
 
-    /// "keyword rest of the text": the extension whose omnibox keyword starts the text, and the rest.
-    func omniboxMatch(_ text: String) -> (context: WKWebExtensionContext, input: String)? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard let space = trimmed.firstIndex(of: " ") else { return nil }
-        let keyword = trimmed[..<space].lowercased()
-        let input = trimmed[space...].trimmingCharacters(in: .whitespaces)
-        for context in ExtensionManager.shared.contexts {
-            guard let declared = (context.webExtension.manifest["omnibox"] as? [String: Any])?["keyword"] as? String,
-                  declared.lowercased() == keyword else { continue }
-            return (context, input)
+    /// "keyword rest of the text": the extension whose omnibox keyword starts the text, and the rest. Only a keyword the
+    /// user was shown counts, and in a private window only an extension allowed there.
+    func omniboxMatch(_ text: String, inPrivateWindow: Bool) -> (context: WKWebExtensionContext, input: String)? {
+        guard let typed = Self.keywordAndInput(text) else { return nil }
+        for context in ExtensionManager.shared.contexts where !inPrivateWindow || context.hasAccessToPrivateData {
+            guard ExtensionAccess.keyword(in: context.webExtension.manifest) == typed.keyword,
+                  ExtensionManager.shared.approvedAccess(for: context)?.keyword == typed.keyword else { continue }
+            return (context, typed.input)
         }
         return nil
+    }
+
+    nonisolated static func keywordAndInput(_ text: String) -> (keyword: String, input: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard let space = trimmed.firstIndex(of: " ") else { return nil }
+        return (trimmed[..<space].lowercased(), trimmed[space...].trimmingCharacters(in: .whitespaces))
     }
 
     /// The extension the user is typing to (after its keyword), and the latest suggestion request.
@@ -214,11 +251,11 @@ final class ExtensionSurfaces {
         }
     }
 
-    func omniboxHint(_ text: String) -> String? {
-        guard let match = omniboxMatch(text) else { return nil }
-        let name = match.context.webExtension.displayName ?? "an extension"
-        return defaultSuggestions[match.context.uniqueIdentifier].map { "\(name): \($0.replacingOccurrences(of: "%s", with: match.input))" }
-            ?? "Return sends “\(match.input)” to \(name)"
+    func omniboxHint(_ match: (context: WKWebExtensionContext, input: String)) -> String {
+        let name = match.context.webExtension.shownName
+        return defaultSuggestions[match.context.uniqueIdentifier].map {
+            "\(name): \(ExtensionName.clean($0, limit: 200).replacingOccurrences(of: "%s", with: match.input))"
+        } ?? "Return sends “\(match.input)” to \(name)"
     }
 
     // MARK: Themes
@@ -275,7 +312,7 @@ final class ExtensionSurfaces {
                 return Color(.sRGB, red: Double((rgb >> 16) & 0xff) / 255, green: Double((rgb >> 8) & 0xff) / 255,
                              blue: Double(rgb & 0xff) / 255, opacity: alpha)
             }
-            if text.hasPrefix("rgb"), let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")") {
+            if text.hasPrefix("rgb"), let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
                 let numbers = text[text.index(after: open)..<close].split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" })
                     .compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: "%"))) }
                 guard numbers.count >= 3 else { return nil }
@@ -342,7 +379,7 @@ struct ExtensionSidebarView: View {
             .padding(.vertical, 6)
             Divider()
             if let context = ExtensionManager.shared.contexts.first(where: { $0.uniqueIdentifier == sidebar.contextID }) {
-                ExtensionPageView(url: sidebar.url, context: context)
+                ExtensionPageView(url: sidebar.url, context: context, model: model)
             }
         }
         .accessibilityElement(children: .contain)
@@ -354,15 +391,56 @@ struct ExtensionSidebarView: View {
 private struct ExtensionPageView: NSViewRepresentable {
     let url: URL
     let context: WKWebExtensionContext
+    let model: BrowserWindowModel
+
+    func makeCoordinator() -> SidebarNavigation { SidebarNavigation(base: context.baseURL, name: context.webExtension.displayName ?? "An extension", model: model) }
 
     func makeNSView(context representable: Context) -> WKWebView {
         let configuration = context.webViewConfiguration ?? WKWebViewConfiguration()
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = representable.coordinator
         webView.load(URLRequest(url: url))
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context representable: Context) {
         if webView.url != url { webView.load(URLRequest(url: url)) }
+    }
+}
+
+/// Where a sidebar's page may go: its own extension's pages stay, websites open in a tab, and a link for another app is
+/// offered to the user only when clicked. Without this WebKit would hand such links straight to macOS.
+final class SidebarNavigation: NSObject, WKNavigationDelegate {
+    enum Decision: Equatable { case allow, cancel, tab, app }
+
+    private let base: URL
+    private let name: String
+    private weak var model: BrowserWindowModel?
+
+    init(base: URL, name: String, model: BrowserWindowModel) {
+        self.base = base
+        self.name = name
+        self.model = model
+    }
+
+    /// `mainFrame` is nil for a link that asks for a new window.
+    nonisolated static func decide(_ url: URL, mainFrame: Bool?, clicked: Bool, base: URL) -> Decision {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let web = ["http", "https"].contains(scheme)
+        if mainFrame == false, web || ["about", "data", "blob"].contains(scheme) { return .allow }
+        if mainFrame != nil, ExtensionSurfaces.isOwnPage(url, base: base) || scheme == "about" { return .allow }
+        if web { return mainFrame == true || clicked ? .tab : .cancel }
+        return clicked && AddressResolver.externalAppURL(url.absoluteString) != nil ? .app : .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url else { return .cancel }
+        switch Self.decide(url, mainFrame: action.targetFrame?.isMainFrame, clicked: action.navigationType == .linkActivated, base: base) {
+        case .allow: return .allow
+        case .cancel: break
+        case .tab: model?.open(url, select: true)
+        case .app: model?.selectedTab?.confirmOpeningExternal(url, from: BrowserTab.plainText(name, limit: 60))
+        }
+        return .cancel
     }
 }

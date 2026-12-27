@@ -27,13 +27,13 @@ final class ActiveProfile {
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
 
     /// Websites' cookies, storage and caches for this profile (private windows use their own).
-    @ObservationIgnored lazy var websiteDataStore: WKWebsiteDataStore =
+    @ObservationIgnored lazy var websiteDataStore: WKWebsiteDataStore = SyncManager.isTesting ? .nonPersistent() :
         ProfileCatalog.storageIdentifier(for: id).map { WKWebsiteDataStore(forIdentifier: $0) } ?? .default()
 
     /// Extension storage for this profile, with its website data.
     func extensionConfiguration() -> WKWebExtensionController.Configuration {
-        let configuration = ProfileCatalog.storageIdentifier(for: id).map { WKWebExtensionController.Configuration(identifier: $0) }
-            ?? .default()
+        let configuration = SyncManager.isTesting ? .nonPersistent() :
+            ProfileCatalog.storageIdentifier(for: id).map { WKWebExtensionController.Configuration(identifier: $0) } ?? .default()
         configuration.defaultWebsiteDataStore = websiteDataStore
         return configuration
     }
@@ -65,29 +65,76 @@ final class ActiveProfile {
         if profileID == id { onChange?() }
     }
 
-    /// Saves this profile, makes `profileID` the one Saker opens, and restarts Saker in it.
+    /// The profile to open once this Saker has finished quitting.
+    @ObservationIgnored private var next: String?
+    /// A new Saker starts as this one quits, so an update waits for the next time: it would replace the app under it.
+    var isRestarting: Bool { next != nil }
+
+    /// Makes `profileID` the one Saker opens, and restarts Saker in it. Quitting comes first: it can be refused, and two
+    /// Sakers must never have one profile open.
     func switchTo(_ profileID: String) throws {
         guard profileID != id, !isSwitching else { return }
-        try change { try $0.select(profileID) }
+        var latest = ProfileCatalog.load(from: root)
+        try latest.select(profileID)
+        next = profileID
         isSwitching = true
-        ProfileStore.shared.prepareForQuit()
+        // Not from inside a task: quitting waits for others, such as pausing downloads.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApp.terminate(nil)
+                // Only when the user chose to keep Saker open.
+                self.next = nil
+                self.isSwitching = false
+            }
+        }
+    }
+
+    /// Called as Saker quits, with this profile saved.
+    func openNext() {
+        guard let next else { return }
+        do { try change { try $0.select(next) } } catch {
+            browserLog.error("Choosing the next profile failed: \(error.localizedDescription, privacy: .public)")
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
-            Task { @MainActor in
-                if let error {
-                    // Stay in this profile; the next start opens the chosen one.
-                    browserLog.error("Restarting into another profile failed: \(error.localizedDescription, privacy: .public)")
-                    self.isSwitching = false
-                    let alert = NSAlert()
-                    alert.messageText = "Saker could not restart"
-                    alert.informativeText = "The other profile opens the next time you start Saker."
-                    alert.runModal()
-                } else {
-                    NSApp.terminate(nil)
-                }
-            }
+        let started = DispatchSemaphore(value: 0)
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { @Sendable _, error in
+            if let error { browserLog.error("Restarting into another profile failed: \(error.localizedDescription, privacy: .public)") }
+            started.signal()
         }
+        _ = started.wait(timeout: .now() + 5)
+    }
+}
+
+/// Keeps a second Saker out of a profile that is open: the last one to save would undo what the other changed.
+enum ProfileLock {
+    /// Nil if another Saker has the profile. The lock goes when the returned file is closed or Saker ends.
+    static func take(_ directory: URL) -> Int32? {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = open(directory.appendingPathComponent(".lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        // On a disk without locks, or one that can't be written to, Saker still opens.
+        guard file >= 0 else { return -1 }
+        if flock(file, LOCK_EX | LOCK_NB) == 0 { return file }
+        let isTaken = errno == EWOULDBLOCK
+        close(file)
+        return isTaken ? nil : -1
+    }
+
+    @MainActor
+    static func takeOrQuit(_ directory: URL) {
+        // The other one may be about to finish quitting.
+        for _ in 0..<50 {
+            if take(directory) != nil { return }
+            usleep(100_000)
+        }
+        browserLog.error("Another Saker has this profile open")
+        NSApplication.shared.setActivationPolicy(.regular)
+        let alert = NSAlert()
+        alert.messageText = "This profile is already open"
+        alert.informativeText = "Another copy of Saker is using it. Use that one, or quit it and open Saker again."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        exit(0)
     }
 }

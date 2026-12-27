@@ -14,7 +14,16 @@ struct ConnectionButton: View {
     }
 
     private var state: (symbol: String, title: String, detail: String)? {
-        guard tab.failure == nil, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
+        if tab.failure == nil, let remote = tab.remote {
+            let host = remote.address.host
+            switch remote.address.scheme {
+            case .ftp: return ("lock.open", "Connection is not encrypted", "FTP sends files and passwords to \(host) without encryption.")
+            case .ftps: return !remote.isConnected ? nil : ("lock.fill", "Connection is encrypted", "\(host) proved its identity with a certificate this Mac trusts.")
+            case .sftp: return !remote.isConnected ? nil : ("lock.fill", "Connection is encrypted", "\(host) is checked against the key you confirmed.")
+            }
+        }
+        // While the page on screen is covered, the bar names another site: this one's padlock says nothing about it.
+        guard tab.failure == nil, !tab.isCovered, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
         if tab.hasUntrustedCertificate {
             return ("lock.slash.fill", "Not secure: certificate error",
                     "This Mac doesn't trust the certificate of \(url.host() ?? "this site"); you chose to visit it anyway. Others may be able to read or change what you send.")
@@ -79,7 +88,7 @@ extension BrowserWindowModel {
     /// File › Open File…: web pages, text, images and PDFs from this Mac.
     func openFileWithPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.html, .svg, .plainText, .pdf, .image, .webArchive]
+        panel.allowedContentTypes = [.html, .svg, .plainText, .pdf, .image]
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
         let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in

@@ -51,12 +51,12 @@ public sealed partial class MainWindow
             var importButton=new Button{Content="Import selected data",IsEnabled=false};
             var retrySave=new Button{Content="Retry saving",Visibility=Visibility.Collapsed};
             var progress=new ProgressRing{IsActive=false,Width=20,Height=20};
-            var notice=Label("Choose a source and categories, then preview before importing.");
+            var notice=Label("Choose where to import from and what to bring over, then preview it.");
             var summary=Label("");
             var searchReview=new StackPanel{Spacing=8};var searchChoices=new List<(int Index,CheckBox Box)>();
             var warnings=Label("");
             var keepAll=new CheckBox{Content="Keep all browsing history until I clear it",Visibility=Visibility.Collapsed};
-            var retentionNote=Label("Including older history changes this profile's retention to keep all visits.");retentionNote.Visibility=Visibility.Collapsed;
+            var retentionNote=Label("If you include older history, this profile will keep all history from now on.");retentionNote.Visibility=Visibility.Collapsed;
             BrowserImportPreview? preview=null;BrowserImportResult? unsavedImport=null;bool busy=false,committing=false;
             var content=Form();content.Children.Add(Label("Bring data from Safari, Chrome or Edge into this profile. The source browser and export files are left unchanged."));
             var options=Form();options.Children.Add(browserBox);options.Children.Add(browserHelp);options.Children.Add(sourceBox);options.Children.Add(pathDetails);options.Children.Add(browseProfiles);options.Children.Add(formats);options.Children.Add(formatHelp);options.Children.Add(browseFile);
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
             {
                 var hadPreview=preview!=null;preview=null;searchChoices.Clear();searchReview.Children.Clear();summary.Text="";warnings.Text="";keepAll.IsChecked=false;
                 keepAll.Visibility=retentionNote.Visibility=Visibility.Collapsed;reviewScroll.Visibility=Visibility.Collapsed;sourceScroll.MaxHeight=420;Buttons();
-                if(hadPreview)notice.Text="Selections changed. Preview again before importing.";
+                if(hadPreview)notice.Text="You changed what to import. Preview again before importing.";
             }
             void SelectSource()
             {
@@ -114,7 +114,7 @@ public sealed partial class MainWindow
                     else{row.Children.Add(Label(ImportCategoryName(status.Category)+" · "+(status.Availability==BrowserImportAvailability.Protected?"Portable export needed":"Not available in this source")));row.Children.Add(detail);unavailableRows.Children.Add(row);}
                 }
                 unavailableDetails.Visibility=unavailableRows.Children.Count>0?Visibility.Visible:Visibility.Collapsed;
-                notice.Text="Select available categories and preview their contents.";Buttons();
+                notice.Text="Choose what to bring over, then preview it.";Buttons();
             }
             void AddSource(BrowserImportSource selected)
             {
@@ -134,7 +134,7 @@ public sealed partial class MainWindow
                 browseChrome.Visibility=browser==ImportBrowserChoice.Chrome?Visibility.Visible:Visibility.Collapsed;
                 browseEdge.Visibility=browser==ImportBrowserChoice.Edge?Visibility.Visible:Visibility.Collapsed;
                 browseProfiles.Visibility=browser is ImportBrowserChoice.Chrome or ImportBrowserChoice.Edge?Visibility.Visible:Visibility.Collapsed;
-                browserHelp.Text=browser switch {ImportBrowserChoice.Safari=>"Bring a Safari export from your Mac, then choose which data to keep.",ImportBrowserChoice.Other=>"Choose a supported portable export to add to this profile.",_=>"Choose a detected profile, browse for another profile folder, or transfer one exported file. Close the source browser before reading its databases."};
+                browserHelp.Text=browser switch {ImportBrowserChoice.Safari=>"Bring a Safari export from your Mac, then choose which data to keep.",ImportBrowserChoice.Other=>"Choose an exported file to add to this profile.",_=>"Choose a profile Saker found, browse for another profile folder, or import one exported file. Close the other browser first."};
                 SelectSource();
             }
             async Task ChooseProfile(BrowserImportKind kind)
@@ -146,7 +146,7 @@ public sealed partial class MainWindow
                     var picker=new FolderPicker(AppWindow.Id);
                     var folder=await picker.PickSingleFolderAsync();if(folder==null || !Visible())return;
                     var selected=await BrowserImportService.DescribeFileAsync(folder.Path,kind,token);if(Visible())AddSource(selected);
-                }catch(OperationCanceledException){if(Visible())notice.Text="Reading the source timed out. Close the source browser and try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
+                }catch(OperationCanceledException){if(Visible())notice.Text="Reading the other browser's data took too long. Close that browser and try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
                 finally{if(Visible()){busy=false;Buttons();}}
             }
             sourceBox.SelectionChanged+=(_,_)=>SelectSource();
@@ -166,7 +166,7 @@ public sealed partial class MainWindow
                     foreach(var extension in kind is BrowserImportKind.ChromeSession or BrowserImportKind.EdgeSession or BrowserImportKind.ChromiumPreferences or BrowserImportKind.ChromiumSearchPreferences or BrowserImportKind.ChromiumSearchEngines or BrowserImportKind.ChromeFormHistory or BrowserImportKind.EdgeFormHistory?new[]{"*"}:kind==BrowserImportKind.SafariArchive?new[]{".zip"}:kind is BrowserImportKind.BookmarksHtml or BrowserImportKind.ReadingListHtml?new[]{".html",".htm"}:kind==BrowserImportKind.PasswordCsv?new[]{".csv"}:kind==BrowserImportKind.ContactsVCard?new[]{".vcf"}:new[]{".json"})picker.FileTypeFilter.Add(extension);
                     var file=await picker.PickSingleFileAsync();if(file==null || !Visible())return;
                     var selected=await BrowserImportService.DescribeFileAsync(file.Path,kind,token);if(Visible())AddSource(selected);
-                }catch(OperationCanceledException){if(Visible())notice.Text="Reading the export timed out. Try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
+                }catch(OperationCanceledException){if(Visible())notice.Text="Reading the exported file took too long. Try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
                 finally{if(Visible()){busy=false;Buttons();}}
             };
             previewButton.Click+=async(_,_)=>{
@@ -178,19 +178,19 @@ public sealed partial class MainWindow
                     var prepared=await BrowserImportService.PreviewAsync(selected,categories,reviewedSettings.HistoryRetentionDays,token,owner.SecureDataSnapshot,owner.ImportedSessionArchive,owner.DownloadHistorySnapshot,reviewedSettings,owner.SearchEngines);
                     if(!Visible())return;preview=prepared;sourceScroll.MaxHeight=220;reviewScroll.Visibility=Visibility.Visible;
                     summary.Text=$"Found {prepared.BookmarkCount:N0} bookmarks, {prepared.ReadingListCount:N0} Reading List entries, {prepared.HistoryCount:N0} history records, {prepared.PasswordCount:N0} passwords, {prepared.PaymentCount:N0} payment cards, {prepared.AddressCount:N0} contacts and {prepared.ExtensionCount:N0} extension-list entries. Skipped {prepared.SkippedCount:N0} unsupported or invalid records.";
-                    if(categories.Contains(BrowserImportCategory.FormValues))summary.Text+=$"\nSaved form values: {prepared.FormValueCount:N0} eligible entries. Preview displays counts only. Imported values are managed through Saved form values; filling requires choosing an actual field and confirming the site when origin is unknown.";
-                    if(prepared.SessionBundleCount>0)summary.Text+=$"\nSession archive: {prepared.SessionWindowCount:N0} windows, {prepared.SessionTabCount:N0} tabs and {prepared.SessionNavigationCount:N0} navigation entries. Import saves this snapshot; pages open only through Library → Imported sessions.";
-                    if(categories.Contains(BrowserImportCategory.Downloads))summary.Text+=$"\nDownload history: {prepared.DownloadCount:N0} records; {prepared.DownloadOmissionCount:N0} fields omitted with recorded reasons. Files stay untouched. Review imported metadata through Library → Imported download history.";
+                    if(categories.Contains(BrowserImportCategory.FormValues))summary.Text+=$"\nSaved form values: {prepared.FormValueCount:N0} entries that can be imported. The preview shows only counts. After importing, you'll find them in Saved form values. To fill one, you choose a field, and confirm the site if Saker doesn't know which site the value came from.";
+                    if(prepared.SessionBundleCount>0)summary.Text+=$"\nSession archive: {prepared.SessionWindowCount:N0} windows, {prepared.SessionTabCount:N0} tabs and {prepared.SessionNavigationCount:N0} history entries. Importing saves them without opening any pages. Open them from Library → Imported sessions.";
+                    if(categories.Contains(BrowserImportCategory.Downloads))summary.Text+=$"\nDownload history: {prepared.DownloadCount:N0} records; {prepared.DownloadOmissionCount:N0} fields left out, with the reasons recorded. The files themselves aren't touched. See the imported list in Library → Imported download history.";
                     if(categories.Contains(BrowserImportCategory.Settings)){
-                        summary.Text+=$"\nSettings: {prepared.SettingsCount:N0} reviewed setting candidate; {prepared.SettingsOmissions.Count:N0} omissions.";
+                        summary.Text+=$"\nSettings: {prepared.SettingsCount:N0} setting to import; {prepared.SettingsOmissions.Count:N0} left out.";
                         if(prepared.Batch.Settings is {} patch){
                             if(patch.DownloadDirectory!=null)summary.Text+=$"\nCurrent download folder: {prepared.Batch.ExpectedSettings!.DownloadDirectory}\nProposed download folder: {patch.DownloadDirectory}";
-                            if(patch.SearchProvider!=null)summary.Text+=$"\nCurrent search provider: {prepared.Batch.ExpectedSettings!.SearchProvider}\nProposed search provider: {patch.SearchProvider}\nUse this app's builtin provider for future submitted searches. The stored source choice may differ from its effective provider.";
+                            if(patch.SearchProvider!=null)summary.Text+=$"\nCurrent search provider: {prepared.Batch.ExpectedSettings!.SearchProvider}\nProposed search provider: {patch.SearchProvider}\nYour searches will use Saker's own entry for this provider. The other browser may actually use a different provider from the one in its saved settings.";
                         }
                     }
                     if(prepared.Batch.SearchEngines is {} engines){
-                        summary.Text+=$"\nCustom search: {engines.Count:N0} eligible saved definitions, {prepared.SearchEngineOmissions.Count:N0} omissions. Select each endpoint to import. Your current search selection stays unchanged.";
-                        var all=new CheckBox{Content="Select all reviewed search engines",IsChecked=false};searchReview.Children.Add(all);
+                        summary.Text+=$"\nCustom search: {engines.Count:N0} search engines can be imported, {prepared.SearchEngineOmissions.Count:N0} left out. Choose which ones to import. The search engine you use now doesn't change.";
+                        var all=new CheckBox{Content="Select all search engines",IsChecked=false};searchReview.Children.Add(all);
                         for(int i=0;i<engines.Count;i++){
                             var entry=engines[i];var box=new CheckBox{Content=Label(entry.Definition.Name+" — "+entry.Definition.Keyword+"\n"+entry.Definition.Template+"\nSource: unverified Chromium plaintext"),IsChecked=false,HorizontalAlignment=HorizontalAlignment.Stretch};
                             searchChoices.Add((i,box));searchReview.Children.Add(box);box.Checked+=(_,_)=>Buttons();box.Unchecked+=(_,_)=>Buttons();
@@ -198,9 +198,9 @@ public sealed partial class MainWindow
                         all.Checked+=(_,_)=>{foreach(var c in searchChoices)c.Box.IsChecked=true;Buttons();};all.Unchecked+=(_,_)=>{foreach(var c in searchChoices)c.Box.IsChecked=false;Buttons();};
                     }
                     warnings.Text=string.Join("\n",prepared.Warnings.Concat(prepared.SettingsOmissions.Select(value=>value.Field+": "+value.Reason)).Concat(prepared.SearchEngineOmissions.GroupBy(o=>o.Reason).Select(g=>$"Search omissions — {g.Key}: {g.Count():N0}")).Concat(prepared.FormValueOmissions.Select(FormHistoryOmissionText)));
-                    if(prepared.OlderHistoryCount>0){keepAll.Visibility=retentionNote.Visibility=Visibility.Visible;warnings.Text+=$"\n{prepared.OlderHistoryCount:N0} history records are older than the current retention policy. Leave the option below off to exclude them.";}
-                    notice.Text="3. Review complete. Import selected data to merge this batch with your profile.";
-                }catch(OperationCanceledException){if(Visible())notice.Text="The preview timed out. No data was imported. Close the source browser and try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
+                    if(prepared.OlderHistoryCount>0){keepAll.Visibility=retentionNote.Visibility=Visibility.Visible;warnings.Text+=$"\n{prepared.OlderHistoryCount:N0} history records are older than this profile keeps. To leave them out, keep the option below turned off.";}
+                    notice.Text="3. Ready to import. Your selection will be added to this profile.";
+                }catch(OperationCanceledException){if(Visible())notice.Text="The preview took too long, and nothing was imported. Close the other browser and try again.";}catch(Exception error){if(Visible())notice.Text=error.Message;}
                 finally{if(Visible()){busy=false;Buttons();}}
             };
             // The union is visible in memory even if its durable save fails.
@@ -220,13 +220,13 @@ public sealed partial class MainWindow
                     if(!Visible())return;
                     Invalidate();notice.Text=ImportResultText(result);
                 }catch(BrowserImportSaveException error){RefreshCommittedProfile();if(Visible()){unsavedImport=error.CommittedResult;Invalidate();notice.Text=error.Message;}}
-                catch(OperationCanceledException){if(Visible())notice.Text="Import was cancelled before merging. No data was imported. Try again.";}catch(Exception error){if(Visible())notice.Text="Import could not finish: "+error.Message;}
+                catch(OperationCanceledException){if(Visible())notice.Text="The import was cancelled, and nothing was imported.";}catch(Exception error){if(Visible())notice.Text="Import could not finish: "+error.Message;}
                 finally{if(Visible()){busy=false;committing=false;Buttons();}}
             };
             retrySave.Click+=async(_,_)=>{
                 if(busy || unsavedImport==null)return;var result=unsavedImport;busy=true;committing=true;notice.Text="Retrying profile save…";Buttons();
                 try {await owner.FlushAsync();if(Visible()){unsavedImport=null;notice.Text="Saved. "+ImportResultText(result);}}
-                catch(Exception error){if(Visible())notice.Text="The imported data is still in this profile, but saving failed: "+error.Message;}
+                catch(Exception error){if(Visible())notice.Text="The data was imported, but this profile couldn't be saved: "+error.Message;}
                 finally{if(Visible()){busy=false;committing=false;Buttons();}}
             };
             browserBox.SelectedIndex=allSources.Any(source=>source.Kind==BrowserImportKind.Chrome)?0:allSources.Any(source=>source.Kind==BrowserImportKind.Edge)?1:2;
@@ -234,7 +234,7 @@ public sealed partial class MainWindow
         }catch(OperationCanceledException){}catch(Exception error){if(Alive())StatusText.Text="Import unavailable: "+error.Message;}
         finally{lifetime.Cancel();if(ReferenceEquals(browserImportCancellation,lifetime))browserImportCancellation=null;browserImportInProgress=false;}
     }
-    private static string ImportResultText(BrowserImportResult result)=>$"Imported {result.BookmarksImported:N0} bookmarks, {result.ReadingListImported:N0} Reading List entries, {result.HistoryImported:N0} history records, {result.PasswordsImported:N0} passwords, {result.PaymentsImported:N0} payment cards, {result.AddressesImported:N0} contacts, {result.ExtensionsImported:N0} extension-list entries, {result.SessionBundlesImported:N0} session archives and {result.DownloadsImported:N0} download-history records and {result.SettingsImported:N0} settings changes. Imported {result.FormValuesImported:N0} saved form values. Imported {result.SearchEnginesImported:N0} custom search engines; added {result.SearchCitationsAdded:N0} search source citations. Added {result.DownloadProvenanceAdded:N0} source citations to existing download records. Created {result.FoldersCreated:N0} folders; skipped {result.DuplicatesSkipped:N0} duplicates and {result.OlderHistoryExcluded:N0} older visits.";
+    private static string ImportResultText(BrowserImportResult result)=>$"Imported {result.BookmarksImported:N0} bookmarks, {result.ReadingListImported:N0} Reading List entries, {result.HistoryImported:N0} history records, {result.PasswordsImported:N0} passwords, {result.PaymentsImported:N0} payment cards, {result.AddressesImported:N0} contacts, {result.ExtensionsImported:N0} extension-list entries, {result.SessionBundlesImported:N0} session archives and {result.DownloadsImported:N0} download-history records and {result.SettingsImported:N0} settings changes. Imported {result.FormValuesImported:N0} saved form values. Imported {result.SearchEnginesImported:N0} custom search engines; added {result.SearchCitationsAdded:N0} records of where they came from. Added {result.DownloadProvenanceAdded:N0} such records to downloads you'd already imported. Created {result.FoldersCreated:N0} folders; skipped {result.DuplicatesSkipped:N0} duplicates and {result.OlderHistoryExcluded:N0} older visits.";
     private static string ImportCategoryName(BrowserImportCategory category)=>category switch {
         BrowserImportCategory.Bookmarks=>"Bookmarks and favorites",BrowserImportCategory.History=>"Browsing history",BrowserImportCategory.Passwords=>"Saved passwords",
         BrowserImportCategory.Cookies=>"Cookies and site data",BrowserImportCategory.Passkeys=>"Passkeys",BrowserImportCategory.PaymentMethods=>"Payment methods",

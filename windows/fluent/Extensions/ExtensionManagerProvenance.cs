@@ -97,7 +97,7 @@ internal sealed partial class ExtensionManager
                 if(installed.Count>=64 || installed.Any(value=>value.SourceId==proof.SourceId))throw new InvalidOperationException("This extension was installed while its review was open.");
                 RequireReceipt(id);installed.Add(extension);wantedEnabled[id]=false;toolbarPins[id]=false;installStates[id]=NewInstallState(extension.Version);
                 nativeProvenance[id]=new(extension,verified.Fingerprint);
-                try{Save();}catch{installed.Remove(extension);wantedEnabled.Remove(id);toolbarPins.Remove(id);installStates.Remove(id);nativeProvenance.Remove(id);throw;}
+                try{Save(grows:true);}catch{installed.Remove(extension);wantedEnabled.Remove(id);toolbarPins.Remove(id);installStates.Remove(id);nativeProvenance.Remove(id);throw;}
             }
         }catch{
             lock(gate){localeCatalogs.Remove(id);localizedManifests.Remove(id);nativeProvenance.Remove(id);ForgetIntegrity(id);}

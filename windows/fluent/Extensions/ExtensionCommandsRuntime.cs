@@ -4,7 +4,12 @@ namespace SakerBrowser.Extensions;
 
 internal sealed partial class ExtensionRuntimeCoordinator
 {
-    private sealed record CommandInvocation(ExtensionCommandBinding Binding,long Generation,long Revision,int TabId);
+    private sealed record CommandInvocation(ExtensionCommandBinding Binding,long Generation,long Revision,int TabId,EngineTab? Target,IntPtr Page,long DocumentGeneration)
+    {
+        // The key press allows access to the page it was made on, not to a
+        // page that replaced it while the command waited.
+        internal bool SameDocument=>Target is {Closed:false} && Page!=IntPtr.Zero && Target.Page==Page && Target.DocumentGeneration==DocumentGeneration;
+    }
     private readonly HashSet<Endpoint> commandListeners=[];
     private readonly Dictionary<string,Queue<CommandInvocation>> commandQueues=[];
     private readonly Dictionary<string,int> commandCounts=[];
@@ -50,7 +55,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(disposed || !bridge.CreationWorkIsCurrent || !commandsAttached || browser==null || triggerTabId<=0 || commandCacheRevision!=revision || commandCount>=128)return false;
         var binding=commandBindings.Find(key,control,shift,alt);
         if(binding==null || commandCounts.GetValueOrDefault(binding.Owner.Id)>=16)return false;
-        var invocation=new CommandInvocation(binding,commandGeneration,revision,triggerTabId);
+        EngineTab? target=null;try{target=host.ExtensionScriptTarget(triggerTabId);}catch(InvalidOperationException){/* No web page to allow access to. */}
+        var invocation=new CommandInvocation(binding,commandGeneration,revision,triggerTabId,target,target?.Page??IntPtr.Zero,target?.DocumentGeneration??0);
         commandCount++;commandCounts[binding.Owner.Id]=commandCounts.GetValueOrDefault(binding.Owner.Id)+1;
         if(TryQueueCreationWork(()=>EnqueueCommand(invocation),()=>CompleteCommand(binding.Owner.Id)))return true;
         CompleteCommand(binding.Owner.Id);return false;
@@ -80,7 +86,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                     // before a background wake can change selection/metadata.
                     var tab=browser!.GetTabs().SingleOrDefault(value=>value.Id==invocation.TabId);
                     if(tab==null)continue;
-                    GrantUserActiveTab(id,tab.Id);
+                    if(invocation.SameDocument)GrantUserActiveTab(id,tab.Id);
                     var tabValue=TabValue(id,tab);
                     if(extension.Background!=null){var background=EnsureBackground(id);await background.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));}
                     if(!CurrentCommand(invocation) || !browser!.GetTabs().Any(value=>value.Id==invocation.TabId))continue;
@@ -89,7 +95,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
                         // path and never onCommand. With a ready background its
                         // own await completes inline. Do not retarget a tab that
                         // changed while the user gesture was queued or waking.
-                        if(ActiveTab()==invocation.TabId)ClickAction(id);
+                        if(ActiveTab()==invocation.TabId)ClickAction(id,invocation.SameDocument);
                         continue;
                     }
                     foreach(var endpoint in commandListeners.Where(value=>value.Id==id && endpoints.TryGetValue(value.DocumentId,out var current) && current==value).ToArray())bridge.SendEvent(new {target=endpoint.Target,type="commands.command",name=command.Name,tab=tabValue});
@@ -128,7 +134,7 @@ internal sealed partial class ExtensionRuntimeCoordinator
             var reset=method=="commands.reset";if(reset)Keys(args,"name");else Keys(args,"name","description","shortcut");
             var name=Text(args,"name");if(extension.Commands.All(command=>command.Name!=name))throw new ArgumentException("The command does not exist.");
             if(!reset)ExtensionManager.ValidateCommandPreferenceUpdate(args);
-            if(pending.Count>=1024)throw new InvalidOperationException("Too many pending extension requests.");
+            RequirePendingSpace(sender);
             var token=Token();var creation=bridge.CaptureCreationLease();var captured=args.Clone();pending[token]=new(sender,System.Diagnostics.Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName=StartupDiagnosticOperation(method)};
             // File publication and binding replacement happen after synchronous
             // IPC. Invalidate queued invocations without retiring the package.

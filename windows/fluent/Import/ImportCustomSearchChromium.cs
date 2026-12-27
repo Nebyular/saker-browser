@@ -46,8 +46,8 @@ internal static class ImportCustomSearchChromium
             records.Add(new(new(name,keyword,template),Array.AsReadOnly(new[]{citation})));
         },10001);
         var copied=SearchEngineRegistry.CopyImports(records);memory.VerifySourceUnchanged();
-        var warnings=new List<string>{"Saved custom search definitions from an explicitly selected Web Data160 plaintext snapshot. Origin and encrypted row hashes are unverified; this does not establish the source browser's active/default, account, extension or policy state. Import leaves your search selection unchanged. Choose imported engines in Settings for future submitted HTTPS GET searches. Fixed template text may include personal tokens; review the full endpoint. No import-time network requests are made."};
-        if(memory.ClosedWalHeaderNormalized)warnings.Add("A stable closed WAL-header snapshot was captured without sidecars. Only the private memory image journal flags were normalized; live or sidecar-bearing sources are refused.");
+        var warnings=new List<string>{"These are the search engines you added in the other browser. Saker can't check where the file came from, whether it was changed, or which engine that browser really uses. Importing doesn't change the search engine you use now. To use one of these, choose it in Settings. An address may contain personal details, such as an account token, so check the whole address first. Nothing is sent over the network while importing."};
+        if(memory.ClosedWalHeaderNormalized)warnings.Add("Saker read a private copy of the file, and the original isn't changed. It refuses a file that the other browser is still using or left temporary files beside.");
         return new(copied,Array.AsReadOnly(omissions.ToArray()),Array.AsReadOnly(warnings.ToArray()));
     }
     static string Text(ImportPrivateSqliteMemory.Row row,int column,int limit,bool nullable=false,bool allowControls=false)

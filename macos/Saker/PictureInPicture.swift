@@ -38,6 +38,7 @@ enum PictureInPicture {
     """
 
     static func enable(in configuration: WKWebViewConfiguration) {
+        watchClicks()
         let preferences = configuration.preferences
         guard preferences.responds(to: setter), let method = preferences.method(for: setter) else { return }
         typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
@@ -51,6 +52,22 @@ enum PictureInPicture {
                                               in: world))
         controller.add(Messages(), contentWorld: world, name: handlerName)
     }
+
+    /// When a click in one of Saker's own windows last ended.
+    private static var lastOwnClick = Date.distantPast
+    private static var clickMonitor: Any?
+
+    private static func watchClicks() {
+        guard clickMonitor == nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+            lastOwnClick = Date()
+            return event
+        }
+    }
+
+    /// Whether the last click, `ago` seconds back, was on the floating window's button: recent, and not in Saker, such
+    /// as on another tab.
+    static func isReturnClick(ago: TimeInterval, ownClickAgo: TimeInterval) -> Bool { ago < 1.5 && ownClickAgo > ago + 0.25 }
 
     /// What a message from the page does to a tab.
     enum Action: Equatable {
@@ -82,6 +99,10 @@ enum PictureInPicture {
             case .setState(let active): tab.isInPictureInPicture = active
             case .returnToTab:
                 tab.isInPictureInPicture = false
+                // The floating window's return button is a click, in another process; a page leaving by script comes
+                // with none, and doesn't get to bring itself forward.
+                guard PictureInPicture.isReturnClick(ago: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp),
+                                                     ownClickAgo: Date().timeIntervalSince(PictureInPicture.lastOwnClick)) else { break }
                 tab.window?.select(tab)
                 tab.window?.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate()

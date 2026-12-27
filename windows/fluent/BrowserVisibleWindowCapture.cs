@@ -33,7 +33,7 @@ internal static class BrowserVisibleWindowCapture
             previous=SelectObject(dc,bitmap);if(previous==IntPtr.Zero||previous==new IntPtr(-1))throw new Win32Exception();
             pixels=new byte[checked(width*height*4)];Marshal.Copy(pixels,0,address,pixels.Length);
             if(!BitBlt(dc,0,0,width,height,source,bounds.Left,bounds.Top,0x00CC0020|0x40000000)||!GdiFlush())throw new Win32Exception();
-            if(!Same(bounds,Validate(window))||!NativeWindow.GetWindowRect(window,out var afterOuter)||!Same(outer,afterOuter))throw new InvalidOperationException("Keep Saker still and unobscured while capturing.");
+            if(!Same(bounds,Validate(window))||!NativeWindow.GetWindowRect(window,out var afterOuter)||!Same(outer,afterOuter))throw new InvalidOperationException("Don't move or cover Saker while the picture is taken.");
             Marshal.Copy(address,pixels,0,pixels.Length);for(int i=3;i<pixels.Length;i+=4)pixels[i]=255;
             var result=new BrowserWindowPixels(pixels,width,height);pixels=null;return result;
         }finally{
@@ -68,7 +68,7 @@ internal static class BrowserVisibleWindowCapture
             throw new InvalidOperationException("Keep Saker fully on screen before capturing.");
         var seen=new HashSet<IntPtr>();var above=NativeWindow.GetWindow(window,3);
         while(above!=IntPtr.Zero){
-            if(!seen.Add(above)||seen.Count>4096)throw new InvalidOperationException("Window visibility changed during capture.");
+            if(!seen.Add(above)||seen.Count>4096)throw new InvalidOperationException("The window was covered or hidden while the picture was taken.");
             if(NativeWindow.IsWindowVisible(above)&&!IsIconic(above)&&NativeWindow.GetWindowRect(above,out var rectangle)&&Intersects(bounds,rectangle)){
                 bool ownSite=GetWindowThreadProcessId(above,out uint ownerProcess)!=0&&ownerProcess==Environment.ProcessId&&GetAncestor(above,3)==window;
                 uint cloaked=0;_=DwmGetWindowAttribute(above,14,out cloaked,4);

@@ -3,8 +3,9 @@
 A native macOS app. It shares **no code** with the Windows app in `windows/`; only behaviour, branding and the feature list
 are shared.
 
-Current release: **Saker for macOS 0.1.0 (WebKit 625.2.8)**, for Apple silicon Macs with macOS 27. Download
-`Saker-macos-arm64.dmg` from the [`macos-v0.1.0` release](https://github.com/Nebyular/saker-browser/releases/tag/macos-v0.1.0).
+Current release: **Saker for macOS 0.1.3**, for Apple silicon Macs with macOS 27. Download `Saker-macos-arm64.dmg` from the
+[`macos-v0.1.3` release](https://github.com/Nebyular/saker-browser/releases/tag/macos-v0.1.3). Development builds are marked
+Pre-release on the [releases page](https://github.com/Nebyular/saker-browser/releases).
 
 ## Building
 

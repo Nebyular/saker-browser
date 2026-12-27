@@ -28,7 +28,7 @@ public sealed partial class MainWindow
                 if(!ReadingListPage(address.Text) || IsPrivateExtensionResource(address.Text))throw new ArgumentException("Enter an HTTP or HTTPS website address without embedded credentials.");
                 if(entry!=null && !owner.ReadingList.Any(value=>value.Id==entry.Id))throw new InvalidOperationException("This entry was removed. Close the editor and try again.");
                 owner.UpsertReadingList(name.Text,address.Text,entry?.Id);await owner.FlushAsync();args.Cancel=false;
-            }catch(Exception error){status.Text=error is ArgumentException or InvalidOperationException?error.Message:"Saving was not confirmed. Close this editor and use Retry saving in Reading List.";}
+            }catch(Exception error){status.Text=error is ArgumentException or InvalidOperationException?error.Message:"Saker couldn't confirm that this was saved. Close this editor and choose Retry saving in Reading List.";}
             finally{busy=false;dialog.IsPrimaryButtonEnabled=true;deferral.Complete();}
         };
         dialog.Closing+=(_,args)=>{if(busy && !closing && !windowCloseRequested)args.Cancel=true;};
@@ -47,7 +47,7 @@ public sealed partial class MainWindow
             var read=new Button{Content="Mark read",IsEnabled=false};var unread=new Button{Content="Mark unread",IsEnabled=false};var edit=new Button{Content="Edit",IsEnabled=false};var remove=new Button{Content="Delete",IsEnabled=false};
             actions.Children.Add(read);actions.Children.Add(unread);actions.Children.Add(edit);actions.Children.Add(remove);body.Children.Add(actions);
             var retry=new Button{Content="Retry saving",Visibility=owner.LastWriteError==null?Visibility.Collapsed:Visibility.Visible};body.Children.Add(retry);body.Children.Add(status);
-            body.Children.Add(Label("Opening an entry loads its website. Offline page copies are not saved. Imported entries keep an unknown read status when their export does not provide one."));
+            body.Children.Add(Label("Opening an entry loads its website, because Saker doesn't keep offline copies. Imported entries show as unknown if the export didn't say whether you'd read them."));
             var dialog=new ContentDialog{Title="Reading List",Content=new ScrollViewer{Content=body,MaxHeight=550},PrimaryButtonText="Open selected",CloseButtonText="Close",IsPrimaryButtonEnabled=false};
             string? next=null;ReadingListRecord? chosen=null;bool busy=false;
             ReadingListRecord? Selected()=>(list.SelectedItem as ListViewItem)?.Tag as ReadingListRecord;
@@ -64,7 +64,7 @@ public sealed partial class MainWindow
             async Task Change(Action change){
                 if(busy || closing || !ReferenceEquals(profile,owner))return;busy=true;Selection();
                 try{change();await owner.FlushAsync();if(!closing){Refresh();status.Text="Reading List saved.";}}
-                catch(Exception error){if(!closing)status.Text=error is ArgumentException or InvalidOperationException?error.Message:"Saving was not confirmed. Use Retry saving before closing.";}
+                catch(Exception error){if(!closing)status.Text=error is ArgumentException or InvalidOperationException?error.Message:"Saker couldn't confirm that this was saved. Choose Retry saving before you close.";}
                 finally{busy=false;if(!closing)Selection();}
             }
             query.TextChanged+=(_,_)=>Refresh();filter.SelectionChanged+=(_,_)=>Refresh();list.SelectionChanged+=(_,_)=>Selection();
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
                 var confirm=new ContentDialog{Title="Delete Reading List entry?",Content=chosen.Title+"\n"+chosen.Url,PrimaryButtonText="Delete",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
                 if(await ShowAppDialogAsync(confirm)==ContentDialogResult.Primary && !closing && ReferenceEquals(profile,owner)){
                     try{owner.RemoveReadingList(chosen.Id);await owner.FlushAsync();}
-                    catch{StatusText.Text="Reading List saving was not confirmed. Open Reading List and use Retry saving.";}
+                    catch{StatusText.Text="Saker couldn't confirm that your Reading List was saved. Open Reading List and choose Retry saving.";}
                 }
             }
         }

@@ -16,8 +16,15 @@ public sealed partial class MainWindow
     private void AttachFileExchange() {
         host!.OpenPanelRequested=request=>DispatcherQueue.TryEnqueue(()=>ChooseWebsiteFiles(request));
         host.NavigationBlocked=(tab,message)=>DispatcherQueue.TryEnqueue(()=>{if(!closing && SelectedTab==tab)StatusText.Text=message;});
+        // Native callbacks: only remember the question here.
+        host.DownloadPermissionRequested=request=>{
+            if(closing){DispatcherQueue.TryEnqueue(()=>request.Complete(null));return;}
+            request.CancelPrompt=()=>{if(shownDownloadPermission==request)appDialog?.Hide();};
+            downloadPermissionRequests.Add(request);PumpDownloadApplications();
+        };
+        host.InsecureDownloadRequested=item=>{if(!closing && insecureDownloadRequests.Count<8){insecureDownloadRequests.Enqueue(item);PumpDownloadApplications();}};
         host.DownloadChanged=item=> {
-            if(!closing)ObserveDownloadApplication(item);
+            if(!closing){ObserveDownloadApplication(item);if(!item.IsActive || item.Transfer!=null)SaveDownloadList();}
             if(closing || downloadRefreshQueued)return;
             downloadRefreshQueued=true;DispatcherQueue.TryEnqueue(()=>{downloadRefreshQueued=false;if(!closing){UpdateToolbarCommandState();RefreshDownloadToolbar();if(downloadsDialogVisible)RefreshDownloads();}});
         };
@@ -28,7 +35,7 @@ public sealed partial class MainWindow
         if(request.IsCompleted)return;
         if(closing || request.Tab.Closed || FileExchangeOverlayActive || appDialogActive || activeScriptRequest!=null || request.Tab!=SelectedTab) {request.Complete(null);return;}
         if(request.Directories) {
-            request.Complete(null);StatusText.Text="Folder uploads are not supported yet. Select individual files instead.";return;
+            request.Complete(null);StatusText.Text="Saker can't upload folders yet. Choose the files instead.";return;
         }
         FileExchangeOverlayActive=true;UpdateOverlaySuppression();
         try {
@@ -37,6 +44,9 @@ public sealed partial class MainWindow
             if(regression && FileSelectionTestResponder!=null)selected=await FileSelectionTestResponder(request);
             else {
                 var picker=new FileOpenPicker {SuggestedStartLocation=PickerLocationId.DocumentsLibrary,ViewMode=PickerViewMode.List};
+                // The picker covers the address bar, so it says where the file goes.
+                if(Uri.TryCreate(request.Tab.Committed,UriKind.Absolute,out var site) && site.Scheme is "http" or "https" && site.IdnHost is {Length:>0} name)
+                    picker.CommitButtonText="Upload to "+(name.Length<=40?name:"…"+name[^39..]);
                 WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));
                 var filters=request.Extensions.Select(value=>value.StartsWith('.')?value:"."+value).Where(value=>value.Length>1 && value.Length<30 && value.Skip(1).All(character=>char.IsLetterOrDigit(character) || character is '-' or '_')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 // MIME-only accept values have no OS extension wildcard mapping.
@@ -55,6 +65,11 @@ public sealed partial class MainWindow
                     var file=await operation;selected=file==null?null:new[]{file.Path};
                 }
             }
+            // The user chose the file for the page that they saw.
+            if(closing || SelectedTab!=request.Tab){
+                if(selected is {Count:>0} && !closing)StatusText.Text="The file wasn't sent, because another tab is open now.";
+                selected=null;
+            }
             if(!request.IsCompleted)request.Complete(selected);
         }catch(OperationCanceledException){if(!request.IsCompleted)request.Complete(null);}
         catch(Exception error){Log.Write("Windows file picker: "+error.GetType().Name);if(!request.IsCompleted)request.Complete(null);if(!closing)StatusText.Text="The file picker could not complete. Try again.";}
@@ -68,9 +83,15 @@ public sealed partial class MainWindow
         if(closing || downloadsDialogVisible || FileExchangeOverlayActive)return;
         downloadsDialogVisible=true;
         downloadRows=new StackPanel {Spacing=14,MinWidth=460,MaxWidth=620};RefreshDownloads();
-        try {await ShowAppDialogAsync(new ContentDialog {Title="Downloads",CloseButtonText="Close",DefaultButton=ContentDialogButton.Close,Content=new ScrollViewer {Content=downloadRows,MaxHeight=440}});}
+        try {await ShowAppDialogAsync(new ContentDialog {Title="Downloads",CloseButtonText="Close",DefaultButton=ContentDialogButton.Close,Content=DownloadsDialogContent(downloadRows)});}
         catch(Exception error){Log.Write("Downloads panel: "+error.GetType().Name);}
         finally{downloadsDialogVisible=false;downloadRows=null;}
+    }
+    private StackPanel DownloadsDialogContent(StackPanel rows)
+    {
+        var clear=new Button {Content="Clear list"};ToolTipService.SetToolTip(clear,"Removes finished downloads from this list. The files are kept.");
+        clear.Click+=(_,_)=>{if(!closing && downloadsDialogVisible)host?.RemoveFinishedDownloads();};
+        var content=new StackPanel {Spacing=12};content.Children.Add(new ScrollViewer {Content=rows,MaxHeight=400});content.Children.Add(clear);return content;
     }
     private void RefreshDownloads() {
         if(downloadRows is not {} rows || host is not {} owner)return;
@@ -87,7 +108,13 @@ public sealed partial class MainWindow
             if(item.IsActive && item.Expected>0)row.Children.Add(new ProgressBar {Minimum=0,Maximum=100,Value=Math.Clamp(item.Bytes*100d/item.Expected,0,100)});
             var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
             if(item.IsActive) {
-                var cancel=new Button {Content="Cancel",IsEnabled=item.Status!="Cancelling"};cancel.Click+=(_,_)=>host?.CancelDownload(item);actions.Children.Add(cancel);
+                var cancel=new Button {Content="Cancel",IsEnabled=item.Status!="Cancelling"};cancel.Click+=(_,_)=>host?.CancelDownload(item);
+                var pause=new Button {Content=item.PausePending?"Pausing…":"Pause",IsEnabled=owner.CanPauseDownload(item)};pause.Click+=(_,_)=>{if(Current())PauseDownload(owner,item);};
+                actions.Children.Add(pause);actions.Children.Add(cancel);
+            } else if(item.IsPaused) {
+                var resume=new Button {Content="Resume",IsEnabled=owner.CanResumeDownload(item)};resume.Click+=(_,_)=>{if(Current())ResumeDownload(owner,item);};
+                var cancel=new Button {Content="Cancel"};cancel.Click+=(_,_)=>{if(Current())owner.CancelDownload(item);};
+                actions.Children.Add(resume);actions.Children.Add(cancel);
             } else if(item.Status is "Cancelled" or "Failed") {
                 var canRetry=owner.CanRetryDownload(item);var retryHint=canRetry?"":"Download this file again from its webpage.";
                 if(!canRetry)row.Children.Add(new TextBlock {Text=retryHint,TextWrapping=TextWrapping.Wrap});
@@ -113,6 +140,18 @@ public sealed partial class MainWindow
                     }catch(Exception error){Log.Write("Reveal download: "+error.GetType().Name);if(Current())StatusText.Text="Could not show the file's folder.";}
                     finally{if(Current())reveal.IsEnabled=true;}
                 };actions.Children.Add(reveal);
+            }
+            if(owner.CanDeleteDownloadedFile(item)) {
+                var delete=new Button {Content="Delete file"};ToolTipService.SetToolTip(delete,"Moves the file to the Recycle Bin.");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delete,"Delete file "+item.Name);
+                delete.Click+=async(_,_)=>{if(!Current())return;delete.IsEnabled=false;await DeleteDownloadedFileAsync(owner,item);if(Current())delete.IsEnabled=true;};
+                actions.Children.Add(delete);
+            }
+            if(!item.IsActive && !item.IsPaused) {
+                var remove=new Button {Content="Remove",IsEnabled=!item.RetryPending};ToolTipService.SetToolTip(remove,"Removes this download from the list. The file is kept.");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove,"Remove from list "+item.Name);
+                remove.Click+=(_,_)=>{if(Current())owner.RemoveDownload(item);};
+                actions.Children.Add(remove);
             }
             row.Children.Add(actions);rows.Children.Add(row);
         }

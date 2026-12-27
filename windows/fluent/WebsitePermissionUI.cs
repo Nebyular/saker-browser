@@ -28,17 +28,19 @@ public sealed partial class MainWindow
         websitePermissionPromptActive=true;
         var remember=new CheckBox{Content="Remember for this site",IsChecked=false};
         var content=Form();content.Children.Add(Label(request.Origin));
-        content.Children.Add(Label(request.Capability==WebsiteCapability.Notifications?"This website wants to show notifications inside this browser while its page is open.":"This website wants your location. Windows may also ask for access; an OS denial will be respected."));content.Children.Add(remember);
+        content.Children.Add(Label(request.Capability==WebsiteCapability.Notifications?"This website wants to show notifications inside this browser while its page is open.":"This website wants your location. Windows may ask too, and if you refuse there, the site doesn't get it."));content.Children.Add(remember);
         var dialog=new ContentDialog{Title=request.Capability==WebsiteCapability.Notifications?"Allow website notifications?":"Share your location?",Content=content,PrimaryButtonText="Allow",SecondaryButtonText="Block",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
         request.CancelPrompt=()=>dialog.Hide();
         try {
-            var result=await ShowAppDialogAsync(dialog,allowExtensionTabCreationWait:false);
+            var result=await ShowAppDialogAsync(dialog,allowExtensionTabCreationWait:false,consentDelay:true);
             if(request.IsCompleted)return;
             if(!request.Current || SelectedTab!=request.Tab || closing){request.Complete(false);return;}
             var allow=result==ContentDialogResult.Primary;
             if(result!=ContentDialogResult.None && remember.IsChecked==true){
                 if(websitePermissionStore?.Available!=true)throw new InvalidOperationException();
                 await websitePermissionStore.SetAsync(request.Origin,request.Capability,allow?WebsitePermissionDecision.Allow:WebsitePermissionDecision.Block,()=>!closing && request.Current && !request.IsCompleted && SelectedTab==request.Tab);
+                // A saved Block also ends access that an open page of the site already has.
+                if(!allow && !closing)host?.ResetWebsitePermission(request.Origin,request.Capability);
             }
             if(!request.IsCompleted)request.Complete(allow);
         }catch(Exception error){Log.Write("Website permission prompt: "+error.GetType().Name);if(!request.IsCompleted)request.Complete(false);if(!closing)StatusText.Text="The website permission could not be saved or completed. Access was blocked.";}
@@ -50,11 +52,11 @@ public sealed partial class MainWindow
         while(pendingWebsiteMediaPermissions.TryDequeue(out var next)){if(next.IsCompleted)continue;if(!next.Current || SelectedTab!=next.Tab){next.Complete(false);continue;}request=next;break;}
         if(request==null)return;websitePermissionPromptActive=true;
         string device=request.Kinds==WebsiteMediaKind.Camera?"camera":request.Kinds==WebsiteMediaKind.Microphone?"microphone":"camera and microphone";
-        var content=Form();content.Children.Add(Label(request.Origin));content.Children.Add(Label("This website wants to use your "+device+". Your choice is not saved. Windows access restrictions will still apply."));
+        var content=Form();content.Children.Add(Label(request.Origin));content.Children.Add(Label("This website wants to use your "+device+". Your choice is not saved. Your Windows privacy settings still apply."));
         var dialog=new ContentDialog{Title="Allow "+device+" access?",Content=content,PrimaryButtonText="Allow once",SecondaryButtonText="Block",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
         AutomationProperties.SetName(dialog,"Allow "+device+" access for "+request.Origin+"?");request.CancelPrompt=()=>dialog.Hide();
         try{
-            var result=await ShowAppDialogAsync(dialog,allowExtensionTabCreationWait:false);
+            var result=await ShowAppDialogAsync(dialog,allowExtensionTabCreationWait:false,consentDelay:true);
             if(!request.IsCompleted)request.Complete(result==ContentDialogResult.Primary && !closing && SelectedTab==request.Tab && request.Current);
         }catch(Exception error){Log.Write("Website media permission prompt: "+error.GetType().Name);if(!request.IsCompleted)request.Complete(false);}
         finally{request.CancelPrompt=null;websitePermissionPromptActive=false;if(!closing)DispatcherQueue.TryEnqueue(PumpWebsitePermissions);}

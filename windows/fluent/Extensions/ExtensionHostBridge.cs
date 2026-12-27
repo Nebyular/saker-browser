@@ -262,12 +262,55 @@ internal sealed partial class ExtensionHostBridge : IDisposable
         if(dispatcher.HasThreadAccess){ReloadConfiguration();return;}
         dispatcher.TryEnqueue(()=>{try{if(!disposed)ReloadConfiguration();}catch(Exception error){Log.Write("Extension configuration reload: "+error.GetType().Name);}});
     }
+    // Any web process can send a status. Only these known ones count, and the
+    // text shown and logged is the browser's own.
+    private static readonly (string Received,string Text)[] adapterStatuses=[
+        ("Configured isolated content-script host: ","Extension scripts are ready."),
+        ("Isolated extension adapter ready; no configuration","The extension host is ready. No extension is configured."),
+        ("Extension document ready ","An extension page is ready."),
+        ("Extension content block succeeded","An extension script ran."),
+        ("Extension MAIN content block succeeded","An extension script ran in the page."),
+        ("Extension content block failed","An extension script failed."),
+        ("Extension MAIN content block failed","An extension script failed in the page."),
+        ("Extension resource evaluation failed","An extension file could not run."),
+        ("Extension MAIN resource evaluation failed","An extension file could not run in the page."),
+        ("Extension script runner has no live native binding","An extension script was stopped because its page changed."),
+        ("Extension script runner authorization rejected","An extension script was not allowed to run."),
+        ("Extension content block no longer matches or is unregistered","An extension script no longer applies to its page."),
+        ("Extension API bootstrap failed for ","An extension could not start on a page."),
+        ("Background fetch bootstrap failed for ","An extension background could not start its network access."),
+        ("Background XHR bootstrap failed for ","An extension background could not start its network access."),
+        ("Extension menu snapshot unavailable","Extension menu items were not available."),
+        ("Content-script injection failed","An extension script could not be added to a page."),
+        ("Initial native extension bootstrap denied","Extensions could not start on a page. Open the page again."),
+        ("Complete initial script plan rejected","The extension scripts for a page were refused."),
+        ("Owned extension-page readiness notification failed","An extension page did not report that it is ready."),
+        ("Dynamic injection phase update failed","A waiting extension script could not run."),
+        ("Native creation callback rejected","Extensions could not start on a page."),
+        ("Extension content CSS used the page style fallback","An extension style was added to the page itself."),
+        ("Extension injection skipped ","An extension script was skipped on a page."),
+        ("Extension scripts denied for one frame","The extension scripts for one frame were refused."),
+        ("Initial extension state rejected","The extension settings for a page were refused."),
+        ("Initial state of one extension rejected","The settings of one extension were refused."),
+        ("Unusable optional host pattern ignored","A website pattern of an extension was not usable."),
+        ("Retired CSS lease released","An extension style may stay until the page is reloaded."),
+        ("Extension configuration/event rejected","An extension setting or event was refused."),
+        ("Targeted extension event rejected","An extension event was refused."),
+        ("Owned extension-page registration rejected","An extension page was refused.")];
+    private long adapterStatusWindow;private int adapterStatusCount;
+    private void AdapterStatusReceived(string received)
+    {
+        var text=adapterStatuses.FirstOrDefault(value=>received.StartsWith(value.Received,StringComparison.Ordinal)).Text;if(text==null)return;
+        LastAdapterStatus=text;
+        var now=Environment.TickCount64;if(adapterStatusCount==0 || now-adapterStatusWindow>=60000){adapterStatusWindow=now;adapterStatusCount=0;}
+        if(++adapterStatusCount<=60)Log.Write("Extension adapter: "+text);
+    }
     private void Message(IntPtr _,IntPtr name,IntPtr body,IntPtr info)
     {
         try {
             if(disposed)return;var text=ReadBody(body);
             var messageName=WK.BorrowedString(name);
-            if(messageName=="FluentExtensions.Status"){LastAdapterStatus=text;Log.Write("Extension adapter: "+LastAdapterStatus);return;}
+            if(messageName=="FluentExtensions.Status"){AdapterStatusReceived(text);return;}
             using var parsed=JsonDocument.Parse(text);var data=parsed.RootElement.Clone();
             dispatcher.TryEnqueue(()=>{if(disposed)return;if(messageName.StartsWith("FluentBrowser.",StringComparison.Ordinal))BrowserNotification?.Invoke(messageName,data);else Notification?.Invoke(messageName,data);});
         }

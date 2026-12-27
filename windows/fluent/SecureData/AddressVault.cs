@@ -31,16 +31,18 @@ internal sealed partial class WindowsDataVault
     }
     internal Task<WindowsDataVault> PrepareAddressUpdateAsync(Guid id,VaultAddressInput input,CancellationToken cancellation=default)
     {if(id==Guid.Empty)throw new ArgumentException("Choose an existing address record");return PrepareAddressUpsertAsync(input,id,cancellation);}
-    internal Task<WindowsDataVault> PrepareAddressUpsertAsync(VaultAddressInput input,Guid? replaceRecordId=null,CancellationToken cancellation=default)
+    internal Task<WindowsDataVault> PrepareAddressUpsertAsync(VaultAddressInput input,Guid? replaceRecordId=null,CancellationToken cancellation=default,Guid? newId=null)
     {
         ArgumentNullException.ThrowIfNull(input);if(replaceRecordId==Guid.Empty)throw new ArgumentException("Replacement ID must not be empty");
+        // `newId`: a new record that has its ID already, from another device.
+        if(newId is {} given && (given==Guid.Empty || replaceRecordId.HasValue || addressRows.Any(value=>value.Metadata.Id==given)))throw new ArgumentException("A new record needs an ID of its own");
         return Work(token=>{
             token.ThrowIfCancellationRequested();var old=replaceRecordId.HasValue?addressRows.SingleOrDefault(value=>value.Metadata.Id==replaceRecordId)??throw new KeyNotFoundException("Address record not found"):null;
             var plaintext=input.Capture();try{
                 var key=DuplicateKey(3,"",plaintext);var collision=addressRows.FirstOrDefault(value=>CryptographicOperations.FixedTimeEquals(value.Key,key));if(collision!=null && collision.Metadata.Id!=replaceRecordId)throw new VaultDuplicateKeyException(collision.Metadata.Id);
                 if(old!=null){var previous=Unseal(old.Metadata.Id,3,old.Sealed);try{if(old.Metadata.Label==input.Label && CryptographicOperations.FixedTimeEquals(previous,plaintext)){token.ThrowIfCancellationRequested();return this;}}finally{CryptographicOperations.ZeroMemory(previous);}}
                 if(old==null && addressRows.Length>=MaxAddresses)throw new VaultDataException("Address quota exceeded");
-                var id=old?.Metadata.Id??Guid.NewGuid();var metadata=new VaultAddressMetadata(id,input.Label,input.SourceFormat,input.SourceModifiedUtc,old?.Metadata.CreatedUtc??input.CreatedUtc,old==null?input.ModifiedUtc:DateTimeOffset.UtcNow);
+                var id=old?.Metadata.Id??newId??Guid.NewGuid();var metadata=new VaultAddressMetadata(id,input.Label,input.SourceFormat,input.SourceModifiedUtc,old?.Metadata.CreatedUtc??input.CreatedUtc,old==null?input.ModifiedUtc:DateTimeOffset.UtcNow);
                 var row=new AddressRow(metadata,key,Seal(id,3,plaintext));return Candidate(passwordRows,paymentRows,token,addressRows.Where(value=>value.Metadata.Id!=id).Append(row).ToArray());
             }finally{CryptographicOperations.ZeroMemory(plaintext);}
         },cancellation);

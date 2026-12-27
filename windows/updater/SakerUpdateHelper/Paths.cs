@@ -4,6 +4,8 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
+[assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 internal static class Paths
 {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
@@ -23,6 +25,9 @@ internal static class Paths
         Protocol.Need(value.Length is >3 and <=32000&&value[1]==':'&&value[2]=='\\'&&!value.Contains('/')&&!value.StartsWith(@"\\")&&value==Path.GetFullPath(value),"Canonical local absolute path required");
         foreach(string part in value[3..].Split('\\'))Relative(part);return value;
     }
+    // Website data is stored under paths longer than 260 characters. The extended
+    // form of an already checked absolute path opens them; .NET adds it itself.
+    internal static string Long(string path)=>@"\\?\"+Absolute(path);
     internal static string Relative(string value)
     {
         Protocol.Need(value.Length is >0 and <=2048&&!Path.IsPathRooted(value)&&!value.Any(c=>c<32||"\\:*?\"<>|".Contains(c)),"Canonical relative archive path required");
@@ -37,7 +42,7 @@ internal static class Paths
     }
     internal static FileStream Open(string path,bool protect=false)
     {
-        Plain(path);var handle=CreateFileW(path,0x80120000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        Plain(path);var handle=CreateFileW(Long(path),0x80120000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
         if(handle.IsInvalid){handle.Dispose();throw new Win32Exception();}
         try{
             Check(handle,path,false);
@@ -76,7 +81,7 @@ internal static class Paths
         }
         private void Hold(string path)
         {
-            var handle=CreateFileW(path,0x00120081,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+            var handle=CreateFileW(path.Length==3?path:Long(path),0x00120081,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
             if(handle.IsInvalid){handle.Dispose();throw new Win32Exception(Marshal.GetLastWin32Error());}
             try{Check(handle,path,true);Protocol.Need(directories.Add(Path.TrimEndingDirectorySeparator(path)),"Duplicate held cache directory");handles.Add(handle);}
             catch{handle.Dispose();throw;}

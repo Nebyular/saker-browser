@@ -37,7 +37,8 @@ internal sealed partial class ExtensionRuntimeCoordinator
         if(!args.TryGetProperty("text",out var value) || value.ValueKind!=JsonValueKind.String)throw new ArgumentException("Clipboard text must be a string.");
         var text=value.GetString()!;if(text.Length>65536)throw new InvalidOperationException("Clipboard text exceeds the 64 Ki character limit.");
         var bytes=checked(text.Length*2);
-        if(pending.Count>=1024 || clipboardWrites.Count>=16 || clipboardWrites.Values.Count(item=>item.Owner.Id==owner.Id)>=4
+        RequirePendingSpace(sender);
+        if(clipboardWrites.Count>=16 || clipboardWrites.Values.Count(item=>item.Owner.Id==owner.Id)>=4
             || clipboardWriteBytes+bytes>512*1024 || clipboardWrites.Values.Where(item=>item.Owner.Id==owner.Id).Sum(item=>item.Bytes)+bytes>256*1024)throw new InvalidOperationException("Clipboard write queue is full.");
         var token=Token();var write=new ClipboardWrite(token,sender,owner,bridge.CaptureCreationLease(),text);
         pending[token]=new(sender,Stopwatch.GetTimestamp()+IdleTicks){DiagnosticName="clipboard.writeText"};clipboardWrites.Add(token,write);clipboardWriteBytes+=bytes;

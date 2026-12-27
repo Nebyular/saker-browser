@@ -107,16 +107,16 @@ struct SyncCryptoTests {
         // The revision is inside the bundle, and must be the one it is stored as (spec 3.2).
         #expect(keys.revision == 1)
         let wrapped = SyncAPI.Bundle(nonce: nonce, ciphertext: sealed.ciphertext, revision: 1)
-        #expect(try SyncBundle.open(wrapped, masterKey: key) == keys)
+        #expect(try SyncBundle.open(wrapped, masterKey: key, version: 1) == keys)
         for revision in [Int64(2), 0] {
             #expect(throws: SyncError.bundleMismatch) {
-                try SyncBundle.open(SyncAPI.Bundle(nonce: nonce, ciphertext: sealed.ciphertext, revision: revision), masterKey: key)
+                try SyncBundle.open(SyncAPI.Bundle(nonce: nonce, ciphertext: sealed.ciphertext, revision: revision), masterKey: key, version: 1)
             }
         }
         #expect(throws: SyncError.bundleMismatch) {
-            try SyncBundle.open(SyncAPI.Bundle(nonce: nonce, ciphertext: sealed.ciphertext, revision: nil), masterKey: key)
+            try SyncBundle.open(SyncAPI.Bundle(nonce: nonce, ciphertext: sealed.ciphertext, revision: nil), masterKey: key, version: 1)
         }
-        #expect(throws: SyncError.wrongPassphrase) { try SyncBundle.open(wrapped, masterKey: SyncCrypto.random(32)) }
+        #expect(throws: SyncError.wrongPassphrase) { try SyncBundle.open(wrapped, masterKey: SyncCrypto.random(32), version: 1) }
     }
 
     /// A server can't give an old bundle a new number: the revision it is sealed with is inside.
@@ -128,15 +128,15 @@ struct SyncCryptoTests {
         #expect(old.revision == 3 && bundle.revision == 3)
         _ = bundle.addSpace()
         let new = try bundle.seal(masterKey: masterKey, revision: 4)
-        #expect(try SyncBundle.open(new, masterKey: masterKey).spaces.count == 2)
+        #expect(try SyncBundle.open(new, masterKey: masterKey, version: 2).spaces.count == 2)
         var replayed = old
         replayed.revision = 4
-        #expect(throws: SyncError.bundleMismatch) { try SyncBundle.open(replayed, masterKey: masterKey) }
+        #expect(throws: SyncError.bundleMismatch) { try SyncBundle.open(replayed, masterKey: masterKey, version: 2) }
         // A bundle without a revision inside (as before this check) is refused, with its own explanation.
-        let bare = try SyncCrypto.seal(Data(#"{"v":1,"spaces":{}}"#.utf8), key: masterKey, aad: SyncCrypto.bundleAAD)
+        let bare = try SyncCrypto.seal(Data(#"{"v":2,"spaces":{}}"#.utf8), key: masterKey, aad: SyncCrypto.bundleAAD2)
         #expect(SyncError.bundleOutdated.localizedDescription.contains("set up sync again"))
         #expect(throws: SyncError.bundleOutdated) {
-            try SyncBundle.open(SyncAPI.Bundle(nonce: bare.nonce, ciphertext: bare.ciphertext, revision: 1), masterKey: masterKey)
+            try SyncBundle.open(SyncAPI.Bundle(nonce: bare.nonce, ciphertext: bare.ciphertext, revision: 1), masterKey: masterKey, version: 2)
         }
     }
 
@@ -146,35 +146,44 @@ struct SyncCryptoTests {
         var bundle = SyncBundle()
         let space = bundle.addSpace()
         let original = try #require(bundle.spaces[space])
-        bundle.startRotation(device: "a", now: 1)
+        bundle.startRotation(device: "a", linked: space, now: 1)
         let first = try #require(bundle.spaces[space]?.dataKeyNext)
-        bundle.startRotation(device: "b", now: 2)
+        bundle.startRotation(device: "b", linked: space, now: 2)
         let keys = try #require(bundle.spaces[space])
         let second = try #require(keys.dataKeyNext)
         #expect(second != first && keys.dataKey == original.dataKey && keys.dataKeysOld == [first])
-        #expect(keys.openingKeys == [second, original.dataKey, first] && keys.sealKey == second)
-        #expect(bundle.rotationsToFinish(device: "b", now: 3) == [space] && bundle.rotationsToFinish(device: "a", now: 3).isEmpty)
+        #expect(keys.openingKeys == [second] && keys.everyKey == [second, original.dataKey, first] && keys.sealKey == second)
+        #expect(keys.idKeyNext != nil && keys.idKeyNext != original.idKey && keys.currentIDKey == keys.idKeyNext)
+        #expect(bundle.shouldFinishRotation(of: space, device: "b", lastSettled: 1, now: 3) && !bundle.shouldFinishRotation(of: space, device: "a", lastSettled: 1, now: 3))
 
-        // Records under the original key or the given-up one are sealed again with the fresh key; others are left.
+        // Records this device knows, under the original key or the given-up one, are sealed again with the fresh key. Every
+        // other id is emptied: one it never saw, one that doesn't open, one larger than the server takes.
         let aad = { (id: String) in SyncCrypto.recordAAD(space: space, collection: "favourites", id: id) }
-        func envelope(_ id: String, _ key: Data, size: Int = 40, cursor: Int64) throws -> SyncAPI.Envelope {
-            let sealed = try SyncCrypto.seal(Data(repeating: 0x7b, count: size), key: key, aad: aad(id))
+        var known: [String: SyncKnownRecord] = [:]
+        func envelope(_ id: String, _ key: Data, size: Int = 40, cursor: Int64, isKnown: Bool = true) throws -> SyncAPI.Envelope {
+            let payload = JSONValue.object(["v": .int(2), "changed": .string("1765595700000-0000-a"), "title": .string(String(repeating: "x", count: size))])
+            let sealed = try SyncCrypto.seal(payload.canonicalData, key: key, aad: aad(id))
+            if isKnown { known["favourites/" + id] = .init(stamp: "1765595700000-0000-a", digest: SyncCrypto.shortDigest(payload.canonicalData)) }
             var envelope = SyncAPI.Envelope(space: space, collection: "favourites", id: id, nonce: sealed.nonce, ciphertext: sealed.ciphertext, deleted: false)
             envelope.cursor = cursor
             return envelope
         }
         let input = [try envelope("old", original.dataKey, cursor: 1), try envelope("pending", first, cursor: 2),
                      try envelope("done", second, cursor: 3), try envelope("damaged", SyncCrypto.random(32), cursor: 4),
-                     try envelope("huge", first, size: 2000, cursor: 5)]
-        let (again, tooLarge) = SyncEngine.reseal(input, space: space, keys: keys, maxRecordBytes: 1024)
-        #expect(again.map(\.id) == ["old", "pending"] && tooLarge == 1)
-        #expect(again.map(\.ifCursor) == [1, 2])
-        #expect(again.allSatisfy { (try? SyncCrypto.open(.init(nonce: $0.nonce!, ciphertext: $0.ciphertext!), key: second, aad: aad($0.id))) != nil })
+                     try envelope("huge", first, size: 2000, cursor: 5), try envelope("unseen", original.dataKey, cursor: 6, isKnown: false)]
+        let knowledge = SyncEngine.Knowledge(known: known, visits: [:], deletedVisits: [], oldIDs: [:], ownVisits: [:], stamp: "1765595800000-0000-b")
+        let result = SyncEngine.reseal(input, space: space, keys: keys, knowledge: knowledge, maxRecordBytes: 1024)
+        let again = result.groups.flatMap { $0 }
+        #expect(again.map(\.id) == ["old", "pending", "damaged", "huge", "unseen"] && result.tooLarge == 1 && result.unknown == 1)
+        #expect(again.map(\.ifCursor) == [1, 2, 4, 5, 6] && again.map(\.deleted) == [false, false, true, true, true])
+        let opened = SyncEngine.open(again, space: space, keys: keys)
+        #expect(opened.map(\.isVoid) == [false, false, true, true, true])
 
         let changed = bundle.finishRotation(space: space, next: second)
         #expect(changed)
         let finished = try #require(bundle.spaces[space])
         #expect(finished.dataKey == second && finished.dataKeyNext == nil && finished.dataKeysOld.isEmpty)
+        #expect(finished.idKey == keys.idKeyNext && finished.idKeyNext == nil)
     }
 
     @Test func tombstoneVector() throws {

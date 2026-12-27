@@ -26,6 +26,8 @@ enum ChromiumImport {
     /// Seconds between 1601-01-01 (Chromium's epoch) and 1970-01-01.
     static let epochOffset: Double = 11_644_473_600
     static let visitLimit = 200_000
+    /// Of addresses and titles together: a small database can name one long address in very many visits.
+    static let historyByteLimit = 64 << 20
 
     /// The chosen folder, or its "Default" profile when the browser's own folder was chosen.
     static func profileFolder(for chosen: URL) -> URL? {
@@ -71,14 +73,15 @@ enum ChromiumImport {
             let name = ((node["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             switch node["type"] as? String {
             case "url":
-                guard let address = node["url"] as? String, let url = URL(string: address), BrowsingDataRules.isRecordable(url) else {
+                guard let text = node["url"] as? String, let url = URL(string: text), let address = BrowsingDataRules.storable(url) else {
                     skipped += 1
                     return
                 }
                 guard entries.count < BookmarkHTML.bookmarkLimit else { throw BookmarkHTML.ImportError.tooManyBookmarks }
-                entries.append(.init(title: String(name.prefix(4096)), url: url.absoluteString, folder: path))
+                entries.append(.init(title: BrowsingDataRules.title(name), url: address, folder: path))
             case "folder":
-                let folder = name.isEmpty ? path : String((path.isEmpty ? name : path + " / " + name).prefix(256))
+                let name = BrowsingDataRules.folder(name)
+                let folder = name.isEmpty ? path : BrowsingDataRules.folder(path.isEmpty ? name : path + " / " + name)
                 if !folder.isEmpty {
                     folders.insert(folder)
                     guard folders.count <= BookmarkHTML.folderLimit else { throw BookmarkHTML.ImportError.tooManyFolders }
@@ -116,6 +119,10 @@ enum ChromiumImport {
             throw ImportError.unsupportedHistory
         }
         defer { sqlite3_close(db) }
+        // Nothing in the file itself may call functions.
+        sqlite3_exec(db, "PRAGMA trusted_schema = OFF", nil, nil, nil)
+        // A row larger than this is skipped, not read again for each of its visits.
+        sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 1 << 20)
 
         // The expected tables and columns, or nothing is read.
         func columns(_ table: String) -> Set<String> {
@@ -132,23 +139,32 @@ enum ChromiumImport {
             throw ImportError.unsupportedHistory
         }
 
-        var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
-        let query = "SELECT u.url, u.title, v.visit_time FROM visits AS v JOIN urls AS u ON u.id = v.url ORDER BY v.visit_time DESC LIMIT \(visitLimit + 1)"
-        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { throw ImportError.unsupportedHistory }
+        // Pages are looked up one by one, so sorting the visits never makes a copy of a long address for each.
+        var statement: OpaquePointer?, page: OpaquePointer?
+        defer { sqlite3_finalize(statement); sqlite3_finalize(page) }
+        guard sqlite3_prepare_v2(db, "SELECT url, visit_time FROM visits ORDER BY visit_time DESC", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, "SELECT substr(url, 1, \(BrowsingDataRules.addressLimit + 1)), substr(title, 1, \(BrowsingDataRules.titleLimit)) FROM urls WHERE id = ?", -1, &page, nil) == SQLITE_OK
+        else { throw ImportError.unsupportedHistory }
+        var bytes = 0
         var visits: [BrowsingDataImport.Visit] = []
         var skipped = 0
         var trimmed = false
-        let latest = Date().addingTimeInterval(86_400)
+        let latest = Date().addingTimeInterval(BrowsingDataImport.clockTolerance)
         while sqlite3_step(statement) == SQLITE_ROW {
-            guard visits.count + skipped < visitLimit else { trimmed = true; break }
-            let address = sqlite3_column_text(statement, 0).map { String(cString: $0) } ?? ""
-            let title = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
-            let microseconds = sqlite3_column_int64(statement, 2)
-            guard let url = URL(string: address), BrowsingDataRules.isRecordable(url), microseconds > 0 else { skipped += 1; continue }
+            guard visits.count + skipped < visitLimit, bytes < historyByteLimit else { trimmed = true; break }
+            sqlite3_reset(page)
+            sqlite3_bind_int64(page, 1, sqlite3_column_int64(statement, 0))
+            let found = sqlite3_step(page)
+            // A visit whose page is gone, or whose row is too large.
+            guard found == SQLITE_ROW else { if found != SQLITE_DONE { skipped += 1 }; continue }
+            let address = sqlite3_column_text(page, 0).map { String(cString: $0) } ?? ""
+            let title = BrowsingDataRules.title(sqlite3_column_text(page, 1).map { String(cString: $0) } ?? "")
+            let microseconds = sqlite3_column_int64(statement, 1)
+            guard address.utf8.count <= BrowsingDataRules.addressLimit, let url = URL(string: address), let kept = BrowsingDataRules.storable(url), microseconds > 0 else { skipped += 1; continue }
             let visited = Date(timeIntervalSince1970: Double(microseconds) / 1_000_000 - epochOffset)
             guard visited <= latest, visited.timeIntervalSince1970 > 0 else { skipped += 1; continue }
-            visits.append(.init(url: url.absoluteString, title: String(title.prefix(4096)), visited: visited))
+            bytes += kept.utf8.count + title.utf8.count
+            visits.append(.init(url: kept, title: title, visited: visited))
         }
         return (visits.reversed(), skipped, trimmed)
     }

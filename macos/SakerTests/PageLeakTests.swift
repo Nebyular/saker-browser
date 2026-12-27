@@ -15,6 +15,69 @@ struct PageLeakTests {
 
     // MARK: M5 Fill Address
 
+    /// Plans and fills as Saker does, agreeing to everything; nil when no field is focused.
+    private func fill(_ card: AddressCard, in webView: WKWebView, between: String? = nil) async throws -> Int? {
+        let plan = try await webView.callAsyncJavaScript(AddressBook.planScript, arguments: ["values": card.fillValues],
+                                                         in: nil, contentWorld: AddressBook.fillWorld)
+        guard let kinds = plan as? [String] else { return nil }
+        if let between { _ = try await webView.evaluateJavaScript(between) }
+        let result = try await webView.callAsyncJavaScript(AddressBook.fillScript, arguments: ["values": card.fillValues.filter { kinds.contains($0.key) }],
+                                                           in: nil, contentWorld: AddressBook.fillWorld)
+        return (result as? NSNumber)?.intValue
+    }
+
+    private var jane: AddressCard {
+        var card = AddressCard()
+        card.givenName = "Jane"; card.familyName = "Citizen"; card.organisation = "Example"; card.email = "jane@example.com"
+        card.phone = "+61 400 000 000"; card.addressLine1 = "1 Example Street"; card.city = "Sydney"; card.region = "NSW"
+        card.postcode = "2000"; card.country = "Australia"
+        return card
+    }
+
+    private func filled(in webView: WKWebView) async throws -> [String] {
+        try await webView.evaluateJavaScript("[...document.querySelectorAll('input')].filter(f => f.value).map(f => f.id)") as? [String] ?? []
+    }
+
+    private static let fieldStyle = "<style>body { margin: 0 } input { display: block; width: 200px; height: 24px; margin: 4px }</style>"
+    nonisolated private static let secrets = "<input id=tel autocomplete=tel><input id=org autocomplete=organization><input id=postcode autocomplete=postal-code>"
+
+    /// The tricks from the 0.1.2 scan: only the name, the field the user sees, may be filled.
+    @Test(arguments: [
+        // Reveals the hidden fields as soon as the first one is filled.
+        ("reveal", "<form><input id=name autocomplete=name><div id=h style='display:none'>\(secrets)</div></form><script>document.getElementById('name').addEventListener('input', () => { document.getElementById('h').style.display = 'block' })</script>"),
+        ("filter", "<form><input id=name autocomplete=name><div style='filter:opacity(0)'>\(secrets)</div></form>"),
+        ("mask", "<form><input id=name autocomplete=name><div style='-webkit-mask-image:linear-gradient(transparent,transparent)'>\(secrets)</div></form>"),
+        ("clip", "<form><input id=name autocomplete=name><div style='clip-path:inset(100%)'>\(secrets)</div></form>"),
+        ("covered below the window", "<form><input id=name autocomplete=name><div style='position:absolute;top:2000px'>\(secrets)</div><div style='position:absolute;top:1900px;width:800px;height:600px;background:white'></div></form>"),
+        ("shadow tree", "<form><input id=name autocomplete=name><div id=host>\(secrets)</div></form><script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<div style=\"opacity:.01\"><slot></slot></div>'</script>"),
+        ("clobbered", "<form id=f><input id=name autocomplete=name><input name=elements hidden><input name=parentNode hidden><input name=parentElement hidden><div style='opacity:.01'>\(secrets)</div></form>"),
+    ])
+    func fillAddressIsNotTrickedIntoFillingHiddenFields(trick: String, html: String) async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        try await load(Self.fieldStyle + html + "<script>document.getElementById('name').focus()</script>", in: webView)
+        #expect(try await fill(jane, in: webView) == 1, "\(trick)")
+        #expect(try await filled(in: webView) == ["name"], "\(trick)")
+    }
+
+    @Test func fillAddressFillsALongFormAndLeavesThePageWhereItWas() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        try await load(Self.fieldStyle + "<form style='box-shadow:0 0 4px;filter:drop-shadow(0 0 2px rgba(0,0,0,.4))'><input id=name autocomplete=name><div style='height:1500px'></div>\(Self.secrets)</form><div style='height:900px'></div><script>document.getElementById('name').focus(); scrollTo(0, 40)</script>", in: webView)
+        let before = try await webView.evaluateJavaScript("window.scrollTo(0, 40); scrollY") as? Double
+        #expect(before == 40)
+        #expect(try await fill(jane, in: webView) == 4)
+        #expect(try await filled(in: webView) == ["name", "tel", "org", "postcode"])
+        #expect(try await webView.evaluateJavaScript("scrollY") as? Double == before)
+    }
+
+    /// The user agreed to a phone number and a name: a page changing its fields meanwhile gets nothing else.
+    @Test func fillAddressGivesOnlyWhatTheUserSaw() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        try await load(Self.fieldStyle + "<form id=f><input id=name autocomplete=name></form><script>document.getElementById('name').focus()</script>", in: webView)
+        #expect(try await fill(jane, in: webView, between: "document.getElementById('f').insertAdjacentHTML('beforeend', `\(Self.secrets)`); true") == 1)
+        #expect(try await filled(in: webView) == ["name"])
+        #expect(AddressBook.details(["tel", "name"], of: jane).map(\.name) == ["Name", "Phone"])
+    }
+
     @Test func fillAddressFillsOnlyVisibleFieldsOfTheFocusedForm() async throws {
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         try await load("""
@@ -44,9 +107,7 @@ struct PageLeakTests {
         card.givenName = "Jane"; card.familyName = "Citizen"; card.organisation = "Example"; card.email = "jane@example.com"
         card.phone = "+61 400 000 000"; card.addressLine1 = "1 Example Street"; card.city = "Sydney"; card.region = "NSW"
         card.postcode = "2000"; card.country = "Australia"
-        let result = try await webView.callAsyncJavaScript(AddressBook.fillScript, arguments: ["values": card.fillValues],
-                                                           in: nil, contentWorld: AddressBook.fillWorld)
-        #expect((result as? NSNumber)?.intValue == 2)
+        #expect(try await fill(card, in: webView) == 2)
         let values = try await webView.evaluateJavaScript("""
             JSON.stringify(Object.fromEntries([...document.querySelectorAll("input")].map(f => [f.id, f.value])))
             """) as? String
@@ -62,9 +123,7 @@ struct PageLeakTests {
         try await load("<form><input autocomplete=email style='width:200px;height:24px'></form>", in: webView)
         var card = AddressCard()
         card.email = "jane@example.com"
-        let result = try await webView.callAsyncJavaScript(AddressBook.fillScript, arguments: ["values": card.fillValues],
-                                                           in: nil, contentWorld: AddressBook.fillWorld)
-        #expect((result as? NSNumber)?.intValue == -1)
+        #expect(try await fill(card, in: webView) == nil)
     }
 
     // MARK: M4 Picture in picture

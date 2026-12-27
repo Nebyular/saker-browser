@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         var firstPage=new NumberBox{Header="Print from page",Minimum=1,Maximum=500,Value=1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact};
         var lastPage=new NumberBox{Header="Through page",Minimum=1,Maximum=500,Value=1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact};
         var range=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};range.Children.Add(firstPage);range.Children.Add(lastPage);body.Children.Add(range);
-        body.Children.Add(Label("Windows printing accepts up to 50 pages per job with a 128 MiB rendered-page budget. Save PDF supports up to 500 pages / 64 MiB."));
+        body.Children.Add(Label("You can print up to 50 pages at a time, or 128 MiB once drawn. Save PDF works for up to 500 pages or 64 MiB."));
         var dialog=new ContentDialog{Title="Print preview",Content=new ScrollViewer{Content=body,MaxHeight=540},PrimaryButtonText=savePreferred?"Save PDF…":"Print…",SecondaryButtonText=savePreferred?"Print…":"Save PDF…",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close,IsPrimaryButtonEnabled=false,IsSecondaryButtonEnabled=false};
         dialog.Closed+=(_,_)=>cancellation.Cancel();
         async Task ShowPage()
@@ -78,13 +78,13 @@ public sealed partial class MainWindow
                 if(!Current() || cancellation.IsCancellationRequested){stream.Dispose();return;}
                 if(loaded.PageCount==0 || loaded.PageCount>500){stream.Dispose();throw new InvalidDataException("Invalid PDF page count.");}
                 pdfStream?.Dispose();pdfStream=stream;pdf=loaded;pdfBytes=bytes;previewPage=0;lastPage.Value=loaded.PageCount;firstPage.Maximum=lastPage.Maximum=loaded.PageCount;
-                await ShowPage();status.Text=$"{loaded.PageCount} pages · {bytes.Length/1024:N0} KiB. Review the preview before saving or printing.";dialog.IsPrimaryButtonEnabled=dialog.IsSecondaryButtonEnabled=true;
-            }catch(OperationCanceledException){status.Text="Printing cancelled because the page changed or the preview closed.";}
+                await ShowPage();status.Text=$"{loaded.PageCount} pages · {bytes.Length/1024:N0} KiB. Check the preview before you save or print.";dialog.IsPrimaryButtonEnabled=dialog.IsSecondaryButtonEnabled=true;
+            }catch(OperationCanceledException){status.Text="Printing was cancelled because the page changed or the preview was closed.";}
             catch(Exception error){status.Text=error.Message;Log.Write("Browser print generation: "+error.GetType().Name);}
             finally{update.IsEnabled=!cancellation.IsCancellationRequested && Current();}
         }
-        previous.Click+=async(_,_)=>{if(previewPage==0)return;previous.IsEnabled=next.IsEnabled=false;previewPage--;try{await ShowPage();}catch{status.Text="The PDF preview could not be rendered.";}};
-        next.Click+=async(_,_)=>{if(pdf==null || previewPage+1>=pdf.PageCount)return;previous.IsEnabled=next.IsEnabled=false;previewPage++;try{await ShowPage();}catch{status.Text="The PDF preview could not be rendered.";}};
+        previous.Click+=async(_,_)=>{if(previewPage==0)return;previous.IsEnabled=next.IsEnabled=false;previewPage--;try{await ShowPage();}catch{status.Text="Saker couldn't draw the PDF preview.";}};
+        next.Click+=async(_,_)=>{if(pdf==null || previewPage+1>=pdf.PageCount)return;previous.IsEnabled=next.IsEnabled=false;previewPage++;try{await ShowPage();}catch{status.Text="Saker couldn't draw the PDF preview.";}};
         update.Click+=async(_,_)=>await Generate();
         try {
             var shown=ShowAppDialogAsync(dialog,allowExtensionTabCreationWait:false);await Generate();var result=await shown;
@@ -145,7 +145,7 @@ public sealed partial class MainWindow
     {
         var source=browserPrintSource;if(source==null)return;
         var task=args.Request.CreatePrintTask(SakerBrand.Name+" document",requested=>requested.SetSource(source));
-        task.Completed+=(_,result)=>DispatcherQueue.TryEnqueue(()=>{if(!closing)StatusText.Text=result.Completion switch{PrintTaskCompletion.Failed=>"Windows could not print the document.",PrintTaskCompletion.Canceled=>"Printing cancelled.",_=>"Document sent to Windows printing."};ReleaseWindowsPrinting();});
+        task.Completed+=(_,result)=>DispatcherQueue.TryEnqueue(()=>{if(!closing)StatusText.Text=result.Completion switch{PrintTaskCompletion.Failed=>"Windows could not print the document.",PrintTaskCompletion.Canceled=>"Printing cancelled.",_=>"Sent to the printer through Windows."};ReleaseWindowsPrinting();});
     }
     private void PaginateBrowserPDF(object sender,PaginateEventArgs args)
     {

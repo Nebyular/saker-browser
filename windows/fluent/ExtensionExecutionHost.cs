@@ -37,7 +37,14 @@ internal sealed partial class WebKitHost
     internal string PublicExtensionResourceUrl(string id,string path)=>extensionResourceScheme?.ResourceUrl(id,path)??throw new NotSupportedException("Native extension resources are unavailable.");
     internal bool IsPublicExtensionResourceUrlForOwner(string id,string url)=>extensionResourceScheme?.IsResourceUrlForOwner(id,url)==true;
     internal bool IsDeclaredPublicExtensionResource(string id,string path)=>extensionResourceScheme?.IsDeclaredResourcePath(id,path)==true;
-    internal void SetExtensionResourceReview(Func<ExtensionResourceAccess,CancellationToken,Task<bool>>? review){if(extensionResourceScheme!=null)extensionResourceScheme.AccessReview=review;}
+    private Func<ExtensionResourceAccess,CancellationToken,Task<bool>>? extensionResourceReview;
+    private ExtensionFrameResourceRuntime? reviewedFrameResources;
+    internal void SetExtensionResourceReview(Func<ExtensionResourceAccess,CancellationToken,Task<bool>>? review)
+    {
+        extensionResourceReview=review;
+        if(extensionResourceScheme!=null)extensionResourceScheme.AccessReview=review;
+        if(reviewedFrameResources!=null)reviewedFrameResources.AccessReview=review;
+    }
     internal EngineTab? ExtensionResourceTarget(IntPtr page)=>tabs.SingleOrDefault(tab=>tab.Page==page && !tab.Closed && !tab.RendererTerminated);
     internal Task InvalidateExtensionRequestCaches()=>Task.WhenAll(extensionWebsiteDataStores.Values.Prepend(store).Distinct().Select(value=>ProfileWebsiteData.ClearAsync(value,WebsiteDataCategory.MemoryCache)));
     private bool IsPublicExtensionResourceUrl(string url)=>Uri.TryCreate(url,UriKind.Absolute,out var uri) && IsPublicExtensionResourceUrlForOwner(uri.Host,url);
@@ -173,7 +180,9 @@ internal sealed partial class WebKitHost
     internal Action<string>? ExtensionActionReturnFocus;
     internal void DismissExtensionActionPopups()=>extensionRuntime?.DismissActionPopups();
     internal Func<bool>? CanShowExtensionUi;
-    internal IReadOnlyList<ExtensionActionView> ExtensionActions()=>extensionRuntime?.ActionViews()??[];
+    // For the toolbar and its menu: extension-chosen texts are cleaned here.
+    internal IReadOnlyList<ExtensionActionView> ExtensionActions()=>extensionRuntime?.ActionViews().Select(view=>view with{
+        Name=DisplayText.Clean(view.Name) is {Length:>0} name?name:"Unnamed extension",Title=DisplayText.Clean(view.Title,1024)}).ToArray()??[];
     internal void InvokeExtensionAction(string id)=>extensionRuntime?.InvokeAction(id);
     internal void OpenExtensionOptions(string id)=>extensionRuntime?.OpenOptions(id);
     internal EngineTab ExtensionScriptTarget(int id)

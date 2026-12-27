@@ -33,7 +33,7 @@ public sealed partial class MainWindow
             SaveSessionSnapshot();await owner.FlushAsync();
             if(closing || windowCloseRequested || !ReferenceEquals(profile,owner))return;
             pendingBrowserRestart=new(launch);
-            StatusText.Text=selectedId==null?"Restarting after pages finish their close checks…":"Opening the selected profile after pages finish their close checks…";
+            StatusText.Text=selectedId==null?"Restarting once your pages are ready to close…":"Opening the other profile once your pages are ready to close…";
             // The normal window-close path negotiates ordinary pages and owned
             // extension editors. Choosing Stay revokes this pending restart.
             RequestWindowClose();
@@ -60,7 +60,7 @@ public sealed partial class MainWindow
                 if(closing || !windowCloseRequested || !ReferenceEquals(profile,owner))return;
             }catch(Exception error){
                 CancelPendingBrowserRestart();windowCloseRequested=false;
-                StatusText.Text="Restart paused because saving failed. Keep the browser open and retry: "+error.Message;
+                StatusText.Text="Saker didn't restart because it couldn't save. Keep it open and try again: "+error.Message;
                 return;
             }finally{browserRestartFlushRunning=false;}
         }
@@ -73,7 +73,7 @@ public sealed partial class MainWindow
                 if(closing || !windowCloseRequested || !ReferenceEquals(host,resourceOwner))return;
             }catch(Exception error){
                 CancelPendingBrowserRestart();windowCloseRequested=false;
-                StatusText.Text="Browser resource cleanup failed; keep the browser open: "+error.GetType().Name;return;
+                StatusText.Text="Saker couldn't finish closing its pages. Keep it open: "+error.GetType().Name;return;
             }finally{browserRestartFlushRunning=false;}
         }
         permitWindowClose=true;ClosePreparedWindow();

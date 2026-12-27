@@ -27,6 +27,8 @@ enum AddressResolution: Equatable, Sendable {
     case navigate(URL)
     /// Another app's link (mailto:, facetime: …), opened only after the user confirms.
     case external(URL)
+    /// An FTP, FTPS or SFTP server, which Saker shows itself.
+    case remote(URL)
     /// Nothing is loaded; the message explains why and the typed text is kept.
     case rejected(String)
 }
@@ -37,9 +39,9 @@ enum AddressResolution: Equatable, Sendable {
 enum AddressResolver {
     static let unsupportedAddress = "This address type is not supported."
     static let localFilesUnavailable = "To open a file on this Mac, use File › Open File… (⌘O)."
-    static let invalidSearch = "Search text must contain 1–2048 characters without control characters."
-    static let noSearchProvider = "Choose a search provider in Settings before submitting a search."
-    static let customSearchUnavailable = "The selected custom search engine is unavailable. Review Settings."
+    static let invalidSearch = "Search text can be up to 2048 characters, without control characters."
+    static let noSearchProvider = "To search, choose a search provider in Settings first."
+    static let customSearchUnavailable = "The search engine you chose isn't available. Choose another in Settings."
 
     /// With no provider (the default until one is chosen, as on Windows) searches are refused, never sent anywhere.
     static func resolve(_ input: String, provider: SearchProvider?) -> AddressResolution {
@@ -68,6 +70,9 @@ enum AddressResolver {
                     return .navigate(URL(string: "about:blank")!)
                 case "file":
                     return .rejected(localFilesUnavailable)
+                case "ftp", "ftps", "sftp":
+                    guard let url = URL(string: text), RemoteAddress(url) != nil else { return .rejected(unsupportedAddress) }
+                    return .remote(url)
                 default:
                     guard let url = externalAppURL(text) else { return .rejected(unsupportedAddress) }
                     return .external(url)
@@ -79,7 +84,7 @@ enum AddressResolver {
         let hasWhitespace = text.contains { $0.isWhitespace }
         if !hasWhitespace && (isBareHostPort(text) || text.contains(".")
             || text.lowercased().hasPrefix("localhost") || text.hasPrefix("127.") || text.hasPrefix("[")) {
-            guard let url = URL(string: "https://" + text), url.host() != nil else { return .rejected(unsupportedAddress) }
+            guard let url = URL(string: "https://" + text), url.host() != nil, url.user == nil, url.password == nil else { return .rejected(unsupportedAddress) }
             return .navigate(url)
         }
         return search(text, target)
@@ -104,6 +109,7 @@ enum AddressResolver {
     static func externalAppURL(_ text: String) -> URL? {
         guard text.count <= 8192, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
               !internalSchemes.contains(scheme), scheme != "http", scheme != "https",
+              RemoteAddress.Scheme(rawValue: scheme) == nil,
               url.user == nil, url.password == nil else { return nil }
         return url
     }

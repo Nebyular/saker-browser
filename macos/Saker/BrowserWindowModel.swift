@@ -8,13 +8,21 @@ final class BrowserWindowModel: NSObject {
     private(set) var tabs: [BrowserTab] = [] {
         didSet { sessionDidChange() }
     }
+    /// Tab groups with tabs in this window; `arrange()` keeps their tabs together.
+    var groups: [TabGroup] = []
+    /// The group whose editor is open.
+    var editedGroup: UUID?
+    /// The window's tabs are being closed with it: they aren't tabs the user closed for good.
+    @ObservationIgnored private(set) var isClosingWindow = false
     var selectedTabID: BrowserTab.ID? {
         didSet {
             let now = Date()
             let previous = tabs.first { $0.id == oldValue }
             previous?.lastUsed = now
             selectedTab?.lastUsed = now
+            if let id = selectedTab?.groupID { updateGroup(id) { $0.collapsed = false } }
             selectedTab?.loadIfDeferred()
+            selectedTab?.answerWaitingDialogs(onScreen: true)
             if announced, let tab = selectedTab, tab !== previous {
                 ExtensionManager.shared.controller.didActivateTab(tab, previousActiveTab: previous)
             }
@@ -62,6 +70,12 @@ final class BrowserWindowModel: NSObject {
             openBrowserWindow?()
         }
     }
+    /// The same for a tab WebKit has already started, in an ordinary window.
+    static func openInNewWindow(_ tab: BrowserTab) {
+        pendingTabs.append(tab)
+        openBrowserWindow?()
+    }
+    @ObservationIgnored private static var pendingTabs: [BrowserTab] = []
     /// Opens a new browser window; set by the first window, for open requests that arrive with none open.
     @ObservationIgnored static var openBrowserWindow: (@MainActor () -> Void)?
     /// Opens a new private window; set by the first window, for the Dock menu.
@@ -71,7 +85,7 @@ final class BrowserWindowModel: NSObject {
     /// SwiftUI delivers each one to a browser window (making one if none is open); a private window passes it on to
     /// the most recent ordinary window, or a new one.
     static func handleOpen(_ urls: [URL], in receiver: BrowserWindowModel? = nil) {
-        let accepted = urls.filter { $0.isFileURL || BrowsingDataRules.isRecordable($0) }
+        let accepted = urls.filter { $0.isFileURL || BrowsingDataRules.isRecordable($0) || RemoteAddress($0) != nil }
         guard !accepted.isEmpty else { return }
         let target = receiver.flatMap { $0.isPrivate ? nil : $0 } ?? lastActive
         if let model = target, open.contains(model) || model === receiver, !model.isPrivate {
@@ -105,10 +119,17 @@ final class BrowserWindowModel: NSObject {
         super.init()
         if let saved, !saved.tabs.isEmpty, !isPrivate {
             for savedTab in saved.tabs { append(BrowserTab(restoring: savedTab, configuration: makeConfiguration()), at: tabs.endIndex) }
+            // After the tabs: a group without tabs is dropped.
+            groups = (saved.groups ?? []).filter { TabColour.valid($0.colour) != nil }
+            arrange()
             selectedTabID = tabs[min(max(saved.selected, 0), tabs.count - 1)].id
         } else if isPrivate, !Self.pendingPrivateAddresses.isEmpty {
             for address in Self.pendingPrivateAddresses { open(address, select: true) }
             Self.pendingPrivateAddresses.removeAll()
+        } else if !Self.pendingTabs.isEmpty, !isPrivate {
+            for tab in Self.pendingTabs { append(tab, at: tabs.endIndex) }
+            Self.pendingTabs.removeAll()
+            selectedTabID = tabs.last?.id
         } else if Self.pendingAddresses.isEmpty || isPrivate {
             newTab(opening: ProfileStore.shared.settings.newWindowsOpenWith)
         }
@@ -154,10 +175,6 @@ final class BrowserWindowModel: NSObject {
 
     var selectedTab: BrowserTab? {
         tabs.first { $0.id == selectedTabID }
-    }
-
-    private var selectedIndex: Int? {
-        tabs.firstIndex { $0.id == selectedTabID }
     }
 
     private func makeConfiguration() -> WKWebViewConfiguration {
@@ -208,6 +225,8 @@ final class BrowserWindowModel: NSObject {
         while index < tabs.endIndex, tabs[index].opener === opener { index += 1 }
         index = max(index, pinnedCount)
         tab.opener = opener
+        // A page opened from a grouped tab belongs with it.
+        tab.groupID = opener.groupID
         append(tab, at: index)
         if select { selectedTabID = tab.id }
     }
@@ -215,6 +234,7 @@ final class BrowserWindowModel: NSObject {
     private func append(_ tab: BrowserTab, at index: Int) {
         tab.window = self
         tabs.insert(tab, at: index)
+        if !groups.isEmpty { arrange() }
         if announced { ExtensionManager.shared.controller.didOpenTab(tab) }
     }
 
@@ -236,6 +256,16 @@ final class BrowserWindowModel: NSObject {
         close(tab)
     }
 
+    /// A fresh tab with the start page in this one's place.
+    func replaceWithStartPage(_ tab: BrowserTab) {
+        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let replacement = makeTab()
+        append(replacement, at: index + 1)
+        if tab.id == selectedTabID { selectedTabID = replacement.id }
+        close(tab)
+        focusAddressBar()
+    }
+
     /// Whether extensions have been told about this window yet (they are told when it opens on screen).
     @ObservationIgnored private var announced = false
 
@@ -250,17 +280,23 @@ final class BrowserWindowModel: NSObject {
             closedTabs.append((saved, index))
             if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst() }
         }
+        if !isClosingWindow { SharedTabs.shared.closed(tab) }
         let wasSelected = tab.id == selectedTabID
         tabs.remove(at: index)
-        tab.webView.stopLoading()
+        if !groups.isEmpty { arrange() }
         if announced { ExtensionManager.shared.controller.didCloseTab(tab, windowIsClosing: tabs.isEmpty) }
         tab.window = nil
+        tab.endPage()
         if tabs.isEmpty {
             selectedTabID = nil
             window?.close()
             return
         }
-        if wasSelected { selectedTabID = tabs[min(index, tabs.count - 1)].id }
+        if wasSelected {
+            // The neighbour, passing over tabs folded away in a collapsed group.
+            let next = tabs[min(index, tabs.count - 1)...].first { group(of: $0)?.collapsed != true } ?? visibleTabs.last
+            selectedTabID = (next ?? tabs[min(index, tabs.count - 1)]).id
+        }
     }
 
     func closeSelectedTab() {
@@ -296,10 +332,14 @@ final class BrowserWindowModel: NSObject {
     /// Closes the window after asking each tab's page in turn, as Windows does; the first "Stay" keeps the window
     /// open with the tabs not yet closed.
     func requestCloseWindow() {
+        // Once: a second close would find its tabs busy, take the window as staying, and count the rest as closed by hand.
+        guard !isClosingWindow, !isClosed else { return }
+        isClosingWindow = true
         Task {
-            for tab in tabs {
-                guard await askToClose(tab) else { return }
-            }
+            for tab in tabs { guard await askToClose(tab) else { break } }
+            // If the window stays, shared tabs closed just now come back.
+            isClosingWindow = false
+            if !isClosed { SharedTabs.shared.place() }
         }
     }
 
@@ -322,6 +362,7 @@ final class BrowserWindowModel: NSObject {
         guard closedTabs.indices.contains(position) else { return }
         let (saved, index) = closedTabs.remove(at: position)
         let tab = BrowserTab(restoring: saved, configuration: makeConfiguration())
+        tab.sharedID = nil
         let bounds = tab.isPinned ? 0...pinnedCount : pinnedCount...tabs.count
         append(tab, at: min(max(index, bounds.lowerBound), bounds.upperBound))
         selectedTabID = tab.id
@@ -334,8 +375,12 @@ final class BrowserWindowModel: NSObject {
     /// Pinned tabs move to the end of the pinned group; unpinned ones to the start of the rest.
     func setPinned(_ tab: BrowserTab, _ pinned: Bool) {
         guard let index = tabs.firstIndex(where: { $0 === tab }), tab.isPinned != pinned else { return }
+        if !pinned { SharedTabs.shared.kept(tab) }
         tabs.remove(at: index)
         tab.isPinned = pinned
+        tab.groupID = nil
+        tab.pinColour = nil
+        if !groups.isEmpty { arrange() }
         tabs.insert(tab, at: pinnedCount)
     }
 
@@ -344,6 +389,7 @@ final class BrowserWindowModel: NSObject {
         guard let saved = tab.sessionTab(), let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         let copy = BrowserTab(restoring: saved, configuration: makeConfiguration())
         copy.isPinned = tab.isPinned
+        copy.sharedID = nil
         append(copy, at: index + 1)
         selectedTabID = copy.id
     }
@@ -361,9 +407,44 @@ final class BrowserWindowModel: NSObject {
     func move(_ id: BrowserTab.ID, to target: BrowserTab) {
         guard let from = tabs.firstIndex(where: { $0.id == id }), let to = tabs.firstIndex(where: { $0 === target }),
               from != to, tabs[from].isPinned == target.isPinned else { return }
-        let tab = tabs.remove(at: from)
-        tabs.insert(tab, at: to)
+        var order = tabs
+        let tab = order.remove(at: from)
+        order.insert(tab, at: to)
+        // Dropped on a grouped tab it joins the group; dropped elsewhere it leaves its own.
+        if tab.groupID != nil, target.groupID == nil { SharedTabs.shared.kept(tab) }
+        tab.groupID = target.groupID
+        setOrder(order)
+        arrange()
         if announced { ExtensionManager.shared.controller.didMoveTab(tab, from: from, in: self) }
+    }
+
+    func setOrder(_ order: [BrowserTab]) { tabs = order }
+
+    /// Adds a tab from another device, not loaded until the user selects it.
+    func addShared(_ item: SharedTabsData.Tab) -> BrowserTab {
+        let tab = BrowserTab(restoring: .init(url: item.url, title: item.title, pinned: item.pinned, shared: item.id), configuration: makeConfiguration())
+        append(tab, at: item.pinned ? pinnedCount : tabs.endIndex)
+        return tab
+    }
+
+    /// Puts shared tabs in the synced order: pinned tabs, the tabs of each group, and groups among each other. Other tabs
+    /// stay where they are.
+    func order(like shared: [BrowserTab]) {
+        let rank = Dictionary(shared.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
+        func sorted(_ list: [BrowserTab]) -> [BrowserTab] {
+            list.enumerated().sorted { (rank[$0.element.id] ?? .max, $0.offset) < (rank[$1.element.id] ?? .max, $1.offset) }.map(\.element)
+        }
+        let first = Dictionary(shared.enumerated().compactMap { entry in entry.element.groupID.map { ($0, entry.offset) } }, uniquingKeysWith: min)
+        var shown: [UUID] = []
+        for tab in tabs { if let id = tab.groupID, !shown.contains(id) { shown.append(id) } }
+        var next = shown.sorted { (first[$0] ?? .max) < (first[$1] ?? .max) }[...]
+        var order = sorted(tabs.filter(\.isPinned)), placed: Set<UUID> = []
+        for tab in tabs where !tab.isPinned {
+            guard let id = tab.groupID else { order.append(tab); continue }
+            guard placed.insert(id).inserted, let group = next.popFirst() else { continue }
+            order += sorted(tabs.filter { $0.groupID == group && !$0.isPinned })
+        }
+        if order.map(\.id) != tabs.map(\.id), order.count == tabs.count { tabs = order }
     }
 
     /// Open browser windows in the order they were opened.
@@ -375,12 +456,14 @@ final class BrowserWindowModel: NSObject {
     func selectPreviousTab() { step(-1) }
 
     private func step(_ offset: Int) {
-        guard let index = selectedIndex, tabs.count > 1 else { return }
+        let tabs = visibleTabs
+        guard let index = tabs.firstIndex(where: { $0.id == selectedTabID }), tabs.count > 1 else { return }
         selectedTabID = tabs[(index + offset + tabs.count) % tabs.count].id
     }
 
     /// ⌘1–⌘8 pick that tab; ⌘9 picks the last one.
     func selectTab(number: Int) {
+        let tabs = visibleTabs
         guard !tabs.isEmpty else { return }
         if number == 9 { selectedTabID = tabs[tabs.count - 1].id; return }
         if tabs.indices.contains(number - 1) { selectedTabID = tabs[number - 1].id }
@@ -449,6 +532,7 @@ final class BrowserWindowModel: NSObject {
             controller.didFocusWindow(self)
         }
         sessionDidChange()
+        if !isPrivate { SharedTabs.shared.place() }
     }
 
     private func windowWillClose() {
@@ -459,10 +543,13 @@ final class BrowserWindowModel: NSObject {
         }
         isClosed = true
         Self.open.remove(self)
-        if isPrivate { DownloadManager.shared.privateWindowClosed(self) }
+        for tab in tabs { tab.endPage() }
+        if isPrivate { DownloadManager.shared.privateWindowClosed(self); SourceWindow.close(for: self) }
         windowObservers.forEach(NotificationCenter.default.removeObserver)
         windowObservers = []
         ProfileStore.shared.sessionDidChange()
+        // Its pinned tabs and groups move to another open window, or wait for the next one.
+        if !isPrivate { Task { SharedTabs.shared.place() } }
     }
 
     func sessionDidChange() {
@@ -479,7 +566,7 @@ final class BrowserWindowModel: NSObject {
             if tab.id == selectedTabID { selected = saved.count }
             saved.append(entry)
         }
-        return saved.isEmpty ? nil : SessionSnapshot.Window(selected: selected, tabs: saved)
+        return saved.isEmpty ? nil : SessionSnapshot.Window(selected: selected, tabs: saved, groups: groups.isEmpty ? nil : groups)
     }
 
     /// All open browser windows, in the order they were opened.

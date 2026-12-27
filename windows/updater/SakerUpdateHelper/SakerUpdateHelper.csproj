@@ -10,13 +10,17 @@
     <SakerBrowserSourceDirectory Condition="'$(SakerBrowserSourceDirectory)' == ''">$(MSBuildThisFileDirectory)..\..\fluent</SakerBrowserSourceDirectory>
     <Version>0.1.0</Version>
     <SelfContained>true</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Part of this program runs with administrator rights. A native build loads no profiler or
+         startup hook named in the user's environment and unpacks nothing into the user's TEMP folder. -->
+    <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
     <DebugType>none</DebugType>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Libraries come from System32 only, never from the folder this program runs in. -->
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Remove="checks/**/*.cs" />
     <Compile Include="$(SakerBrowserSourceDirectory)\SakerBrowserHostIdentity.cs" Link="SakerBrowserHostIdentity.cs" />

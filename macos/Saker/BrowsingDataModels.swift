@@ -39,11 +39,17 @@ struct SessionSnapshot: Codable, Equatable, Sendable {
         var pinned: Bool?
         /// Muted tabs stay muted after a restart, as on Windows. Absent when not muted.
         var muted: Bool?
+        /// The tab's group in `Window.groups`, a pinned tab's colour, and its id in Saker Sync. Absent when there is none.
+        var group: UUID?
+        var colour: String?
+        var shared: UUID?
     }
 
     struct Window: Codable, Equatable, Sendable {
         var selected: Int
         var tabs: [Tab]
+        /// Absent without tab groups, and in older session files.
+        var groups: [TabGroup]?
     }
 
     var windows: [Window] = []
@@ -88,6 +94,10 @@ struct BrowserSettings: Codable, Equatable, Sendable {
     var showHomeButton = false
     /// The favourites bar under the toolbar. Off by default.
     var showFavouritesBar = false
+    /// The Favourites (star), Downloads and Saker Sync buttons in the toolbar. On by default; kept on this Mac only.
+    var showFavouritesButton = true
+    var showDownloadsButton = true
+    var showSyncButton = true
     /// Smallest text size pages may use, in points; 0 for no minimum (Safari's Accessibility setting).
     var minimumFontSize = 0
     /// A save panel for every download instead of saving straight to Downloads. Off by default.
@@ -144,6 +154,9 @@ struct BrowserSettings: Codable, Equatable, Sendable {
         homePage = try values.decodeIfPresent(String.self, forKey: .homePage) ?? ""
         showHomeButton = try values.decodeIfPresent(Bool.self, forKey: .showHomeButton) ?? false
         showFavouritesBar = try values.decodeIfPresent(Bool.self, forKey: .showFavouritesBar) ?? false
+        showFavouritesButton = try values.decodeIfPresent(Bool.self, forKey: .showFavouritesButton) ?? true
+        showDownloadsButton = try values.decodeIfPresent(Bool.self, forKey: .showDownloadsButton) ?? true
+        showSyncButton = try values.decodeIfPresent(Bool.self, forKey: .showSyncButton) ?? true
         askWhereToSave = try values.decodeIfPresent(Bool.self, forKey: .askWhereToSave) ?? false
         minimumFontSize = min(max(0, try values.decodeIfPresent(Int.self, forKey: .minimumFontSize) ?? 0), 24)
         permissionDefaults = (try values.decodeIfPresent([String: Bool].self, forKey: .permissionDefaults) ?? [:])
@@ -187,6 +200,11 @@ struct SitePermission: Codable, Hashable, Identifiable, Sendable {
     var allowed: Bool
     var id: String { origin + " " + kind.rawValue }
 
+    /// Whether answers may be kept for an origin: only a website has a name of its own. All files on this Mac share one.
+    static func isWebsite(_ origin: String) -> Bool {
+        ["https://", "http://"].contains { origin.hasPrefix($0) && origin.count > $0.count }
+    }
+
     /// "https://meet.example:8443" style key for a security origin.
     static func origin(scheme: String, host: String, port: Int) -> String {
         let defaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80) || port == 0
@@ -212,13 +230,34 @@ enum BrowsingDataRules {
         return true
     }
 
+    /// Longer addresses are not kept in history, favourites or the Reading List (Saker Sync has the same limit).
+    static let addressLimit = 8192
+    static let titleLimit = 4096
+
+    static func title(_ text: String) -> String { text.limited(characters: titleLimit, bytes: titleLimit) }
+    static func folder(_ text: String) -> String { text.limited(characters: 256, bytes: 1024) }
+
+    /// A web page's address as it is kept, or nil. A very long one loses its #fragment, where pages keep their own data.
+    static func storable(_ url: URL) -> String? {
+        guard isRecordable(url) else { return nil }
+        let text = url.absoluteString
+        if text.utf8.count <= addressLimit { return text }
+        let short = String(text.prefix { $0 != "#" })
+        return short.utf8.count <= addressLimit ? short : nil
+    }
+
+    /// Whether a host is this Mac itself: localhost or an address in 127.0.0.0/8, never a name that only looks like one.
+    static func isThisMac(_ host: String) -> Bool {
+        if ["localhost", "::1", "[::1]"].contains(host) || host.hasSuffix(".localhost") { return true }
+        var address = in_addr()
+        return inet_pton(AF_INET, host, &address) == 1 && UInt32(bigEndian: address.s_addr) >> 24 == 127
+    }
+
     /// HTTPS-only mode: the https address to try instead of an http one, or nil when it should load as it is
-    /// (already secure, not http, or a server on this Mac).
+    /// (already secure, not http, or a server on this Mac or the local network's own names).
     static func httpsUpgrade(of url: URL) -> URL? {
         guard url.scheme?.lowercased() == "http", let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
-        let local = host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
-            || host == "[::1]" || host.hasPrefix("127.") || host.hasSuffix(".local")
-        guard !local, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        guard !isThisMac(host), !host.hasSuffix(".local"), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         parts.scheme = "https"
         if parts.port == 80 { parts.port = nil }
         return parts.url
@@ -280,4 +319,13 @@ enum BrowsingDataRules {
             Suggestion(title: $0.title.isEmpty ? $0.url : $0.title, url: $0.url, source: $0.bookmarked ? .bookmark : .history)
         }
     }
+}
+
+extension HistoryRecord {
+    /// Roughly what it takes in its file.
+    var size: Int { url.utf8.count + title.utf8.count }
+}
+
+extension BookmarkRecord {
+    var size: Int { url.utf8.count + title.utf8.count + folder.utf8.count }
 }

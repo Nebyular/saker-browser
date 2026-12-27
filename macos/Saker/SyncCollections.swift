@@ -26,6 +26,8 @@ struct SyncExtension: Equatable, Hashable, Sendable {
     var enabled: Bool
     /// For Safari web extensions: the containing app's App Store page, when known.
     var appStore: String?
+    /// For ones from addons.mozilla.org: everything the user approved, as the manifest writes it (section 5.10).
+    var permissions: [String]?
 
     var naturalKey: String { kind.rawValue + ":" + id }
 }
@@ -39,13 +41,23 @@ struct SyncRemoteDevice: Identifiable, Equatable, Sendable {
     var windows: [[SyncTab]]
 }
 
-/// An extension another device has that this one doesn't (spec 5.10). Offered, never installed by itself.
+/// An extension another device has that this one doesn't (spec 5.10).
 struct SyncExtensionSuggestion: Identifiable, Equatable, Sendable {
     var id: String
     var kind: SyncExtension.Kind
     var extensionID: String
     var name: String
     var appStore: URL?
+    /// What the user approved on the other device; nil when it isn't known, and then the add-on is only offered.
+    var permissions: [String]?
+}
+
+/// History that commands from before this device's first sync would remove, for the user to decide.
+struct SyncLateRemoval: Error, Equatable, Sendable {
+    var stamps: Set<String>
+    /// The visits here that following it would remove.
+    var ids: Set<UUID>
+    var visits: Int { ids.count }
 }
 
 // MARK: History state
@@ -53,12 +65,39 @@ struct SyncExtensionSuggestion: Identifiable, Equatable, Sendable {
 /// What this device knows of the space's history (spec 5.6), kept compact: visits never change, so their ids and times
 /// are enough.
 struct SyncHistoryState: Equatable, Sendable {
-    /// Visits the server holds, by id, with when they were made (seconds since 1970).
-    var known: [UUID: Int64] = [:]
+    /// Visits the server holds, by id.
+    var known: [UUID: Visit] = [:]
+
+    /// When a visit was made (seconds since 1970), and the start of its payload's SHA-256, kept as two numbers because
+    /// there can be hundreds of thousands. Zero when it isn't known: visits from version 1.
+    struct Visit: Equatable, Sendable {
+        var seconds: Int64
+        private var high: UInt64 = 0, low: UInt64 = 0
+
+        init(seconds: Int64, digest: Data? = nil) {
+            self.seconds = seconds
+            self.digest = digest
+        }
+
+        var digest: Data? {
+            get {
+                guard high != 0 || low != 0 else { return nil }
+                return withUnsafeBytes(of: high.bigEndian) { Data($0) } + withUnsafeBytes(of: low.bigEndian) { Data($0) }
+            }
+            set {
+                guard let newValue, newValue.count == 16 else { (high, low) = (0, 0); return }
+                func number(_ bytes: Data) -> UInt64 { bytes.reduce(0) { $0 << 8 | UInt64($1) } }
+                (high, low) = (number(newValue.prefix(8)), number(newValue.suffix(8)))
+            }
+        }
+    }
     /// Deletions waiting to be sent.
     var deletions: Set<UUID> = []
     /// Ranges cleared by `history-clear` commands, newest last.
     var clears: [Clear] = []
+    /// Visits deleted from sync, here or elsewhere, with when (seconds since 1970): a server that kept an old copy
+    /// can't bring one back.
+    private(set) var deleted: [UUID: Int64] = [:]
 
     struct Clear: Codable, Equatable, Sendable {
         var after: Int64
@@ -66,9 +105,32 @@ struct SyncHistoryState: Equatable, Sendable {
         var changed: String
 
         func contains(_ seconds: Int64) -> Bool { after <= seconds && seconds <= before }
+
+        /// Whether this range makes `other` pointless: it holds all of it, and is no older.
+        func covers(_ other: Clear) -> Bool { after <= other.after && other.before <= before && other.changed <= changed }
+
+        /// Only history from before the command can be cleared (give or take five minutes): a range that reaches into
+        /// the future would go on deleting every new visit.
+        var isPossible: Bool {
+            guard after <= before, let made = SyncClock.Stamp(changed) else { return false }
+            return before <= made.millis / 1000 + 300
+        }
     }
 
-    static let maxClears = 64
+    static let maxClears = 512
+    /// About 2.4 MB in the state file; past it, the oldest deletions are forgotten.
+    static let maxDeleted = 100_000
+
+    mutating func rememberDeleted(_ id: UUID, at seconds: Int64) {
+        deleted[id] = seconds
+        guard deleted.count > Self.maxDeleted else { return }
+        for (id, _) in deleted.sorted(by: { $0.value < $1.value }).prefix(deleted.count - Self.maxDeleted * 9 / 10) { deleted[id] = nil }
+    }
+
+    /// Deletions the server lacks after a key rotation are sent once more.
+    mutating func sendDeletionsAgain(where missing: (UUID, Int64) -> Bool) {
+        for (id, seconds) in deleted where missing(id, seconds) { deletions.insert(id) }
+    }
 
     /// A received visit is dropped when a command newer than it cleared its time.
     func isCleared(_ seconds: Int64, stamp: String) -> Bool {
@@ -76,9 +138,13 @@ struct SyncHistoryState: Equatable, Sendable {
     }
 
     mutating func remember(_ clear: Clear) {
-        guard !clears.contains(clear) else { return }
+        guard !clears.contains(where: { $0.covers(clear) }) else { return }
+        clears.removeAll { clear.covers($0) }
         clears.append(clear)
-        if clears.count > Self.maxClears { clears.removeFirst(clears.count - Self.maxClears) }
+        // Full: the shortest of the earlier ranges goes, never a wide one because many small ones followed it.
+        if clears.count > Self.maxClears, let shortest = clears.indices.dropLast().min(by: { clears[$0].before - clears[$0].after < clears[$1].before - clears[$1].after }) {
+            clears.remove(at: shortest)
+        }
     }
 
     /// Known visits in `clear`'s range are deleted from sync.
@@ -89,7 +155,7 @@ struct SyncHistoryState: Equatable, Sendable {
     /// Known visits whose time matches are deleted from sync. The ids are collected first, so the dictionary is
     /// changed in place, never copied.
     mutating func prune(where matches: (Int64) -> Bool) {
-        let gone = known.compactMap { matches($0.value) ? $0.key : nil }
+        let gone = known.compactMap { matches($0.value.seconds) ? $0.key : nil }
         for id in gone {
             known[id] = nil
             deletions.insert(id)
@@ -98,23 +164,30 @@ struct SyncHistoryState: Equatable, Sendable {
 }
 
 extension SyncHistoryState: Codable {
-    private enum CodingKeys: String, CodingKey { case known, deletions, clears }
+    private enum CodingKeys: String, CodingKey { case known, visits, deletions, clears, deleted }
 
     /// 16 bytes of id and 8 of time (big-endian) per visit, so a large history stays small in the state file.
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let packed = try values.decodeIfPresent(Data.self, forKey: .known) ?? Data()
         let ids = try values.decodeIfPresent(Data.self, forKey: .deletions) ?? Data()
-        guard packed.count % 24 == 0, ids.count % 16 == 0 else {
+        // Not in files from before 0.1.3.
+        let gone = try values.decodeIfPresent(Data.self, forKey: .deleted) ?? Data()
+        guard packed.count % 24 == 0, ids.count % 16 == 0, gone.count % 24 == 0 else {
             throw DecodingError.dataCorruptedError(forKey: .known, in: values, debugDescription: "Bad history state")
         }
-        packed.withUnsafeBytes { raw in
-            var offset = 0
-            while offset + 24 <= raw.count {
+        deleted = Self.unpack(gone)
+        // Files from before version 2 have `known`, without digests.
+        known = Self.unpack(packed).mapValues { Visit(seconds: $0) }
+        let visits = try values.decodeIfPresent(Data.self, forKey: .visits) ?? Data()
+        guard visits.count % 40 == 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .visits, in: values, debugDescription: "Bad history state")
+        }
+        visits.withUnsafeBytes { raw in
+            for offset in stride(from: 0, to: raw.count, by: 40) {
                 let id = UUID(uuid: raw.loadUnaligned(fromByteOffset: offset, as: uuid_t.self))
-                let time = Int64(bigEndian: raw.loadUnaligned(fromByteOffset: offset + 16, as: Int64.self))
-                known[id] = time
-                offset += 24
+                known[id] = Visit(seconds: Int64(bigEndian: raw.loadUnaligned(fromByteOffset: offset + 16, as: Int64.self)),
+                                  digest: Data(raw[offset + 24..<offset + 40]))
             }
         }
         ids.withUnsafeBytes { raw in
@@ -124,19 +197,45 @@ extension SyncHistoryState: Codable {
                 offset += 16
             }
         }
-        clears = try values.decodeIfPresent([Clear].self, forKey: .clears) ?? []
+        clears = (try values.decodeIfPresent([Clear].self, forKey: .clears) ?? [])
+            .filter { $0.isPossible && !SyncClock.isTooFarAhead($0.changed) }
+    }
+
+    private static func unpack(_ packed: Data) -> [UUID: Int64] {
+        var times: [UUID: Int64] = [:]
+        times.reserveCapacity(packed.count / 24)
+        packed.withUnsafeBytes { raw in
+            var offset = 0
+            while offset + 24 <= raw.count {
+                let id = UUID(uuid: raw.loadUnaligned(fromByteOffset: offset, as: uuid_t.self))
+                times[id] = Int64(bigEndian: raw.loadUnaligned(fromByteOffset: offset + 16, as: Int64.self))
+                offset += 24
+            }
+        }
+        return times
+    }
+
+    private static func pack(_ times: [UUID: Int64]) -> Data {
+        var packed = Data(capacity: times.count * 24)
+        for (id, time) in times {
+            withUnsafeBytes(of: id.uuid) { packed.append(contentsOf: $0) }
+            withUnsafeBytes(of: time.bigEndian) { packed.append(contentsOf: $0) }
+        }
+        return packed
     }
 
     func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        var packed = Data(capacity: known.count * 24)
-        for (id, time) in known {
-            withUnsafeBytes(of: id.uuid) { packed.append(contentsOf: $0) }
-            withUnsafeBytes(of: time.bigEndian) { packed.append(contentsOf: $0) }
-        }
         var ids = Data(capacity: deletions.count * 16)
         for id in deletions { withUnsafeBytes(of: id.uuid) { ids.append(contentsOf: $0) } }
-        try values.encode(packed, forKey: .known)
+        var visits = Data(capacity: known.count * 40)
+        for (id, visit) in known {
+            withUnsafeBytes(of: id.uuid) { visits.append(contentsOf: $0) }
+            withUnsafeBytes(of: visit.seconds.bigEndian) { visits.append(contentsOf: $0) }
+            visits += visit.digest ?? Data(count: 16)
+        }
+        try values.encode(visits, forKey: .visits)
+        try values.encode(Self.pack(deleted), forKey: .deleted)
         try values.encode(ids, forKey: .deletions)
         try values.encode(clears, forKey: .clears)
     }
@@ -150,6 +249,8 @@ extension SyncEngine {
     /// Tabs are kept well under the server's record size (spec 5.7).
     static let tabsBudget = 160_000
     static let maxRemoteTabs = 1000
+    /// Shown for all devices together, and the devices an account may have (spec 7.1): a device can make up others.
+    static let maxRemoteTabsInAll = 10_000, maxRemoteDevices = 50
 
     /// Changed in place: a large history's state is never copied for a change.
     var historyState: SyncHistoryState {
@@ -162,9 +263,9 @@ extension SyncEngine {
 
     var historyClearID: String { settingID(Self.historyClearKey) }
     var tabsID: String { tabsID(for: state.clock.device) }
-    func tabsID(for device: String) -> String { SyncCrypto.recordID(idKey: keys.idKey, collection: Self.tabs, naturalKey: device) }
+    func tabsID(for device: String) -> String { SyncCrypto.recordID(idKey: keys.currentIDKey, collection: Self.tabs, naturalKey: device) }
     func extensionID(_ item: SyncExtension) -> String {
-        SyncCrypto.recordID(idKey: keys.idKey, collection: Self.extensions, naturalKey: item.naturalKey)
+        SyncCrypto.recordID(idKey: keys.currentIDKey, collection: Self.extensions, naturalKey: item.naturalKey)
     }
 
     /// A lower-case UUID exactly as spec 3.4 writes them, or nil.
@@ -195,7 +296,11 @@ extension SyncEngine {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    static func seconds(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970.rounded(.down)) }
+    /// Whole seconds since 1970, kept to the years 1 to 9999: extensions and other devices can give any date.
+    static func seconds(_ date: Date, _ rule: FloatingPointRoundingRule = .down) -> Int64 {
+        let seconds = date.timeIntervalSince1970
+        return seconds.isNaN ? 0 : Int64(min(max(seconds, -62_135_596_800), 253_402_300_799).rounded(rule))
+    }
 
     static func retentionCutoff(_ settings: BrowserSettings, now: Date = Date()) -> Int64? {
         settings.historyRetentionDays > 0 ? seconds(now) - Int64(settings.historyRetentionDays) * 86_400 : nil
@@ -212,15 +317,17 @@ extension SyncEngine {
     /// (spec 5.6). Both ends are whole seconds and inclusive.
     mutating func historyCleared(after: Date, before: Date, now: Int64? = nil) {
         let changed = now.map { state.clock.tick(now: $0) } ?? state.clock.tick()
-        let start = max(0, Self.seconds(after)), end = Int64(before.timeIntervalSince1970.rounded(.up))
+        let start = max(0, Self.seconds(after)), end = Self.seconds(before, .up)
         guard start <= end else { return }
         let clear = SyncHistoryState.Clear(after: start, before: end, changed: changed)
-        let payload = JSONValue.object(["v": .int(1), "changed": .string(changed),
+        var payload = JSONValue.object(["v": .int(Int64(keys.version)), "changed": .string(changed),
                                         "after": .string(Self.isoDate(Date(timeIntervalSince1970: Double(start)))),
                                         "before": .string(Self.isoDate(Date(timeIntervalSince1970: Double(end))))])
+        if keys.version == 2 { payload["key"] = .string(Self.historyClearKey) }
         let id = historyClearID
         state.records[SyncSpaceState.key(Self.settings, id)] = SyncRecordState(
-            collection: Self.settings, id: id, changed: changed, deleted: false, payload: payload, digest: "", dirty: true, held: true)
+            collection: Self.settings, id: id, changed: changed, deleted: false, payload: payload, digest: "", dirty: true, held: true,
+            key: Self.historyClearKey)
         historyState.remember(clear)
         historyState.prune(clear)
     }
@@ -232,24 +339,56 @@ extension SyncEngine {
     }
 
     /// The space's history retention as a cutoff: only a value this device accepted from the space or set itself,
-    /// never a default from before the setting arrived or a value it refused (spec 5.6). Nil keeps everything.
+    /// never a default from before the setting arrived or a value it refused (spec 5.6), nor one nobody chose (stamp 0): a
+    /// server that hides the real one from a new device could have that default delete history everywhere. Nil keeps
+    /// everything.
     func spaceRetentionCutoff(now: Date = Date()) -> Int64? {
         guard let record = state.records[SyncSpaceState.key(Self.settings, settingID("privacy.historyRetentionDays"))],
-              !record.deleted, !record.held, let days = record.payload?["value"]?.int, (1...3650).contains(days) else { return nil }
+              !record.deleted, !record.held, let stamp = SyncClock.Stamp(record.changed), stamp.millis > 0, let days = record.payload?["value"]?.int, (1...3650).contains(days) else { return nil }
         return Self.seconds(now) - days * 86_400
+    }
+
+    /// Commands to clear history, and a shorter history limit, that are older than this device's first sync but weren't in its
+    /// summary: a server may have held them back until the user agreed (0.1.2 scan, F269). Nil if they remove nothing here.
+    func lateHistoryRemoval(_ records: [Opened], from history: [HistoryRecord], answered: Set<String>, now: Date = Date()) -> SyncLateRemoval? {
+        guard let joined = state.joined else { return nil }
+        let clearID = historyClearID, retentionID = settingID("privacy.historyRetentionDays")
+        var stamps: Set<String> = [], clears: [SyncHistoryState.Clear] = [], cutoff = Int64.min
+        for record in records where record.envelope.space == space && record.envelope.collection == Self.settings && !record.envelope.deleted {
+            let id = record.envelope.id
+            guard id == clearID || id == retentionID, let fields = record.payload?.object, let changed = fields["changed"]?.string,
+                  let made = SyncClock.Stamp(changed), made.millis <= joined, !answered.contains(changed),
+                  state.records[SyncSpaceState.key(Self.settings, id)].map({
+                      $0.changed < changed || SyncClock.isTooFarAhead($0.changed, now: Self.seconds(now) * 1000)
+                  }) ?? true else { continue }
+            if id == clearID, let clear = Self.historyClear(fields, changed: changed) {
+                clears.append(clear)
+                stamps.insert(changed)
+            } else if id == retentionID, let days = fields["value"]?.int, (1...3650).contains(days) {
+                cutoff = max(cutoff, Self.seconds(now) - days * 86_400)
+                stamps.insert(changed)
+            }
+        }
+        guard !stamps.isEmpty else { return nil }
+        let ids = history.filter { visit in
+            let seconds = Self.seconds(visit.visited)
+            return seconds < cutoff || clears.contains { $0.contains(seconds) }
+        }.map(\.id)
+        return ids.isEmpty ? nil : SyncLateRemoval(stamps: stamps, ids: Set(ids))
     }
 
     static func historyClear(_ fields: [String: JSONValue], changed: String) -> SyncHistoryState.Clear? {
         guard let after = fields["after"]?.string.flatMap(parseDate), let before = fields["before"]?.string.flatMap(parseDate),
               after <= before else { return nil }
-        return SyncHistoryState.Clear(after: seconds(after), before: Int64(before.timeIntervalSince1970.rounded(.up)), changed: changed)
+        let clear = SyncHistoryState.Clear(after: seconds(after), before: seconds(before, .up), changed: changed)
+        return clear.isPossible ? clear : nil
     }
 
     /// Local visits not yet on the server, oldest first.
     func pendingVisits(_ visits: [HistoryRecord], cutoff: Int64?) -> [HistoryRecord] {
         let history = historyState
         return visits.filter { visit in
-            historyState.known[visit.id] == nil && !historyState.deletions.contains(visit.id) && Self.validURL(visit.url)
+            history.known[visit.id] == nil && !history.deletions.contains(visit.id) && history.deleted[visit.id] == nil && Self.validURL(visit.url)
                 && cutoff.map { Self.seconds(visit.visited) >= $0 } ?? true
         }
     }
@@ -259,13 +398,13 @@ extension SyncEngine {
         visits.map { visit in
             let changed = now.map { state.clock.tick(now: $0) } ?? state.clock.tick()
             return (visit.id, Self.seconds(visit.visited),
-                    .object(["v": .int(1), "changed": .string(changed), "url": .string(visit.url),
+                    .object(["v": .int(Int64(keys.version)), "changed": .string(changed), "url": .string(visit.url),
                              "title": .string(String(visit.title.prefix(4096))), "visited": .string(Self.isoDate(visit.visited))]))
         }
     }
 
-    mutating func visitsUploaded(_ visits: [(id: UUID, visited: Int64)]) {
-        for visit in visits { historyState.known[visit.id] = visit.visited }
+    mutating func visitsUploaded(_ visits: [(id: UUID, visited: Int64, digest: Data)]) {
+        for visit in visits { historyState.known[visit.id] = .init(seconds: visit.visited, digest: visit.digest) }
     }
 
     /// Visits deleted here and waiting to be sent, in a fixed order.
@@ -276,12 +415,17 @@ extension SyncEngine {
     /// Tombstones for visits deleted here (spec 5.1), each with its stamp; sealed by `seal`.
     mutating func historyTombstones(_ ids: [UUID], now: Int64? = nil) -> [(collection: String, id: String, payload: JSONValue)] {
         ids.map { id in
-            (Self.history, id.uuidString.lowercased(), Self.tombstone(now.map { state.clock.tick(now: $0) } ?? state.clock.tick()))
+            (Self.history, id.uuidString.lowercased(), Self.tombstone(now.map { state.clock.tick(now: $0) } ?? state.clock.tick(), version: keys.version))
         }
     }
 
     mutating func historyDeletionsSent(_ envelopes: [SyncAPI.Envelope]) {
-        for envelope in envelopes { if let id = UUID(uuidString: envelope.id) { historyState.deletions.remove(id) } }
+        let now = Self.seconds(Date())
+        for envelope in envelopes {
+            guard let id = UUID(uuidString: envelope.id) else { continue }
+            historyState.deletions.remove(id)
+            historyState.rememberDeleted(id, at: now)
+        }
     }
 
     /// Merges visits, oldest first, into a list already in that order.
@@ -331,23 +475,30 @@ extension SyncEngine {
         (1...32).contains(text.utf8.count) && text.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
     }
 
+    /// Other devices' tabs records, the latest written first, at most `maxRemoteDevices`.
+    func remoteTabs() -> [SyncRecordState] {
+        let own = tabsID
+        let records = state.records.values.filter { $0.collection == Self.tabs && !$0.deleted && $0.id != own }
+        return Array(records.sorted { $0.changed == $1.changed ? $0.id < $1.id : $0.changed > $1.changed }.prefix(Self.maxRemoteDevices))
+    }
+
     /// Other devices' open tabs, each checked as untrusted (spec 5.7): http(s) addresses only, short titles, at most
     /// 1000 tabs a device. Devices with nothing to show are left out.
     func otherDevices() -> [SyncRemoteDevice] {
-        let own = tabsID
-        var devices: [SyncRemoteDevice] = []
-        for record in state.records.values where record.collection == Self.tabs && !record.deleted && record.id != own {
+        var devices: [SyncRemoteDevice] = [], all = 0
+        for record in remoteTabs() {
             guard let fields = record.payload?.object else { continue }
             var windows: [[SyncTab]] = [], total = 0
             for window in (fields["windows"]?.array ?? []).prefix(100) {
                 var tabs: [SyncTab] = []
                 for tab in window["tabs"]?.array ?? [] {
-                    guard total < Self.maxRemoteTabs else { break }
-                    guard let url = tab["url"]?.string, Self.validURL(url) else { continue }
+                    guard total < Self.maxRemoteTabs, all < Self.maxRemoteTabsInAll else { break }
+                    guard let url = tab["url"]?.string.flatMap(Self.receivedURL) else { continue }
                     tabs.append(SyncTab(title: Self.cleanText(tab["title"]?.string, max: 256) ?? url, url: url,
                                         pinned: tab["pinned"]?.bool ?? false,
                                         lastUsed: tab["lastUsed"]?.string.flatMap(Self.parseDate) ?? Date(timeIntervalSince1970: 0)))
                     total += 1
+                    all += 1
                 }
                 if !tabs.isEmpty { windows.append(tabs) }
             }
@@ -368,12 +519,12 @@ extension SyncEngine {
         let id = tabsID(for: device)
         let key = SyncSpaceState.key(Self.tabs, id)
         guard id != tabsID, let record = state.records[key], !record.deleted else { return }
-        state.records[key] = SyncRecordState(collection: Self.tabs, id: id, changed: state.clock.tick(), deleted: true, dirty: true)
+        state.records[key] = SyncRecordState(collection: Self.tabs, id: id, changed: state.clock.tick(), deleted: true, dirty: true, key: device)
     }
 
     /// This device's own tabs record, deleted, for when sync is turned off.
     mutating func ownTabsDeletion() -> SyncAPI.Envelope? {
-        Self.seal([(Self.tabs, tabsID, Self.tombstone(state.clock.tick()))], space: space, keys: keys, maxRecordBytes: .max).first
+        Self.seal([(Self.tabs, tabsID, Self.tombstone(state.clock.tick(), version: keys.version, key: state.clock.device))], space: space, keys: keys, maxRecordBytes: .max).first
     }
 
     // MARK: Addresses
@@ -402,8 +553,8 @@ extension SyncEngine {
         return card.isEmpty ? nil : card
     }
 
-    /// Address payloads are kept sealed in the state file, with a key from the space's keys in the Keychain, so saved
-    /// addresses stay encrypted at rest (spec 5.9). The key comes from `idKey`, which key rotation leaves alone.
+    /// Address payloads are kept sealed in the state file, with a key kept in the Keychain, so saved addresses stay
+    /// encrypted at rest (spec 5.9).
     private func diskAAD(_ record: SyncRecordState) -> Data {
         SyncCrypto.recordAAD(space: space, collection: record.collection, id: record.id) + Data("|local".utf8)
     }
@@ -420,14 +571,15 @@ extension SyncEngine {
 
     /// Opens what `diskState` sealed (with the data key, in files from before key rotation). A payload that can't be
     /// opened is dropped (the record is sent again from the local card if it changes).
-    mutating func openDiskState() {
-        let localKey = keys.localKey
+    mutating func openDiskState(oldIDKeys: [Data] = []) {
         for (key, record) in state.records {
             guard let sealed = record.sealed else { continue }
             state.records[key]?.sealed = nil
             guard sealed.count >= 28 else { continue }
             let box = SyncCrypto.Sealed(nonce: sealed.prefix(12), ciphertext: sealed.dropFirst(12))
-            guard let plaintext = (try? SyncCrypto.open(box, key: localKey, aad: diskAAD(record))) ?? (try? keys.open(box, aad: diskAAD(record))),
+            let aad = diskAAD(record), candidates = [keys.localKey, keys.localKey1]
+                + oldIDKeys.map { SyncSpaceKeys(dataKey: Data(), idKey: $0).localKey1 } + keys.everyKey
+            guard let plaintext = candidates.lazy.compactMap({ try? SyncCrypto.open(box, key: $0, aad: aad) }).first,
                   let payload = try? JSONValue.decode(plaintext) else { continue }
             state.records[key]?.payload = payload
         }
@@ -478,10 +630,21 @@ extension SyncEngine {
         return url
     }
 
-    static func extensionContent(_ item: SyncExtension) -> [String: JSONValue] {
+    /// The most permissions a record lists, and the longest (section 5.10).
+    static let maxPermissions = 500, maxPermissionLength = 1024, maxPermissionsLength = 65_536
+
+    static func validPermissions(_ list: [String]) -> Bool {
+        list.count <= maxPermissions && list.allSatisfy { !$0.isEmpty && $0.count <= maxPermissionLength }
+            && list.reduce(0) { $0 + $1.count } <= maxPermissionsLength
+    }
+
+    static func extensionContent(_ item: SyncExtension, permissions: Bool = false) -> [String: JSONValue] {
         var content: [String: JSONValue] = ["kind": .string(item.kind.rawValue), "id": .string(item.id),
                                             "name": .string(cleanText(item.name, max: 200) ?? item.id), "enabled": .bool(item.enabled)]
         if item.kind == .safari, let link = appStoreURL(item.appStore) { content["appStore"] = .string(link.absoluteString) }
+        if permissions, item.kind == .firefox, let list = item.permissions, validPermissions(list) {
+            content["permissions"] = .array(list.sorted().map(JSONValue.string))
+        }
         return content
     }
 
@@ -495,9 +658,17 @@ extension SyncEngine {
               let id = fields["id"]?.string, let rawName = fields["name"]?.string, rawName.count <= 200,
               let name = Self.cleanText(rawName, max: 200) else { return nil }
         let item = SyncExtension(kind: kind, id: id, name: name, enabled: fields["enabled"]?.bool ?? true,
-                                 appStore: kind == .safari ? Self.appStoreURL(fields["appStore"]?.string)?.absoluteString : nil)
+                                 appStore: kind == .safari ? Self.appStoreURL(fields["appStore"]?.string)?.absoluteString : nil,
+                                 // Installed by itself only when the record says it is turned on.
+                                 permissions: kind == .firefox && fields["enabled"]?.bool != nil ? Self.receivedPermissions(fields["permissions"]) : nil)
         guard Self.validExtension(item), extensionID(item) == record.id else { return nil }
         return item
+    }
+
+    private static func receivedPermissions(_ value: JSONValue?) -> [String]? {
+        guard let list = value?.array, list.count <= maxPermissions else { return nil }
+        let texts = list.compactMap(\.string)
+        return texts.count == list.count && validPermissions(texts) ? texts : nil
     }
 
     /// Extensions turned on elsewhere that this device doesn't have (or hasn't turned on), minus ones dismissed here.
@@ -505,17 +676,19 @@ extension SyncEngine {
         guard let installed else { return [] }
         let have = Set(installed.map(\.naturalKey))
         let dismissed = Set(state.dismissedExtensions ?? [])
-        return state.records.values.filter { $0.collection == Self.extensions && !$0.deleted && !dismissed.contains($0.id) }
+        return state.records.values.filter { $0.collection == Self.extensions && !$0.deleted && !dismissed.contains($0.id) && !dismissed.contains($0.key ?? "") }
             .compactMap { record -> SyncExtensionSuggestion? in
                 guard let item = receivedExtension(record), item.enabled, !have.contains(item.naturalKey) else { return nil }
                 return SyncExtensionSuggestion(id: record.id, kind: item.kind, extensionID: item.id, name: item.name,
-                                               appStore: item.appStore.flatMap(Self.appStoreURL))
+                                               appStore: item.appStore.flatMap(Self.appStoreURL), permissions: item.permissions)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     mutating func dismissSuggestion(_ id: String) {
         var dismissed = state.dismissedExtensions ?? []
+        // By natural key where it is known, so a key rotation doesn't bring it back.
+        let id = state.records[SyncSpaceState.key(Self.extensions, id)]?.key ?? id
         if !dismissed.contains(id) { dismissed.append(id) }
         state.dismissedExtensions = dismissed
     }
@@ -527,15 +700,27 @@ extension SyncEngine {
     struct Opened: Sendable {
         var envelope: SyncAPI.Envelope
         var payload: JSONValue?
+        /// The start of the payload's SHA-256; nil when it didn't open.
+        var digest: Data?
+        /// Version 2, during a rotation: sealed with an older key, so it waits for step 2 (section 3.3).
+        var waiting = false
+        /// The natural key its id comes from, once `accept` has checked it.
+        var key: String?
+
+        /// Holds nothing (section 3.5): never a deletion of an item.
+        var isVoid: Bool { payload?["void"]?.bool == true && payload?["deleted"]?.bool == true && envelope.deleted }
     }
 
     static func open(_ envelopes: [SyncAPI.Envelope], space: String, keys: SyncSpaceKeys) -> [Opened] {
         envelopes.map { envelope in
-            guard envelope.space == space, let nonce = envelope.nonce, let ciphertext = envelope.ciphertext,
-                  let plaintext = try? keys.open(.init(nonce: nonce, ciphertext: ciphertext),
-                                                 aad: SyncCrypto.recordAAD(space: space, collection: envelope.collection, id: envelope.id)),
-                  let payload = try? JSONValue.decode(plaintext) else { return Opened(envelope: envelope, payload: nil) }
-            return Opened(envelope: envelope, payload: payload)
+            guard envelope.space == space, let nonce = envelope.nonce, let ciphertext = envelope.ciphertext else { return Opened(envelope: envelope) }
+            let box = SyncCrypto.Sealed(nonce: nonce, ciphertext: ciphertext)
+            let aad = SyncCrypto.recordAAD(space: space, collection: envelope.collection, id: envelope.id)
+            guard let plaintext = try? keys.open(box, aad: aad), let payload = try? JSONValue.decode(plaintext) else {
+                let waiting = keys.version == 2 && keys.dataKeyNext != nil && keys.everyKey.contains { (try? SyncCrypto.open(box, key: $0, aad: aad)) != nil }
+                return Opened(envelope: envelope, waiting: waiting)
+            }
+            return Opened(envelope: envelope, payload: payload, digest: SyncCrypto.shortDigest(plaintext))
         }
     }
 
@@ -550,36 +735,5 @@ extension SyncEngine {
             return SyncAPI.Envelope(space: space, collection: record.collection, id: record.id, nonce: sealed.nonce,
                                     ciphertext: sealed.ciphertext, deleted: record.payload["deleted"]?.bool == true)
         }
-    }
-
-    /// Key rotation, step 2 (spec 3.5): each record that doesn't open with the space's `dataKeyNext` but does with
-    /// another of its keys, sealed again unchanged with `dataKeyNext` and sent on condition nobody has written it
-    /// since it was read. Records already under the new key, and damaged ones, are left out, and so are ones larger
-    /// than the server now takes (`tooLarge` counts them; they can't be sent again, and are logged).
-    static func reseal(_ envelopes: [SyncAPI.Envelope], space: String, keys: SyncSpaceKeys,
-                       maxRecordBytes: Int) -> (envelopes: [SyncAPI.Envelope], tooLarge: Int) {
-        guard let next = keys.dataKeyNext else { return ([], 0) }
-        var tooLarge = 0
-        let others = keys.openingKeys.filter { $0 != next }
-        let out: [SyncAPI.Envelope] = envelopes.compactMap { envelope in
-            guard envelope.space == space, let nonce = envelope.nonce, let ciphertext = envelope.ciphertext, let cursor = envelope.cursor else {
-                return nil
-            }
-            let aad = SyncCrypto.recordAAD(space: space, collection: envelope.collection, id: envelope.id)
-            let box = SyncCrypto.Sealed(nonce: nonce, ciphertext: ciphertext)
-            if (try? SyncCrypto.open(box, key: next, aad: aad)) != nil { return nil }
-            guard let plaintext = others.lazy.compactMap({ try? SyncCrypto.open(box, key: $0, aad: aad) }).first,
-                  let again = try? SyncCrypto.seal(plaintext, key: next, aad: aad) else { return nil }
-            guard again.ciphertext.count <= maxRecordBytes else {
-                tooLarge += 1
-                return nil
-            }
-            var out = SyncAPI.Envelope(space: space, collection: envelope.collection, id: envelope.id, nonce: again.nonce,
-                                       ciphertext: again.ciphertext,
-                                       deleted: (try? JSONValue.decode(plaintext))?["deleted"]?.bool == true)
-            out.ifCursor = cursor
-            return out
-        }
-        return (out, tooLarge)
     }
 }

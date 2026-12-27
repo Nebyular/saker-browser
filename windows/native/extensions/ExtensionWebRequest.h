@@ -14,7 +14,7 @@ struct ExtensionPendingRequest {Ref page;int tabId;};
 static std::unordered_map<uint64_t,ExtensionPendingRequest> extensionPendingRequests;
 static bool requestInterestsEnabled=false;
 static void postRequestCancelled(uint64_t task,const ExtensionPendingRequest& request){
-    postJson("FluentExtensions.RequestInterceptCancelled","{\"taskId\":"+quote(std::to_string(task))+",\"processId\":"+quote(processToken)+",\"tabId\":"+std::to_string(request.tabId)+"}");
+    postJson("FluentExtensions.RequestInterceptCancelled","{\"taskId\":"+quote(std::to_string(task))+",\"processId\":"+quote(processToken())+",\"tabId\":"+std::to_string(request.tabId)+"}");
 }
 static void requestTaskCancelled(uint64_t task,uint32_t,const void*){
     auto found=extensionPendingRequests.find(task);if(found==extensionPendingRequests.end())return;
@@ -30,12 +30,12 @@ static void requestTaskStarted(Ref page,Ref frame,uint64_t task,uint64_t nativeR
         CreationParser parsed(text);auto url=optionalText(parsed.context,parsed.root,"url");
         if(url.rfind("http://",0)!=0 && url.rfind("https://",0)!=0){requestComplete(task,false,nullptr,nullptr);return;}
         const auto tab=userTabs.at(page);extensionPendingRequests.emplace(task,ExtensionPendingRequest{page,tab.tabId});
-        if(requestSetAlias){auto alias=WKStringCreateWithUTF8CString((processToken+":"+std::to_string(nativeRequest)).c_str());requestSetAlias(nativeRequest,alias);WKRelease(alias);}
+        if(requestSetAlias){auto alias=WKStringCreateWithUTF8CString((processToken()+":"+std::to_string(nativeRequest)).c_str());requestSetAlias(nativeRequest,alias);WKRelease(alias);}
         // The initial-main exception is joined to the UI's actual native frame;
         // a browser frame number or a blank display URL cannot grant it alone.
         auto nativeFrame=optionalText(parsed.context,parsed.root,"nativeFrameId");
         if(nativeFrame.empty() || nativeFrame.size()>20 || nativeFrame.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Missing native request frame identity");
-        postJson("FluentExtensions.RequestIntercept","{\"taskId\":"+quote(std::to_string(task))+",\"processId\":"+quote(processToken)+",\"tabId\":"+std::to_string(tab.tabId)+",\"windowId\":"+std::to_string(tab.windowId)+",\"nativeFrameId\":"+quote(nativeFrame)+",\"browserFrameId\":"+std::to_string(frameNumber(page,frame))+",\"parentFrameId\":"+std::to_string(parentId)+",\"metadata\":"+text+"}");
+        postJson("FluentExtensions.RequestIntercept","{\"taskId\":"+quote(std::to_string(task))+",\"processId\":"+quote(processToken())+",\"tabId\":"+std::to_string(tab.tabId)+",\"windowId\":"+std::to_string(tab.windowId)+",\"nativeFrameId\":"+quote(nativeFrame)+",\"browserFrameId\":"+std::to_string(frameNumber(page,frame))+",\"parentFrameId\":"+std::to_string(parentId)+",\"metadata\":"+text+"}");
     }catch(...){extensionPendingRequests.erase(task);if(requestComplete)requestComplete(task,true,nullptr,nullptr);}
 }
 static void setRequestInterests(bool enabled){
@@ -64,7 +64,7 @@ static bool requestContextMessage(const std::string& message,Ref data){
 }
 static bool requestPageMessage(Ref page,const std::string& message,Ref data){
     if(message!="FluentExtensions.CompleteRequest")return false;
-    CreationParser parser(wkText(data));if(optionalText(parser.context,parser.root,"processId")!=processToken)return true;
+    CreationParser parser(wkText(data));if(optionalText(parser.context,parser.root,"processId")!=processToken())return true;
     const auto taskText=optionalText(parser.context,parser.root,"taskId");size_t used=0;auto task=std::stoull(taskText,&used);if(!task || used!=taskText.size() || std::to_string(task)!=taskText)throw std::runtime_error("Invalid native request identity");
     auto found=extensionPendingRequests.find(task);if(found==extensionPendingRequests.end() || found->second.page!=page)return true;
     auto cancellation=property(parser.context,parser.root,"cancel");if(JSValueGetType(parser.context,cancellation)!=2)throw std::runtime_error("Invalid native request decision");

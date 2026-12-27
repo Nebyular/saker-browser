@@ -38,7 +38,7 @@ struct AutofillAndDownloadTests {
         let account = "saker-test-\(UUID().uuidString)"
         defer {
             try? FileManager.default.removeItem(at: folder)
-            SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "io.github.nebyular.saker.addresses",
+            SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: (Bundle.main.bundleIdentifier ?? "") + ".addresses",
                            kSecAttrAccount: account] as CFDictionary)
         }
         let book = AddressBook(directory: folder, keychainAccount: account)
@@ -59,6 +59,14 @@ struct AutofillAndDownloadTests {
         other.open()
         #expect(other.cards.isEmpty && other.problem != nil)
         #expect(try Data(contentsOf: folder.appendingPathComponent("addresses.sealed")) == stored)
+        // Nor when the disk refuses to read it: that isn't the same as having none.
+        let file = folder.appendingPathComponent("addresses.sealed").path
+        chmod(file, 0)
+        let unread = AddressBook(directory: folder, keychainAccount: account)
+        unread.save(card)
+        chmod(file, 0o600)
+        #expect(unread.problem != nil)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: file)) == stored)
     }
 
     @Test func downloadsStayQuarantinedAndRecordWhereTheyCameFrom() throws {
