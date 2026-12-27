@@ -12,6 +12,13 @@ internal sealed record InterfacePreferences
     public bool AutoplaySound {get;init;}
     // 0 is never.
     public int SleepTabsAfterMinutes {get;init;}=60;
+    // These with what a dialog that showed `before` changed to `after`. The rest may have changed meanwhile, and stays.
+    internal InterfacePreferences Edited(InterfacePreferences before,InterfacePreferences after)=>new(){
+        ShowBookmarksButton=after.ShowBookmarksButton==before.ShowBookmarksButton?ShowBookmarksButton:after.ShowBookmarksButton,
+        HttpsOnly=after.HttpsOnly==before.HttpsOnly?HttpsOnly:after.HttpsOnly,
+        GlobalPrivacyControl=after.GlobalPrivacyControl==before.GlobalPrivacyControl?GlobalPrivacyControl:after.GlobalPrivacyControl,
+        AutoplaySound=after.AutoplaySound==before.AutoplaySound?AutoplaySound:after.AutoplaySound,
+        SleepTabsAfterMinutes=after.SleepTabsAfterMinutes==before.SleepTabsAfterMinutes?SleepTabsAfterMinutes:after.SleepTabsAfterMinutes};
     internal InterfacePreferences Checked()=>SleepTabsAfterMinutes is >=0 and <=10080?this:this with{SleepTabsAfterMinutes=60};
 
     private static readonly JsonSerializerOptions Options=new(){WriteIndented=true,PropertyNamingPolicy=JsonNamingPolicy.CamelCase};

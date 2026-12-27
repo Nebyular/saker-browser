@@ -214,8 +214,8 @@ features:
     description: Pin tabs so they stay at the start of the tab strip.
     scope: shared
     priority: must
-    windows: {status: done, notes: "Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md)."}
-    macos: {status: done, notes: "Pin and unpin from the tab menu; pinned tabs stay first and are restored with the session (test record 2026-11-29-m5-tabs-and-windows.md)."}
+    windows: {status: done, notes: "Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md). A pinned tab can have a colour; checked in a Windows 11 VM 2026-12-27."}
+    macos: {status: done, notes: "Pin and unpin from the tab menu; pinned tabs stay first and are restored with the session (test record 2026-11-29-m5-tabs-and-windows.md). A pinned tab can have a colour (test record 2026-12-27-sync-v2-tab-groups.md)."}
   - id: tabs.mute
     area: tabs
     title: Mute a tab
@@ -255,8 +255,8 @@ features:
     description: Group tabs under a name and colour, and collapse a group.
     scope: shared
     priority: should
-    windows: {status: planned, notes: "No tab groups in the shell (gap-analysis.md)."}
-    macos: {status: planned}
+    windows: {status: partial, notes: "Name, any colour, collapse, drag and restore after a restart; checked in a Windows 11 VM 2026-12-27. Not checked: private windows, dark and high contrast, Narrator."}
+    macos: {status: done, notes: "Name, any colour, collapse, drag and restore after a restart (test record 2026-12-27-sync-v2-tab-groups.md)."}
 
   # ---------------------------------------------------------------- Browsing data
   - id: data.history
@@ -1300,8 +1300,8 @@ features:
     description: Sync bookmarks, history, open tabs and settings between devices, encrypted so only you can read them.
     scope: shared
     priority: later
-    windows: {status: planned, notes: "Feasibility project (functionality-backlog.md O08); extension storage.sync is local only (gap-analysis.md)."}
-    macos: {status: partial, notes: "Through a self-hosted Saker Sync Server (the saker-sync-server project). Favourites, Reading List, history, open tabs (Tabs on Other Devices), saved addresses, profile name and colour, settings, and the extension list (offered on other Macs, never installed on its own) sync. Checked on two Macs 2026-12-14 (test records 2026-12-14-sync-two-macs and 2026-12-14-sync-s5). Security review 2026-12-16; its fixes (authenticated deletions, key rotation on device removal and passphrase change, key-parameter floor, passphrase strength minimum) checked on two Macs 2026-12-19 (test record 2026-12-19-sync-security). No Windows client yet."}
+    windows: {status: partial, notes: "Protocol version 2 through a self-hosted Saker Sync Server 0.1.1: favourites, Reading List, history, saved addresses, pinned tabs, tab groups, open tabs, extensions and five settings. Checked in a Windows 11 VM 2026-12-27. Profile colour and custom search engines do not sync."}
+    macos: {status: partial, notes: "Through a self-hosted Saker Sync Server (the saker-sync-server project). Favourites, Reading List, history, open tabs (Tabs on Other Devices), saved addresses, profile name and colour, settings, pinned tabs, tab groups and the extension list sync. Add-ons from addons.mozilla.org install on the other devices with the permissions already allowed (protocol version 2, test record 2026-12-27-sync-v2-tab-groups.md). Checked on two Macs 2026-12-14 (test records 2026-12-14-sync-two-macs and 2026-12-14-sync-s5). Security review 2026-12-16; its fixes (authenticated deletions, key rotation on device removal and passphrase change, key-parameter floor, passphrase strength minimum) checked on two Macs 2026-12-19 (test record 2026-12-19-sync-security)."}
     differences: Sync goes through a Saker Sync Server the user runs (Docker or a Windows service); there is no Saker-hosted service.
     privacy: Keys stay on the user's devices; the server stores ciphertext only.
   - id: sync.cross-platform
@@ -1310,8 +1310,8 @@ features:
     description: The same sync account works on both platforms.
     scope: shared
     priority: later
-    windows: {status: planned}
-    macos: {status: planned}
+    windows: {status: partial, notes: "One account on both; pins, groups, favourites and closed tabs arrived within seconds on 2026-12-27. Extensions from another device not checked yet."}
+    macos: {status: partial, notes: "As on Windows (test record 2026-12-27-sync-v2-tab-groups.md)."}
     depends_on: [sync.e2ee]
 
   # ---------------------------------------------------------------- Languages

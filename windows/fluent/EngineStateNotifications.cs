@@ -67,7 +67,8 @@ internal sealed partial class WebKitHost
                 if(tab.TitleNeedsRefresh && tab.DeferredRestoreUrl==null && !Unretired(tab)) {
                     tab.TitleNeedsRefresh=false;TitleReadCount++;
                     var title=WK.TakeString(WK.WKPageCopyTitle(tab.Page));
-                    if(title=="")title=Fallback(tab.Committed);
+                    // Before a first page, or when it can't be loaded: the title the tab was saved with, or its address.
+                    if(title=="")title=tab.Committed!=""?Fallback(tab.Committed):tab.Title is "" or "New tab"?Fallback(RecoverableUrl(tab)):tab.Title;
                     if(title!=tab.Title) {
                         tab.Title=title;Log.Write("Page title updated tab="+tab.Id);
                         Log.Write("Native parent "+NativeWindow.Describe(window));

@@ -60,7 +60,7 @@ public sealed partial class MainWindow : IExtensionOwnedTabBrowser
     private ExtensionBrowserTab OwnedExtensionTabSnapshot(OwnedExtensionTab owned)
     {
         var tab=owned.Tab;var url=tab.Committed!=""?tab.Committed:tab.Pending!=""?tab.Pending:owned.Properties.Url;
-        return new(tab.ExtensionTabId,1,BrowserTabs.TabItems.IndexOf(owned.Item),ReferenceEquals(BrowserTabs.SelectedItem,owned.Item),false,tab.AudioMuted,host?.IsAudioPlaying(tab)==true,false,tab.Loading?"loading":"complete",url,tab.Title,null);
+        return new(tab.ExtensionTabId,1,TabIndexOf(owned.Item),ReferenceEquals(BrowserTabs.SelectedItem,owned.Item),false,tab.AudioMuted,host?.IsAudioPlaying(tab)==true,false,tab.Loading?"loading":"complete",url,tab.Title,null);
     }
     ExtensionBrowserTab IExtensionOwnedTabBrowser.CreateOwnedTab(ExtensionOwnedTabCreate properties,Action<bool> retiring)
     {
@@ -73,7 +73,7 @@ public sealed partial class MainWindow : IExtensionOwnedTabBrowser
             // before touching XAML or creating a view, must acknowledge its
             // retirement so there is no unobservable inert quota entry.
             RequireExtensionTabMutation(properties.Active);
-            if(properties.TabId<=0 || ownedExtensionTabs.ContainsKey(properties.TabId) || BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit)throw new InvalidOperationException("The browser cannot create this extension tab.");
+            if(properties.TabId<=0 || ownedExtensionTabs.ContainsKey(properties.TabId) || TabCount>=DeferredSessionTab.Limit)throw new InvalidOperationException("The browser cannot create this extension tab.");
             previous=BrowserTabs.SelectedItem;active=properties.Active || previous==null;
             switchingTab=true;selecting=true;
             // Runtime has already reserved the logical ID and registered its
@@ -160,11 +160,11 @@ public sealed partial class MainWindow : IExtensionOwnedTabBrowser
         var previousSelecting=selecting;selecting=true;
         try{
             BrowserTabs.TabItems.Remove(owned.Item);items.Remove(tab);host?.CloseExtensionPage(tab);
-            if(selected && BrowserTabs.TabItems.Count>0)BrowserTabs.SelectedIndex=Math.Clamp(index,0,BrowserTabs.TabItems.Count-1);
+            if(selected && TabCount>0)SelectNearTab(index);
         }finally{selecting=previousSelecting;}
         NotifyExtensionTabClosed(id);SaveSessionSnapshot();
         if(closing)return;
-        if(BrowserTabs.TabItems.Count==0){windowCloseRequested=true;DispatcherQueue.TryEnqueue(ContinueWindowClose);return;}
+        if(TabCount==0){windowCloseRequested=true;DispatcherQueue.TryEnqueue(ContinueWindowClose);return;}
         if(!windowCloseRequested && bulkCloseReturnTab==null){if(selected)ApplySelectedLogicalTab();else if(SelectedTab is {} remaining)RefreshChrome(remaining);}
         if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);
         else if(bulkCloseReturnTab!=null)DispatcherQueue.TryEnqueue(ContinueBulkClose);

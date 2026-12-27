@@ -30,7 +30,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | Area | Features | Windows ✅ | Windows 🟡 | Windows 🗓️ | macOS ✅ | macOS 🟡 | macOS 🗓️ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [Browsing core](#browsing-core) | 18 | 16 | 1 | 1 | 16 | 2 | 0 |
-| [Tabs](#tabs) | 8 | 6 | 1 | 1 | 6 | 1 | 1 |
+| [Tabs](#tabs) | 8 | 6 | 2 | 0 | 7 | 1 | 0 |
 | [Browsing data](#browsing-data) | 5 | 3 | 1 | 1 | 4 | 1 | 0 |
 | [Import from other browsers](#import-from-other-browsers) | 33 | 0 | 20 | 9 | 0 | 11 | 19 |
 | [Passwords and autofill](#passwords-and-autofill) | 6 | 0 | 3 | 1 | 0 | 4 | 1 |
@@ -44,7 +44,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Web platform](#web-platform) | 20 | 3 | 6 | 9 | 8 | 6 | 4 |
 | [Operating system integration](#operating-system-integration) | 11 | 0 | 2 | 6 | 3 | 4 | 3 |
 | [Built-in tools](#built-in-tools) | 9 | 1 | 0 | 7 | 2 | 0 | 7 |
-| [Sync](#sync) | 2 | 0 | 0 | 2 | 0 | 1 | 1 |
+| [Sync](#sync) | 2 | 0 | 2 | 0 | 0 | 2 | 0 |
 | [Languages](#languages) | 4 | 0 | 0 | 2 | 1 | 0 | 3 |
 | [Accessibility](#accessibility) | 3 | 0 | 1 | 0 | 2 | 1 | 0 |
 | [Reliability](#reliability) | 5 | 2 | 1 | 1 | 2 | 0 | 2 |
@@ -52,7 +52,7 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | [Distribution](#distribution) | 6 | 2 | 1 | 1 | 2 | 0 | 0 |
 | [Quality targets](#quality-targets) | 6 | 0 | 4 | 0 | 0 | 6 | 0 |
 | [Developer](#developer) | 4 | 2 | 2 | 0 | 3 | 0 | 1 |
-| **Total** | **220** | **49** | **74** | **61** | **78** | **70** | **56** |
+| **Total** | **220** | **49** | **77** | **58** | **79** | **71** | **54** |
 
 ## Browsing core
 
@@ -83,12 +83,12 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 | --- | --- | --- | --- | --- | --- |
 | **Tabs and keyboard shortcuts**<br>Independent tabs with the usual keyboard shortcuts. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Independent tabs and shortcuts (implemented-capabilities.md B03).<br>**macOS:** Tabs with ⌘T, ⌘W, ⌘N, ⌘L, ⌘[ ⌘], ⌃Tab, ⌘1–9; ⌘-click and middle-click open background tabs, ⌘⇧-click a foreground tab (test record 2026-11-28-m1-browser-shell.md). |
 | **Reorder, duplicate, search and close tabs**<br>Drag tabs to reorder, duplicate a tab, search open tabs and close several at once. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Tab reorder, duplicate, search and bulk close (implemented-capabilities.md B04).<br>**macOS:** Drag to reorder, duplicate, search tabs (⇧⌘A), close other tabs and tabs to the right (test record 2026-11-29-m5-tabs-and-windows.md). |
-| **Pinned tabs**<br>Pin tabs so they stay at the start of the tab strip. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md).<br>**macOS:** Pin and unpin from the tab menu; pinned tabs stay first and are restored with the session (test record 2026-11-29-m5-tabs-and-windows.md). |
+| **Pinned tabs**<br>Pin tabs so they stay at the start of the tab strip. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Pin/unpin (implemented-capabilities.md B04, saker-feature-changelog.md). A pinned tab can have a colour; checked in a Windows 11 VM 2026-12-27.<br>**macOS:** Pin and unpin from the tab menu; pinned tabs stay first and are restored with the session (test record 2026-11-29-m5-tabs-and-windows.md). A pinned tab can have a colour (test record 2026-12-27-sync-v2-tab-groups.md). |
 | **Mute a tab**<br>Silence a tab that plays sound. | Shared | ✅ Done | ✅ Done | Should | **Windows:** Audio mute (implemented-capabilities.md B26).<br>**macOS:** Speaker on tabs playing sound, crossed out when muted; mute from the speaker, the tab menu or Window › Mute Tab (⌃⌘M); kept through sleep and restarts and reported to extensions (test record 2026-11-30-m14-tab-mute.md).<br>**Differences:** macOS: the system WebKit has no public mute, so Saker uses WebKit's private page-mute state; a future macOS could remove it. |
 | **Sleeping tabs**<br>Unused tabs are put to sleep to save memory and power, and wake when you return. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Manual sleep, and automatic sleep of tabs unused for a set time (60 minutes by default, 5 with battery saver). Tabs playing media or with unsaved form entries stay awake. An idle tab slept and loaded again when selected (checked 2026-12-25 with a development build in a Windows 11 virtual machine); battery saver not tried.<br>**macOS:** Sleep Tab, and automatic sleeping of background tabs unused for a set time (60 minutes by default); tabs playing media stay awake (test record 2026-11-29-m8-security-and-resilience.md). |
 | **Reopen closed tabs**<br>Bring back recently closed tabs with their back and forward history. | Shared | 🟡 Partial | 🟡 Partial | Must | **Windows:** Works within the window; the list is memory-only and is lost on restart (implemented-capabilities.md B05).<br>**macOS:** ⌘⇧T reopens the last 10 closed tabs of the window with back/forward history; the list is memory-only, as on Windows (test record 2026-11-29-m3-browsing-data.md). |
 | **Session restore**<br>Tabs and windows come back when Saker starts; background tabs load only when selected. | Shared | ✅ Done | ✅ Done | Must | **Windows:** Session metadata and startup restoration with deferred background tabs, tested with 500 tabs (implemented-capabilities.md B21, performance-and-power.md). Form contents are not restored.<br>**macOS:** Windows and tabs come back with back/forward history; background tabs load when selected; can be turned off in Settings (test records 2026-11-29-m3-browsing-data.md, 2026-11-29-m4-settings-and-data.md). Only small sessions tested. Closing the last window keeps its tabs for next time, as on Windows (test record 2026-12-01-m18-measure-privacy-access.md). |
-| **Tab groups**<br>Group tabs under a name and colour, and collapse a group. | Shared | 🗓️ Planned | 🗓️ Planned | Should | **Windows:** No tab groups in the shell (gap-analysis.md). |
+| **Tab groups**<br>Group tabs under a name and colour, and collapse a group. | Shared | 🟡 Partial | ✅ Done | Should | **Windows:** Name, any colour, collapse, drag and restore after a restart; checked in a Windows 11 VM 2026-12-27. Not checked: private windows, dark and high contrast, Narrator.<br>**macOS:** Name, any colour, collapse, drag and restore after a restart (test record 2026-12-27-sync-v2-tab-groups.md). |
 
 ## Browsing data
 
@@ -319,8 +319,8 @@ Labels for issues and pull requests: `platform:windows`, `platform:macos`, `plat
 
 | Feature | Scope | Windows | macOS | Priority | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **End-to-end encrypted sync**<br>Sync bookmarks, history, open tabs and settings between devices, encrypted so only you can read them. | Shared | 🗓️ Planned | 🟡 Partial | Later | **Windows:** Feasibility project (functionality-backlog.md O08); extension storage.sync is local only (gap-analysis.md).<br>**macOS:** Through a self-hosted Saker Sync Server (the saker-sync-server project). Favourites, Reading List, history, open tabs (Tabs on Other Devices), saved addresses, profile name and colour, settings, and the extension list (offered on other Macs, never installed on its own) sync. Checked on two Macs 2026-12-14 (test records 2026-12-14-sync-two-macs and 2026-12-14-sync-s5). Security review 2026-12-16; its fixes (authenticated deletions, key rotation on device removal and passphrase change, key-parameter floor, passphrase strength minimum) checked on two Macs 2026-12-19 (test record 2026-12-19-sync-security). No Windows client yet.<br>**Differences:** Sync goes through a Saker Sync Server the user runs (Docker or a Windows service); there is no Saker-hosted service.<br>**Privacy:** Keys stay on the user's devices; the server stores ciphertext only. |
-| **Sync between Windows and macOS**<br>The same sync account works on both platforms. | Shared | 🗓️ Planned | 🗓️ Planned | Later | **Needs:** End-to-end encrypted sync |
+| **End-to-end encrypted sync**<br>Sync bookmarks, history, open tabs and settings between devices, encrypted so only you can read them. | Shared | 🟡 Partial | 🟡 Partial | Later | **Windows:** Protocol version 2 through a self-hosted Saker Sync Server 0.1.1: favourites, Reading List, history, saved addresses, pinned tabs, tab groups, open tabs, extensions and five settings. Checked in a Windows 11 VM 2026-12-27. Profile colour and custom search engines do not sync.<br>**macOS:** Through a self-hosted Saker Sync Server (the saker-sync-server project). Favourites, Reading List, history, open tabs (Tabs on Other Devices), saved addresses, profile name and colour, settings, pinned tabs, tab groups and the extension list sync. Add-ons from addons.mozilla.org install on the other devices with the permissions already allowed (protocol version 2, test record 2026-12-27-sync-v2-tab-groups.md). Checked on two Macs 2026-12-14 (test records 2026-12-14-sync-two-macs and 2026-12-14-sync-s5). Security review 2026-12-16; its fixes (authenticated deletions, key rotation on device removal and passphrase change, key-parameter floor, passphrase strength minimum) checked on two Macs 2026-12-19 (test record 2026-12-19-sync-security).<br>**Differences:** Sync goes through a Saker Sync Server the user runs (Docker or a Windows service); there is no Saker-hosted service.<br>**Privacy:** Keys stay on the user's devices; the server stores ciphertext only. |
+| **Sync between Windows and macOS**<br>The same sync account works on both platforms. | Shared | 🟡 Partial | 🟡 Partial | Later | **Windows:** One account on both; pins, groups, favourites and closed tabs arrived within seconds on 2026-12-27. Extensions from another device not checked yet.<br>**macOS:** As on Windows (test record 2026-12-27-sync-v2-tab-groups.md).<br>**Needs:** End-to-end encrypted sync |
 
 ## Languages
 

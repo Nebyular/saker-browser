@@ -73,6 +73,7 @@
           <MenuFlyoutItem Text="Bookmarks" KeyboardAcceleratorTextOverride="Ctrl+Shift+B" Click="MenuBookmarks" />
           <MenuFlyoutItem Text="History" KeyboardAcceleratorTextOverride="Ctrl+H" Click="MenuHistory" />
           <MenuFlyoutItem Text="Reading List" Click="MenuReadingList" />
+          <MenuFlyoutItem Text="Tabs on other devices" Click="MenuOtherDevices" />
           <MenuFlyoutItem x:Name="LibraryDownloadsMenuItem" Text="Downloads" KeyboardAcceleratorTextOverride="Ctrl+J" Click="MenuDownloads" />
         </MenuFlyout></Button.Flyout>
       </Button>
@@ -106,6 +107,7 @@
             <MenuFlyoutItem x:Name="BookmarkPageMenuItem" Text="Bookmark this page" KeyboardAcceleratorTextOverride="Ctrl+D" Click="MenuBookmark" />
             <MenuFlyoutItem Text="Bookmarks" KeyboardAcceleratorTextOverride="Ctrl+Shift+B" Click="MenuBookmarks" />
             <MenuFlyoutItem Text="Reading List" Click="MenuReadingList" />
+            <MenuFlyoutItem Text="Tabs on other devices" Click="MenuOtherDevices" />
             <MenuFlyoutItem Text="Imported sessions…" Click="MenuImportedSessions" />
             <MenuFlyoutItem Text="Imported download history…" Click="MenuImportedDownloads" />
             <MenuFlyoutItem x:Name="AddReadingListMenuItem" Text="Add page to Reading List" Click="MenuAddReadingList" />
@@ -149,7 +151,10 @@
         </MenuFlyout></Button.Flyout>
       </Button>
     </Grid>
-    <InfoBar x:Name="ErrorBar" Grid.Row="2" Margin="12,0,12,8" Severity="Error" IsOpen="False" IsClosable="False" Title="Can't open this page"><InfoBar.Content><StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="RetryButton" Content="Retry" Click="RetryClicked" /><Button Content="Edit address" Click="EditAddressClicked" /></StackPanel></InfoBar.Content></InfoBar>
+    <StackPanel Grid.Row="2">
+    <InfoBar x:Name="SyncBar" Margin="12,0,12,8" Severity="Informational" IsOpen="False" Closed="SyncBarClosed"><InfoBar.Content><StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12"><Button x:Name="SyncBarAction" Click="SyncBarActionClicked" /><Button x:Name="SyncBarRemove" Content="Remove" Click="SyncBarRemoveClicked" /></StackPanel></InfoBar.Content></InfoBar>
+    <InfoBar x:Name="ErrorBar" Margin="12,0,12,8" Severity="Error" IsOpen="False" IsClosable="False" Title="Can't open this page"><InfoBar.Content><StackPanel Orientation="Horizontal" Spacing="8"><Button x:Name="RetryButton" Content="Retry" Click="RetryClicked" /><Button Content="Edit address" Click="EditAddressClicked" /></StackPanel></InfoBar.Content></InfoBar>
+    </StackPanel>
     <Grid x:Name="FindPanel" Grid.Row="3" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8" Margin="16,0,16,8" Visibility="Collapsed">
       <TextBox x:Name="FindBox" PlaceholderText="Find in page" AutomationProperties.Name="Find in page" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanging="FindTextChanging" KeyDown="FindKeyDown" MinHeight="36" />
       <TextBlock x:Name="FindStatus" Grid.Column="1" Text="Enter text to find" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />

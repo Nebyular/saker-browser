@@ -10,14 +10,19 @@ public sealed partial class MainWindow
     // Memory-only recovery: bounded native session snapshots own references, never
     // HWNDs. Closing the final window ends this stack; restart recovery is separate.
     private const int ClosedTabLimit=10;
-    private readonly List<(ClosedTabSnapshot Snapshot,int Index)> closedTabs=[];
+    private readonly List<(ClosedTabSnapshot Snapshot,int Index,Guid? Group,string? Colour)> closedTabs=[];
     private bool updatingFind,menuCommandInvoked;
     private static readonly double[] ZoomSteps=[0.5,0.67,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3];
 
-    private void RememberClosedTab(EngineTab tab,int index)
+    private void RememberClosedTab(EngineTab tab,TabViewItem item)
     {
         if(host==null || closing || tab.IsExtensionHost || IsPrivateExtensionResource(tab.Committed) || IsPrivateExtensionResource(tab.Pending))return;
-        closedTabs.Add((host.CaptureClosedTab(tab),index));
+        RememberClosedTab(host.CaptureClosedTab(tab),item);
+    }
+    // Takes the snapshot over. The row must still be in the strip.
+    private void RememberClosedTab(ClosedTabSnapshot snapshot,TabViewItem item)
+    {
+        var share=tabShares.GetValueOrDefault(item);closedTabs.Add((snapshot,TabIndexOf(item),share?.Group,share?.Colour));
         if(closedTabs.Count>ClosedTabLimit){closedTabs[0].Snapshot.Dispose();closedTabs.RemoveAt(0);}
         UpdateCommandState();
     }

@@ -44,6 +44,7 @@
     <Content Include="Assets\Saker.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\Saker.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\SakerAbout.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\SakerUpdates.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('Assets\SakerUpdates.json')" />
     <Content Include="Assets\UpdateHelper\SakerUpdateHelper.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('Assets\UpdateHelper\SakerUpdateHelper.exe')" />
     <Content Include="..\artifacts\extension-adapter\x64\FluentExtensionAdapter.dll" Link="FluentExtensionAdapter.dll" CopyToOutputDirectory="PreserveNewest" />

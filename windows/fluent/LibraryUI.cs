@@ -72,7 +72,7 @@ public sealed partial class MainWindow
         // awaiting a worker and no host/tabs exist. Preserve the saved session.
         if(profile==null || host==null || restoringProfile || SessionTabBatchActive || closing || windowCloseRequested)return;
         var tabs=ResourceAwareSessionTabs();
-        profile.SaveSession(tabs,LogicalSessionSelectedIndex());
+        profile.SaveSession(tabs,LogicalSessionSelectedIndex(),TabGroupInfos());NoteSharedTabs();if(tabSettleOwed)QueueTabSettle();
     }
     private async Task InitializeProfileAsync()
     {
@@ -133,10 +133,11 @@ public sealed partial class MainWindow
         // An explicit browser restart restores ordinary saved tabs once without
         // changing the user's normal startup preference or persisting owned pages.
         var restart=Environment.GetCommandLineArgs().Contains("--restore-session-on-restart",StringComparer.Ordinal);
-        var plan=DeferredSessionTab.Plan(profile?.SavedSession,profile?.Settings.RestoreSession==true || restart,requested);
+        var plan=DeferredSessionTab.Plan(profile?.SavedSession,profile?.Settings.RestoreSession==true || restart,requested,profile!=null && SyncIsSetUp(profile));
         restoringProfile=true;
         try {
             using var batch=BeginSessionTabBatch(preserveSelection:false,saveOnDispose:false);
+            RestoreTabGroups(profile?.SavedSession.Groups);
             foreach(var record in plan.Tabs)AppendDeferredSessionTab(record);
             BrowserTabs.SelectedIndex=plan.SelectedIndex;
         }finally{restoringProfile=false;}
@@ -229,10 +230,10 @@ public sealed partial class MainWindow
     private async void ShowSettings()
     {
         if(profile==null)return;
-        var owner=profile;var settings=owner.Settings;var engines=owner.SearchEngines;var body=Form();
+        var owner=profile;var settings=owner.Settings;var engines=owner.SearchEngines;var shown=interfacePreferences;var body=Form();
         var searchChoices=new[]{"None","Bing","Google","DuckDuckGo","Brave"}.Select(p=>new SearchProviderChoice(p,null,p)).Concat(engines.Records.Select(r=>new SearchProviderChoice("Custom",r.Id,r.Definition.Name+" — "+SearchTemplate.Authority(r.Definition.Template)))).ToArray();
         var search=new ComboBox{Header="Search provider",ItemsSource=searchChoices,SelectedItem=searchChoices.FirstOrDefault(c=>c.Provider==settings.SearchProvider&&c.Id==settings.CustomSearchEngineId),HorizontalAlignment=HorizontalAlignment.Stretch};
-        var manageSearch=new Button{Content="Manage custom search engines…"};bool manageRequested=false,setupRequested=false,profilesRequested=false;
+        var manageSearch=new Button{Content="Manage custom search engines…"};bool manageRequested=false,setupRequested=false,profilesRequested=false,syncRequested=false;
         var restore=new ToggleSwitch{Header="Startup",OnContent="Restore previous tabs",OffContent="Start with a new tab",IsOn=settings.RestoreSession};
         var download=new TextBox{Header="Download folder",Text=settings.DownloadDirectory};
         var keepHistory=new ToggleSwitch{Header="History retention",OnContent="Keep history until I clear it",OffContent="Remove older visits",IsOn=settings.HistoryRetentionDays==0};
@@ -248,7 +249,8 @@ public sealed partial class MainWindow
         body.Children.Add(httpsOnly);body.Children.Add(privacyControl);body.Children.Add(autoplay);body.Children.Add(sleep);
         body.Children.Add(Label("Sleeping tabs free memory and load again when selected. Tabs playing media, or with unsaved form entries, stay awake. With battery saver on, unused tabs sleep after 5 minutes."));
         body.Children.Add(Label("Searches are sent only when submitted. Restore recovers addresses and zoom; unsaved form contents are not restored."));
-        var setup=new Button{Content="Set up browser…"};var profiles=new Button{Content="Profiles…"};
+        var syncSettings=new Button{Content="Sync…"};var setup=new Button{Content="Set up browser…"};var profiles=new Button{Content="Profiles…"};
+        body.Children.Add(syncSettings);body.Children.Add(Label("Keep this profile the same on your other devices, through a Saker Sync Server you run yourself."));
         body.Children.Add(setup);body.Children.Add(profiles);
         body.Children.Add(Label("Revisit setup to choose add-ons and PDF opening behavior, or name and manage your browser profiles."));
         var updateSettingsRefresh=AddSakerUpdateSettings(body);
@@ -260,23 +262,25 @@ public sealed partial class MainWindow
         manageSearch.Click+=(_,_)=>{if(committed)return;manageRequested=true;dialog.Hide();};
         setup.Click+=(_,_)=>{if(committed)return;setupRequested=true;dialog.Hide();};
         profiles.Click+=(_,_)=>{if(committed)return;profilesRequested=true;dialog.Hide();};
+        syncSettings.Click+=(_,_)=>{if(committed)return;syncRequested=true;dialog.Hide();};
         dialog.PrimaryButtonClick+=async(_,args)=>{
             var deferral=args.GetDeferral();
             try {
                 if(!ReferenceEquals(profile,owner) || closing)throw new InvalidOperationException("This profile is no longer available.");
                 if(!committed) {
                     var path=Path.GetFullPath(download.Text);
-                    // The dialog edits one immutable snapshot. A concurrent import
-                    // must not be overwritten by a stale Settings Save.
+                    // Only what the user changed in the dialog is written. What an
+                    // import or Sync changed meanwhile stays.
                     var choice=search.SelectedItem as SearchProviderChoice??throw new InvalidOperationException("Choose a search provider");
-                    owner.UpdateSettings(settings with{SearchProvider=choice.Provider,CustomSearchEngineId=choice.Id,RestoreSession=restore.IsOn,DownloadDirectory=path,HistoryRetentionDays=keepHistory.IsOn?0:(int)retention.Value},settings,engines);
+                    var wanted=settings with{SearchProvider=choice.Provider,CustomSearchEngineId=choice.Id,RestoreSession=restore.IsOn,DownloadDirectory=path,HistoryRetentionDays=keepHistory.IsOn?0:(int)retention.Value};
+                    var now=owner.Settings;owner.UpdateSettings(now.Edited(settings,wanted),now,owner.SearchEngines);
                     committed=true;if(host!=null)host.DownloadDirectory=owner.Settings.DownloadDirectory;
                     search.IsEnabled=manageSearch.IsEnabled=restore.IsEnabled=download.IsEnabled=keepHistory.IsEnabled=retention.IsEnabled=false;
                     dialog.CloseButtonText="Close";
                 }
                 // Publication precedes persistence. A failed write keeps the
                 // applied values; Retry saving only flushes that committed state.
-                await owner.FlushAsync();await SaveInterfacePreferencesAsync(owner,interfacePreferences with{ShowBookmarksButton=starButton.IsOn,HttpsOnly=httpsOnly.IsOn,GlobalPrivacyControl=privacyControl.IsOn,AutoplaySound=autoplay.IsOn,SleepTabsAfterMinutes=sleepChoices[Math.Max(0,sleep.SelectedIndex)]});
+                await owner.FlushAsync();await SaveInterfacePreferencesAsync(owner,interfacePreferences.Edited(shown,shown with{ShowBookmarksButton=starButton.IsOn,HttpsOnly=httpsOnly.IsOn,GlobalPrivacyControl=privacyControl.IsOn,AutoplaySound=autoplay.IsOn,SleepTabsAfterMinutes=sleepChoices[Math.Max(0,sleep.SelectedIndex)]}));
             }
             catch(Exception error){args.Cancel=true;dialog.PrimaryButtonText=committed?"Retry saving":"Save";status.Text=(committed?"Settings were applied, but could not be saved. Retry saving or close and try again later. ":"")+error.Message;}
             finally{deferral.Complete();}
@@ -286,6 +290,7 @@ public sealed partial class MainWindow
         if(!closing && ReferenceEquals(profile,owner)){
             if(setupRequested)ShowFirstLaunchSetup();
             else if(profilesRequested)ShowProfileManager();
+            else if(syncRequested)ShowSyncSettings();
             else if(manageRequested){await ShowSearchEnginesAsync(owner);if(!closing&&ReferenceEquals(profile,owner))ShowSettings();}
         }
     }
@@ -347,7 +352,7 @@ public sealed partial class MainWindow
             if(!closing)StatusText.Text="Selected browsing data cleared. Reload open pages to use the cleared state.";
         }catch(Exception error){if(!closing)StatusText.Text="Some browsing data could not be cleared: "+error.Message;}
     }
-    private void DuplicateTab(){if(SelectedTab is {IsExtensionHost:false} tab && !IsPrivateExtensionResource(tab.Committed)){var url=tab.Committed=="" ? "about:blank" : tab.Committed;AddTab(url,browserFileIntent:host?.BrowserFileIntentSnapshot(tab,url)!=null);}}
+    private void DuplicateTab(){if(SelectedTab is {IsExtensionHost:false} tab && !IsPrivateExtensionResource(tab.Committed)){var url=tab.Committed=="" ? "about:blank" : tab.Committed;AddTab(url,browserFileIntent:host?.BrowserFileIntentSnapshot(tab,url)!=null,group:BrowserTabs.SelectedItem is TabViewItem item?GroupOf(item):null);}}
     private async void ShowTabSearch()
     {
         var query=new TextBox{PlaceholderText="Search open tabs"};var list=new ListView{MaxHeight=360};var body=Form();body.Children.Add(query);body.Children.Add(list);

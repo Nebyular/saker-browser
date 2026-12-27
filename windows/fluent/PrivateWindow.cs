@@ -55,7 +55,7 @@ public sealed partial class MainWindow
     // Commands that read or change a profile do nothing here, so they are not shown.
     private static void HideProfileCommands(IList<Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase> commands)
     {
-        string[] hidden=["Bookmark this page","Bookmarks","Reading List","Imported sessions…","Imported download history…","Add page to Reading List","History","Site information and permissions","Extensions","Password manager…","Saved addresses and contacts…",
+        string[] hidden=["Bookmark this page","Bookmarks","Reading List","Tabs on other devices","Imported sessions…","Imported download history…","Add page to Reading List","History","Site information and permissions","Extensions","Password manager…","Saved addresses and contacts…",
             "Saved form values…","Fill saved form value…","Import browser data…","Profiles…","Set up browser…","Settings","Update Saker…","Report a bug or suggest a feature…","Browsing history","Cookies and website data"];
         foreach(var command in commands)
             if(command is Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem group){

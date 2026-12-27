@@ -115,9 +115,14 @@ public sealed partial class MainWindow
             };
             state.Controls[(state,0,key)]=entry;menu.Items.Add(entry);
         }
-        BrowserItem("duplicate","Duplicate",()=>{if(LogicalSessionTab(state.Item) is {} session)AddTab(session.Url,browserFileIntent:BrowserFileNavigation.IntentFor(session.Url,session.BrowserFileIntentUrl)!=null);},LogicalSessionTab(state.Item)!=null);
+        BrowserItem("duplicate","Duplicate",()=>{if(LogicalSessionTab(state.Item) is {} session)AddTab(session.Url,browserFileIntent:BrowserFileNavigation.IntentFor(session.Url,session.BrowserFileIntentUrl)!=null,group:GroupOf(state.Item));},LogicalSessionTab(state.Item)!=null);
         var pinned=LogicalSessionTab(state.Item)?.Pinned==true;
         BrowserItem("pin",pinned?"Unpin tab":"Pin tab",()=>SetLogicalTabPinned(state.Item,!pinned),CanChangeLogicalTabPinned(state.Item));
+        foreach(var entry in TabGroupMenuItems(state.Item,action=>{
+            if(!state.Closed && CurrentTabContextItem(state)){state.BrowserCommand=action;menuCommandInvoked=true;}
+            menu.Hide();
+        }))menu.Items.Add(entry);
+        menu.Items.Add(new MenuFlyoutSeparator());
         BrowserItem("close","Close",()=>CloseTab(state.Item));
         BrowserItem("others","Close other tabs",()=>BeginBulkClose(state.Item,false));
         BrowserItem("right","Close tabs to the right",()=>BeginBulkClose(state.Item,true));

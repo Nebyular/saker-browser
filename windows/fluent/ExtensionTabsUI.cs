@@ -51,11 +51,11 @@ public sealed partial class MainWindow : IExtensionTabBrowser
     private IReadOnlyList<ExtensionBrowserTab> GetExtensionTabSnapshots()
     {
         RequireExtensionTabThread();
-        return BrowserTabs.TabItems.OfType<TabViewItem>().Select((item,index)=>(item,index)).Where(value=>ExtensionItemId(value.item)>0).Select(value=>ExtensionSnapshot(value.item,value.index)).ToArray();
+        return TabRows().Select((item,index)=>(item,index)).Where(value=>ExtensionItemId(value.item)>0).Select(value=>ExtensionSnapshot(value.item,value.index)).ToArray();
     }
     private ExtensionBrowserTab ExtensionSnapshot(int id)
     {
-        var item=ExtensionItem(id);return ExtensionSnapshot(item,BrowserTabs.TabItems.IndexOf(item));
+        var item=ExtensionItem(id);return ExtensionSnapshot(item,TabIndexOf(item));
     }
     private static void ValidateExtensionTabUrl(string url)
     {
@@ -66,8 +66,8 @@ public sealed partial class MainWindow : IExtensionTabBrowser
     Task<ExtensionBrowserTab> IExtensionTabBrowser.CreateAsync(ExtensionTabCreate properties)
     {
         RequireExtensionTabMutation(properties.Active);ValidateExtensionTabUrl(properties.Url);
-        if(BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit)throw new InvalidOperationException("The session already has 500 tabs.");
-        if(properties.Index is <0 || properties.Index>BrowserTabs.TabItems.Count)throw new ArgumentOutOfRangeException(nameof(properties.Index));
+        if(TabCount>=DeferredSessionTab.Limit)throw new InvalidOperationException("The session already has 500 tabs.");
+        if(properties.Index is <0 || properties.Index>TabCount)throw new ArgumentOutOfRangeException(nameof(properties.Index));
         if(properties.OpenerTabId is {} opener)ExtensionItem(opener);
         var previous=BrowserTabs.SelectedItem;var active=properties.Active || previous==null;
         var tab=host!.CreateDeferredTab();TabViewItem? item=null;
@@ -76,7 +76,7 @@ public sealed partial class MainWindow : IExtensionTabBrowser
         try {
             tab.Pinned=properties.Pinned;tab.ExtensionOpenerTabId=properties.OpenerTabId;
             item=new TabViewItem {Tag=tab,Header=WebKitHost.Fallback(properties.Url),IsClosable=!tab.Pinned};ConfigureTabItem(item,tab);
-            items.Add(tab,item);BrowserTabs.TabItems.Insert(properties.Index??BrowserTabs.TabItems.Count,item);
+            items.Add(tab,item);BrowserTabs.TabItems.Insert(properties.Index is {} index?StripIndex(index):BrowserTabs.TabItems.Count,item);
             if(active){selectionGeneration++;addressOwner=null;BrowserTabs.SelectedItem=item;host.Select(tab);}
             host.Navigate(tab,properties.Url);
             if(!active && previous!=null)BrowserTabs.SelectedItem=previous;
@@ -90,7 +90,7 @@ public sealed partial class MainWindow : IExtensionTabBrowser
             throw;
         }finally{switchingTab=previousSwitch;selecting=previousSelecting;}
         if(active){ApplyTabSelection(tab);if(properties.Url=="about:blank")FocusAddress();}else RefreshDiscardedResourcePlaceholder();
-        SaveSessionSnapshot();PublishExtensionTabState();
+        SettleTabs();SaveSessionSnapshot();PublishExtensionTabState();
         return Task.FromResult(ExtensionSnapshot(tab.ExtensionTabId));
     }
     // Mutating an inactive discarded tab restores its genuine native history
@@ -129,7 +129,7 @@ public sealed partial class MainWindow : IExtensionTabBrowser
             if(properties.Active==true){BrowserTabs.SelectedItem=item;ApplyTabSelection(tab);}
             else if(SelectedTab==tab)RefreshChrome(tab);
         }
-        SaveSessionSnapshot();PublishExtensionTabState();return Task.FromResult(ExtensionSnapshot(id));
+        SettleTabs();SaveSessionSnapshot();PublishExtensionTabState();return Task.FromResult(ExtensionSnapshot(id));
     }
     Task IExtensionTabBrowser.RemoveAsync(int id)
     {
@@ -164,10 +164,13 @@ public sealed partial class MainWindow : IExtensionTabBrowser
         var wasSelecting=selecting;var wasSwitching=switchingTab;selecting=true;switchingTab=true;
         try {
             foreach(var item in moving)BrowserTabs.TabItems.Remove(item);
-            var position=index==-1?BrowserTabs.TabItems.Count:Math.Min(index,BrowserTabs.TabItems.Count);
+            var position=index==-1?BrowserTabs.TabItems.Count:StripIndex(index);
+            // The first tab of a group stays behind its own header.
+            if(moving.Length!=0 && position<BrowserTabs.TabItems.Count && BrowserTabs.TabItems[position] is TabViewItem {Tag:TabGroupHeader header} && header.Id==GroupOf(moving[0]))position++;
             foreach(var item in moving){BrowserTabs.TabItems.Insert(position++,item);extensionMovedTabCandidates.Add(ExtensionItemId(item));}
             if(selected!=null && BrowserTabs.TabItems.Contains(selected))BrowserTabs.SelectedItem=selected;
         }finally{selecting=wasSelecting;switchingTab=wasSwitching;}
+        foreach(var item in moving)SettleMovedTab(item);
         SaveSessionSnapshot();PublishExtensionTabState();
         return Task.FromResult<IReadOnlyList<ExtensionBrowserTab>>(ids.Select(ExtensionSnapshot).ToArray());
     }

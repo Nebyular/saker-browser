@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
@@ -12,8 +13,13 @@ internal sealed record ReadingListRecord(Guid Id,string Title,string Url,bool? I
 internal sealed record ProfileImportReadingList(string Title,string Url,bool? IsRead=null,DateTimeOffset? AddedUtc=null,DateTimeOffset? ModifiedUtc=null,DateTimeOffset? LastReadUtc=null,string Source="Safari HTML");
 // Optional additive metadata defaults to no file authority for older/imported
 // sessions. It is valid only for this exact URL, never for a changed destination.
-internal sealed record SessionTab(string Url,double Zoom=1,string Title="",bool Pinned=false,string? BrowserFileIntentUrl=null);
-internal sealed record SavedSessionRecord(IReadOnlyList<SessionTab> Tabs,int SelectedIndex,DateTimeOffset SavedUtc);
+internal sealed record SessionTab(string Url,double Zoom=1,string Title="",bool Pinned=false,string? BrowserFileIntentUrl=null,[property:JsonConverter(typeof(OptionalTabShare))]SavedTabShare? Shared=null);
+internal sealed record SavedSessionRecord(IReadOnlyList<SessionTab> Tabs,int SelectedIndex,DateTimeOffset SavedUtc,[property:JsonConverter(typeof(OptionalTabGroups))]IReadOnlyList<TabGroupInfo>? Groups=null)
+{
+    internal bool Holds(IEnumerable<SessionTab> tabs,int selected,IReadOnlyList<TabGroupInfo>? groups)=>SelectedIndex==selected && Tabs.SequenceEqual(tabs) && (Groups??[]).SequenceEqual(groups??[]);
+}
+// What Saker Sync reads and changes, taken together. `Revision` changes with any of it.
+internal sealed record ProfileContent(long Revision,IReadOnlyList<BookmarkRecord> Bookmarks,IReadOnlyList<ReadingListRecord> ReadingList,IReadOnlyList<HistoryRecord> History,BrowserSettings Settings,SearchEngineSnapshot SearchEngines);
 internal sealed record BookmarkImportResult(int Imported,int Skipped,int FoldersCreated);
 internal sealed record ProfileImportBookmark(string Title,string Url,string Folder,DateTimeOffset? AddedUtc=null,DateTimeOffset? ModifiedUtc=null);
 internal sealed record ProfileImportVisit(string Url,string Title,DateTimeOffset VisitedUtc);
@@ -49,6 +55,14 @@ internal sealed record BrowserSettings
     public bool RestoreSession {get;init;}=true;
     public string DownloadDirectory {get;init;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
     public int HistoryRetentionDays {get;init;}=90;
+    // These with what a dialog that showed `before` changed to `after`. The rest may have changed meanwhile, and stays.
+    internal BrowserSettings Edited(BrowserSettings before,BrowserSettings after)
+    {
+        bool search=(after.SearchProvider,after.CustomSearchEngineId)!=(before.SearchProvider,before.CustomSearchEngineId);
+        return this with{SearchProvider=search?after.SearchProvider:SearchProvider,CustomSearchEngineId=search?after.CustomSearchEngineId:CustomSearchEngineId,
+            RestoreSession=after.RestoreSession==before.RestoreSession?RestoreSession:after.RestoreSession,DownloadDirectory=after.DownloadDirectory==before.DownloadDirectory?DownloadDirectory:after.DownloadDirectory,
+            HistoryRetentionDays=after.HistoryRetentionDays==before.HistoryRetentionDays?HistoryRetentionDays:after.HistoryRetentionDays};
+    }
 }
 
 // Ordinary-profile application metadata, independent of WebKit's cookie/cache
@@ -84,7 +98,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     private SearchEngineSnapshot searchEngines=new(Array.Empty<CustomSearchEngineRecord>());
     private Dictionary<Guid,long> searchEngineRedactions=[];
     private long clearBackupDownloadsRevision,clearBackupSessionsRevision;
-    private long revision,persistedRevision;
+    private long revision,persistedRevision,contentRevision=1;
     private readonly Dictionary<Guid,long> historyRedactions=[];
     private long clearBackupHistoryRevision;
     private long clearBackupVaultRevision;
@@ -96,6 +110,12 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
     // Raised outside the store lock on the mutating caller's thread. UI consumers
     // must marshal when calling the store from a background task.
     internal event Action? Changed;
+    // The user deleted this visit, or all history (null). Not raised for visits that are only too old.
+    internal event Action<Guid?>? HistoryErased;
+    internal long ContentRevision {get {lock(gate)return contentRevision;}}
+    // Null when nothing changed since `known`.
+    internal ProfileContent? ContentSince(long known){lock(gate)return known==contentRevision?null:Content();}
+    private ProfileContent Content()=>new(contentRevision,bookmarks.ToArray(),readingList.ToArray(),history.ToArray(),settings,searchEngines);
     internal BrowserSettings Settings {get {lock(gate)return settings;}}
     internal IReadOnlyList<BookmarkRecord> Bookmarks {get {lock(gate)return bookmarks.ToArray();}}
     internal IReadOnlyList<HistoryRecord> History {get {lock(gate)return history.OrderByDescending(value=>value.VisitedUtc).ToArray();}}
@@ -140,7 +160,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                 catch(UnsupportedProfileVersionException){throw;}
                 catch(Exception error) when(error is JsonException or InvalidDataException){
                     var backup=file+".corrupt-"+DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfff",System.Globalization.CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N")+".json";
-                    File.Move(file,backup);
+                    MarkRestored(directory);File.Move(file,backup);
                     notice="Saker could not read your profile. The old file was kept as "+Path.GetFileName(backup)+". ";
                     if(File.Exists(file+".bak")){
                         try {document=await ReadDocument(file+".bak");notice+="Your previous saved copy was opened instead.";}
@@ -148,6 +168,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                         catch(Exception backupError) when(backupError is JsonException or InvalidDataException){notice+="The saved copy could not be read either, so an empty profile was opened. Clearing browsing data deletes the old file.";}
                     }else notice+="An empty profile was opened. Clearing browsing data deletes the old file.";
                 }
+                if(document is {LeftOut:>0})MarkRestored(directory);
                 if(notice==null && document is {LeftOut:>0})notice=document.LeftOut==1?"One saved address was damaged and has been left out of your profile.":$"{document.LeftOut:N0} saved addresses were damaged and have been left out of your profile.";
             }
             // A future schema is never renamed, overwritten or silently reset.
@@ -161,6 +182,14 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         var store=new ProfileStore(directory,loaded.document,loaded.ownership,loaded.profileId,loaded.vault){RecoveryNotice=loaded.notice};
         if(loaded.notice!=null){lock(store.gate){store.revision++;store.writes.Writer.TryWrite(true);}}
         return store;
+    }
+    // Tells Saker Sync (SyncSession) that something may be missing here that the user didn't delete. Written before the restored profile is
+    // saved over the damaged one: after that nothing else would say so.
+    private static void MarkRestored(string directory)
+    {
+        if(!File.Exists(Path.Combine(directory,"sync.json")))return;
+        try{using var mark=new FileStream(Path.Combine(directory,"sync.restored"),FileMode.Create,FileAccess.Write,FileShare.None);mark.WriteByte((byte)'1');mark.Flush(true);}
+        catch(Exception error) when(error is IOException or UnauthorizedAccessException){Log.Write("Sync could not be told about the restored profile: "+error.GetType().Name);}
     }
     private static async Task<ProfileDocument> ReadDocument(string file)
     {
@@ -294,14 +323,45 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             // A stale/currently absent row may still exist in recovery data.
             historyRedactions[id]=revision+1;MarkDirty();
         }
-        if(removed)Changed?.Invoke();return removed;
+        if(removed){HistoryErased?.Invoke(id);Changed?.Invoke();}return removed;
     }
     internal void ClearImportedSessions()
     {
         lock(gate){EnsureOpen();if(importedSessions.Bundles.Count!=0)importedSessions=new(Array.Empty<ImportedSessionBundleRecord>());clearBackupSessionsRevision=revision+1;MarkDirty();}
         NotifySessionCommitted();
     }
-    internal void ClearHistory()=>Mutate(()=>{history.Clear();historyBytes=0;clearBackupHistoryRevision=revision+1;return true;});
+    internal void ClearHistory(){Mutate(()=>{history.Clear();historyBytes=0;clearBackupHistoryRevision=revision+1;return true;});HistoryErased?.Invoke(null);}
+    // Changes that came from the user's other devices, all at once. `change` runs under the lock with the content as it is now, so nothing the
+    // user did meanwhile is lost. An item this profile could not store is left out. Changed is not raised: it stands for the user's changes.
+    internal void CommitSynced(Func<ProfileContent,ProfileContent> change)
+    {
+        lock(gate){
+            EnsureOpen();var now=Content();var next=change(now);if(ReferenceEquals(now,next))return;
+            ValidateSettings(next.Settings,searchEngines);
+            var names=new HashSet<string>(folders,StringComparer.OrdinalIgnoreCase);long size=0;
+            bool Fits(string url,string title)=>(size+=400+JsonCost(url)+JsonCost(title))<=SyncedByteLimit && title.Length<=4096;
+            var nextBookmarks=Accepted(next.Bookmarks,bookmarks,b=>b.Id,50000,b=>Fits(b.Url,b.Title) && TryUrl(b.Url,true,out var canonical) && canonical==b.Url && (b.Folder=="" || names.Contains(b.Folder) || names.Count<10000 && ValidFolder(b.Folder) && names.Add(b.Folder)));
+            var nextReading=Accepted(next.ReadingList,readingList,r=>r.Id,50000,r=>Fits(r.Url,r.Title) && ValidReadingList(r.Title,r.Url,r.Source) && ValidReadingDates(r.AddedUtc,r.ModifiedUtc,r.LastReadUtc)).DistinctBy(r=>r.Url).ToList();
+            var nextHistory=Accepted(next.History,history,v=>v.Id,int.MaxValue,v=>v.Url.Length<=8192 && v.Title.Length<=4096 && TryUrl(v.Url,false,out var canonical) && canonical==v.Url);
+            var ids=nextHistory.Select(v=>v.Id).ToHashSet();
+            foreach(var visit in history)if(!ids.Contains(visit.Id))historyRedactions[visit.Id]=revision+1;
+            bookmarks=nextBookmarks;readingList=nextReading;history=nextHistory;folders=names;settings=next.Settings;
+            PruneHistory();MarkDirty();
+        }
+    }
+    // The new list, with the old item where a changed one is not valid. What was here before always stays valid.
+    private static List<T> Accepted<T>(IReadOnlyList<T> next,List<T> old,Func<T,Guid> id,int limit,Func<T,bool> valid) where T:class
+    {
+        if(next.Count==old.Count && next.SequenceEqual(old,ReferenceEqualityComparer.Instance))return old;
+        var before=new Dictionary<Guid,T>();foreach(var item in old)before[id(item)]=item;
+        var seen=new HashSet<Guid>{Guid.Empty};var result=new List<T>(next.Count);
+        foreach(var item in next){
+            if(!seen.Add(id(item)))continue;var was=before.GetValueOrDefault(id(item));
+            if(ReferenceEquals(was,item) || (was!=null || result.Count<limit) && valid(item))result.Add(item);else if(was!=null)result.Add(was);
+        }
+        return result;
+    }
+    private static bool ValidFolder(string value)=>value.Length is >0 and <=512 && value.Trim()==value && !value.Any(char.IsControl);
     internal void UpdateSettings(BrowserSettings value,BrowserSettings expected,SearchEngineSnapshot expectedSearchEngines)
     {
         // A dialog may only replace the exact immutable settings it reviewed.
@@ -310,7 +370,7 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             using(var size=new ImportSizeStream(CancellationToken.None))JsonSerializer.Serialize(size,new ProfileDocument{ProfileId=profileId,SecureData=secureVault.ExportEncryptedBlob(),ExtensionInventory=extensionInventory.ToList(),ReadingList=readingList.ToList(),ImportedSessionBundles=importedSessions.Bundles.ToList(),DownloadHistory=downloadHistory.Records.ToList(),SearchEngines=searchEngines.Records.ToList(),Settings=value,Bookmarks=bookmarks.ToList(),History=history.ToList(),Folders=folders.ToList(),Session=session},JsonOptions);
             settings=value;PruneHistory();return true;});
     }
-    internal void SaveSession(IEnumerable<SessionTab> tabs,int selectedIndex)
+    internal void SaveSession(IEnumerable<SessionTab> tabs,int selectedIndex,IReadOnlyList<TabGroupInfo>? groups=null)
     {
         var saved=tabs.Select(value=>{
             var url=SessionUrl(value.Url);
@@ -321,13 +381,13 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
         if(saved.Length>500)throw new ArgumentException("Session tab limit reached");
         var selection=saved.Length==0 ? 0 : Math.Clamp(selectedIndex,0,saved.Length-1);
         var frozen=Array.AsReadOnly(saved);
-        Mutate(()=>{if(session.SelectedIndex==selection && session.Tabs.SequenceEqual(saved))return false;session=new(frozen,selection,DateTimeOffset.UtcNow);return true;});
+        Mutate(()=>{if(session.Holds(saved,selection,groups))return false;session=new(frozen,selection,DateTimeOffset.UtcNow,groups);return true;},false);
     }
     // Explicit archive-open publication is separate from archive import. UI
     // prepares inert items first; this method atomically publishes only their
     // URL/zoom snapshot and never performs source/native/filesystem IO. Callers
     // flush after the commit; a disk failure is not a rolled-back UI operation.
-    internal SavedSessionRecord CommitSessionSnapshot(SavedSessionRecord expectedSession,ImportedSessionArchiveSnapshot expectedArchive,IReadOnlyList<SessionTab> tabs,int selectedIndex)
+    internal SavedSessionRecord CommitSessionSnapshot(SavedSessionRecord expectedSession,ImportedSessionArchiveSnapshot expectedArchive,IReadOnlyList<SessionTab> tabs,int selectedIndex,IReadOnlyList<TabGroupInfo>? groups=null)
     {
         SavedSessionRecord result;bool changed;
         lock(gate){
@@ -342,8 +402,8 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
                 if(t.BrowserFileIntentUrl!=null && BrowserFileNavigation.IntentFor(t.Url,t.BrowserFileIntentUrl)==null)throw new InvalidDataException("The prepared file intent differs from its tab.");
                 copied.Add(t with{Url=url,BrowserFileIntentUrl=t.BrowserFileIntentUrl!=null?url:null});
             }
-            changed=session.SelectedIndex!=selectedIndex||!session.Tabs.SequenceEqual(copied);
-            result=changed?new SavedSessionRecord(Array.AsReadOnly(copied.ToArray()),selectedIndex,DateTimeOffset.UtcNow):session;
+            changed=!session.Holds(copied,selectedIndex,groups);
+            result=changed?new SavedSessionRecord(Array.AsReadOnly(copied.ToArray()),selectedIndex,DateTimeOffset.UtcNow,groups):session;
             if(changed){
                 using var size=new ImportSizeStream(CancellationToken.None);
                 JsonSerializer.Serialize(size,new ProfileDocument{ProfileId=profileId,SecureData=secureVault.ExportEncryptedBlob(),ExtensionInventory=extensionInventory.ToList(),ReadingList=readingList.ToList(),ImportedSessionBundles=importedSessions.Bundles.ToList(),DownloadHistory=downloadHistory.Records.ToList(),SearchEngines=searchEngines.Records.ToList(),Settings=settings,Bookmarks=bookmarks.ToList(),History=history.ToList(),Folders=folders.ToList(),Session=result},JsonOptions);
@@ -362,14 +422,14 @@ internal sealed class ProfileStore : IDisposable,IAsyncDisposable
             if(handlers!=null)foreach(Action handler in handlers){try{handler();}catch(Exception){try{System.Diagnostics.Trace.TraceError("A profile-commit observer failed after publication.");}catch(Exception){}}}
         }catch(Exception){try{System.Diagnostics.Trace.TraceError("Profile-commit notifications failed after publication.");}catch(Exception){}}
     }
-    private bool Mutate(Func<bool> action)
-    {bool changed;lock(gate){EnsureOpen();changed=action();if(changed)MarkDirty();}if(changed)Changed?.Invoke();return changed;}
-    private void MarkDirty(){revision++;writes.Writer.TryWrite(true);}
+    private bool Mutate(Func<bool> action,bool content=true)
+    {bool changed;lock(gate){EnsureOpen();changed=action();if(changed)MarkDirty(content);}if(changed)Changed?.Invoke();return changed;}
+    private void MarkDirty(bool content=true){revision++;if(content)contentRevision++;writes.Writer.TryWrite(true);}
     private void EnsureOpen(){if(stopping)throw new ObjectDisposedException(nameof(ProfileStore));}
     // Websites choose the addresses and titles in history, so it has a size limit
     // as well as a count. It stays well below the profile's own limit, which
     // also has to hold saved passwords and bookmarks.
-    private const long ProfileByteLimit=64L*1024*1024,HistoryByteLimit=48L*1024*1024;
+    private const long ProfileByteLimit=64L*1024*1024,HistoryByteLimit=48L*1024*1024,SyncedByteLimit=24L*1024*1024;
     private long historyBytes;
     private DateTimeOffset historyPruned;
     private static long HistoryCost(HistoryRecord value)=>180+JsonCost(value.Url)+JsonCost(value.Title);

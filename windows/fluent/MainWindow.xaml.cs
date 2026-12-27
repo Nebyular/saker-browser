@@ -55,10 +55,11 @@ public sealed partial class MainWindow : Window
 
         timer.Tick += (_,_) => {MaintenanceTickCount++;RunMaintenance();};
         AppWindow.Closing += WindowClosingRequested;
-        BrowserTabs.TabItemsChanged+=(_,_)=>{CancelStaleTabHeaderVisibility();SaveSessionSnapshot();};
+        BrowserTabs.TabItemsChanged+=(_,_)=>{CancelStaleTabHeaderVisibility();if(settlingTabs)return;SaveSessionSnapshot();QueueTabSettle();};
+        InitializeTabGroups();
         Closed += (_,_) => Cleanup();
     }
-    private void Cleanup() {if(closing)return;SaveSessionSnapshot();closing=true;DisposeDOMFullscreenUI();CancelStartupProvenancePreparation();DisposePerformancePhaseDiagnostics();DisposePictureInPictureUI();DisposeSakerFeedback();DisposeSakerUpdates();DisposeDownloadToolbar();DisposeDownloadApplications();DisposeProfileTaskbarRelaunch();DisposeFirstLaunchSetup();CancelSetupAddonInstall();DisposePasswordManagerOnboarding();passwordManagerInstallIntent=null;DisposeExtensionToolbarPreferences();DisposeExtensionThemeUI();DisposeExtensionNotificationsUI();DisposeWebsitePermissionUI();DisposeBrowserPrintingUI();CancelTabHeaderVisibility();browserImportCancellation?.Cancel();DisposeExtensionTabService();timer.Stop();sleepTimer?.Stop();appDialog?.Hide();SaveDownloadListAtExit();CancelFileExchange();CancelWebsiteInteractionUI();ClosePageSourceWindows();DisposeResourceControls();foreach(var record in closedTabs)record.Snapshot.Dispose();closedTabs.Clear();host?.Dispose();host=null;powerMonitor?.Dispose();powerMonitor=null;DisposeStartupProfile();FinishStartupProvenancePreparation();CompletePendingBrowserRestart();CompletePendingSakerUpdate();Log.Shutdown();}
+    private void Cleanup() {if(closing)return;SaveSessionSnapshot();closing=true;DisposeSync();DisposeDOMFullscreenUI();CancelStartupProvenancePreparation();DisposePerformancePhaseDiagnostics();DisposePictureInPictureUI();DisposeSakerFeedback();DisposeSakerUpdates();DisposeDownloadToolbar();DisposeDownloadApplications();DisposeProfileTaskbarRelaunch();DisposeFirstLaunchSetup();CancelSetupAddonInstall();DisposePasswordManagerOnboarding();passwordManagerInstallIntent=null;DisposeExtensionToolbarPreferences();DisposeExtensionThemeUI();DisposeExtensionNotificationsUI();DisposeWebsitePermissionUI();DisposeBrowserPrintingUI();CancelTabHeaderVisibility();browserImportCancellation?.Cancel();DisposeExtensionTabService();timer.Stop();sleepTimer?.Stop();appDialog?.Hide();SaveDownloadListAtExit();CancelFileExchange();CancelWebsiteInteractionUI();ClosePageSourceWindows();DisposeResourceControls();foreach(var record in closedTabs)record.Snapshot.Dispose();closedTabs.Clear();host?.Dispose();host=null;powerMonitor?.Dispose();powerMonitor=null;DisposeStartupProfile();FinishStartupProvenancePreparation();CompletePendingBrowserRestart();CompletePendingSakerUpdate();Log.Shutdown();}
     // TabView.Padding is forwarded into its tab list, leaving a caption-sized
     // gap before the add button. Reserve caption space outside the whole strip.
     private void UpdateCaptionInsets() {var scale=RootGrid.XamlRoot?.RasterizationScale??1;BrowserTabs.Margin=new Thickness(0,0,AppWindow.TitleBar.RightInset/scale,0);}
@@ -72,10 +73,10 @@ public sealed partial class MainWindow : Window
         var notes=string.Join(" ",new[]{extensionNotice,owner.ExtensionWaitNotice}.Where(note=>note.Length!=0));
         return notes.Length==0?(reason.EndsWith('.')?reason:reason+"…"):reason.TrimEnd('.')+". "+notes;
     }
-    private void AddTab(string url="about:blank",bool browserFileIntent=false)
+    private void AddTab(string url="about:blank",bool browserFileIntent=false,Guid? group=null)
     {
         if(host==null || closing || windowCloseRequested)return;
-        if(BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before opening another.";return;}
+        if(TabCount>=DeferredSessionTab.Limit){StatusText.Text="The session already has 500 tabs. Close a tab before opening another.";return;}
         // Native selection can temporarily restore XAML's remembered focus before
         // the shared address is repainted. Those focus events must not capture
         // another tab's displayed URL as this tab's draft.
@@ -90,9 +91,9 @@ public sealed partial class MainWindow : Window
             }
             var item=new TabViewItem {Header=tab.Title,IsClosable=true,Tag=tab};
             ConfigureTabItem(item,tab);
-            items.Add(tab,item);BrowserTabs.TabItems.Add(item);BrowserTabs.SelectedItem=item;RefreshChrome(tab);
+            items.Add(tab,item);AddTabRow(item,group);BrowserTabs.SelectedItem=item;RefreshChrome(tab);
         } finally {switchingTab=false;}
-        SaveSessionSnapshot();PublishExtensionTabState();if(url=="about:blank")FocusAddress();else if(SelectedTab is {} current)QueueSelectedFocus(current);
+        SettleTabs();SaveSessionSnapshot();PublishExtensionTabState();if(url=="about:blank")FocusAddress();else if(SelectedTab is {} current)QueueSelectedFocus(current);
     }
     private void TabCloseRequested(TabView sender,TabViewTabCloseRequestedEventArgs args)=>CloseTab(args.Tab);
     private void CloseTab(TabViewItem item)
@@ -100,6 +101,7 @@ public sealed partial class MainWindow : Window
     private void SelectedTabChanged(object sender,SelectionChangedEventArgs args)
     {
         CancelStaleTabHeaderVisibility();
+        if(LeaveTabGroupHeader())return;
         RefreshExtensionStoreState();
         if(selecting || switchingTab || restoringProfile || SessionTabBatchActive || windowCloseRequested || closing || host==null)return;
         ApplySelectedLogicalTab();
@@ -107,6 +109,7 @@ public sealed partial class MainWindow : Window
     private void ApplyTabSelection(EngineTab tab)
     {
         if(SessionTabBatchActive || closing || host==null || tab.Closed)return;
+        RevealSelectedTab();
         tab.LastUsedTick=Environment.TickCount64;Log.Write("Selected tab="+tab.Id+" index="+BrowserTabs.SelectedIndex);
         switchingTab=true;selectionGeneration++;addressOwner=null;
         try {host.Select(tab);if(!windowCloseRequested)EnsureRestoredTabLoaded(tab);RefreshChrome(tab);} finally {switchingTab=false;}
@@ -315,13 +318,14 @@ public sealed partial class MainWindow : Window
                 if(!await ActivateReviewedExtensionAtStartupAsync(developerOptIn:true) || closing || windowCloseRequested)return;
             }
             var initial=Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(value=>Uri.TryCreate(value,UriKind.Absolute,out _));
+            await StartSyncAddonsAtStartupAsync();if(closing || windowCloseRequested)return;
             using(StartupWorkDiagnostics.Begin(StartupWorkDiagnostics.Stage.InitialTabs))OpenInitialTabs(initial);InitializePerformancePhaseDiagnostics();QueueMaintenance();Log.Write("Actual WinUI XAML loaded; native Fluent/Mica and real WebKit attached");
             StartRegressionIfRequested();
         }catch(OperationCanceledException) when(closing || windowCloseRequested){return;}
         catch(Exception error){if(closing)return;Log.Write("Engine initialization failed: "+error);host?.Dispose();host=null;powerMonitor?.Dispose();powerMonitor=null;ErrorBar.Message="The pinned WebKit runtime could not be started. "+error.Message;ErrorBar.IsOpen=true;StatusText.Text="WebKit initialization failed";ReloadButton.IsEnabled=false;}
         finally{FinishStartupProvenancePreparation();}
         if(closing || windowCloseRequested)return;
-        InitializeSakerUpdates();DispatcherQueue.TryEnqueue(MaybeShowPasswordManagerOnboarding);
+        InitializeSakerUpdates();InitializeSync();DispatcherQueue.TryEnqueue(MaybeShowPasswordManagerOnboarding);
     }
     private void UpdateBounds()
     {
@@ -397,7 +401,7 @@ public sealed partial class MainWindow : Window
         else if(control && key is 0xBD or 0x6D)ChangeZoom(-1);
         else if(control && key is 0x30 or 0x60)ChangeZoom(0);
         else if(control && key==0x57 && BrowserTabs.SelectedItem is TabViewItem item)CloseTab(item);
-        else if(control && key==0x09 && BrowserTabs.TabItems.Count>0)BrowserTabs.SelectedIndex=(BrowserTabs.SelectedIndex+(shift ? -1 : 1)+BrowserTabs.TabItems.Count)%BrowserTabs.TabItems.Count;
+        else if(control && key==0x09)SelectNextTab(shift);
         else if(alt && key==0x25 && tab is {IsExtensionHost:false})host?.Back(tab);
         else if(alt && key==0x27 && tab is {IsExtensionHost:false})host?.Forward(tab);
         else if((control && key==0x52 || key==0x74) && tab is {Loading:false,IsExtensionHost:false})host?.ReloadStop(tab);

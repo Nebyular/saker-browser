@@ -45,7 +45,7 @@ public sealed partial class MainWindow
             var presentation=new DOMFullscreenPresentation{
                 Session=session,PreviousPresenter=prior,FullscreenPresenter=prior,Placement=placement,LastTransition=request.Transition,
                 Chrome=new[]{((UIElement)BrowserTabs,BrowserTabs.Visibility),((UIElement)NavigationBar,NavigationBar.Visibility),
-                    ((UIElement)ErrorBar,ErrorBar.Visibility),((UIElement)FindPanel,FindPanel.Visibility),
+                    ((UIElement)ErrorBar,ErrorBar.Visibility),((UIElement)SyncBar,SyncBar.Visibility),((UIElement)FindPanel,FindPanel.Visibility),
                     ((UIElement)LoadingBar,LoadingBar.Visibility),((UIElement)StatusText,StatusText.Visibility)},
                 LoadingRowHeight=RootGrid.RowDefinitions[4].Height};
             domFullscreenPresentation=presentation;

@@ -29,14 +29,15 @@ public sealed partial class MainWindow
     // page state. Never restarts Saker: the next launch can find the same damage.
     private void ApplyStoppedExtension()
     {
-        if(closing || windowCloseRequested || appDialogActive || extensionRecyclePending || menuIsOpen || SessionTabBatchActive || restoringProfile
-            || FileExchangeOverlayActive || discardAssessmentRunning || activeScriptRequest!=null || browserPrintDialogActive || windowsPrintActive
-            || websitePermissionPromptActive || browserRestartPreparing
-            || host is not {ExtensionCreationState:NativeCreationState.RecreateRequired} owner || !owner.StartupProtectionPending && !owner.HoldsUnretiredTabs)return;
-        if(OrdinaryLiveTabs().Any(tab=>tab.Editing || tab.Committed!="" && tab.Committed!="about:blank" || tab.ResourceRelatedTabs.Count!=0
-            || owner.ExtensionRecycleBlockReason(tab).Length!=0))return;
+        if(host is not {ExtensionCreationState:NativeCreationState.RecreateRequired} owner || !owner.StartupProtectionPending && !owner.HoldsUnretiredTabs || !NoPageToLose(owner))return;
         ApplyExtensionChanges(automatic:true);
     }
+    // No page has loaded and nothing is under way, so that applying a change loses nothing.
+    private bool NoPageToLose(WebKitHost owner)=>!(closing || windowCloseRequested || appDialogActive || extensionRecyclePending || menuIsOpen || SessionTabBatchActive || restoringProfile
+            || FileExchangeOverlayActive || discardAssessmentRunning || activeScriptRequest!=null || browserPrintDialogActive || windowsPrintActive
+            || websitePermissionPromptActive || browserRestartPreparing)
+        && !OrdinaryLiveTabs().Any(tab=>tab.Editing || tab.Committed!="" && tab.Committed!="about:blank" || tab.ResourceRelatedTabs.Count!=0
+            || owner.ExtensionRecycleBlockReason(tab).Length!=0);
     private void ApplyExtensionChanges(bool automatic=false)
     {
         if(closing || windowCloseRequested || host is not {} owner)return;

@@ -42,7 +42,7 @@ public sealed partial class MainWindow
     }
     private bool HandleResourceCloseCancelled(EngineTab tab) {
         if(!tab.ResourceDiscardPending)return false;
-        tab.ResourceDiscardPending=false;var automatic=tab.AutomaticSleepPending;tab.AutomaticSleepPending=false;tab.LastUsedTick=Environment.TickCount64;
+        tab.ResourceDiscardPending=false;tab.CloseWhenAsleep=false;var automatic=tab.AutomaticSleepPending;tab.AutomaticSleepPending=false;tab.LastUsedTick=Environment.TickCount64;
         if(!closing){if(!automatic)StatusText.Text="Discard cancelled; the live page was retained.";if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);}
         CancelExtensionRecycle("A page asked to stay. Extension changes apply after a restart.",false);return true;
     }
@@ -60,7 +60,12 @@ public sealed partial class MainWindow
                 && discardedResourceTabs.Contains(record) && BrowserTabs.TabItems.Contains(item);
             restore.Click+=(_,_)=>MenuAction(()=>{if(StillOwned()){BrowserTabs.SelectedItem=item;RestoreDiscardedSelection();}});flyout.Items.Add(restore);
             var close=new MenuFlyoutItem {Text="Close tab"};close.Click+=(_,_)=>MenuAction(()=>{if(StillOwned())TryCloseDiscardedTab(item);});flyout.Items.Add(close);item.ContextFlyout=flyout;
-            flyout.Opening+=(_,_)=>TrackChromeFlyout(flyout,true);
+            flyout.Opening+=(_,_)=>{
+                // The window's groups may have changed since the tab went to sleep.
+                while(flyout.Items.Count>2)flyout.Items.RemoveAt(2);
+                foreach(var entry in TabGroupMenuItems(item,action=>MenuAction(()=>{if(StillOwned())action();})))flyout.Items.Add(entry);
+                TrackChromeFlyout(flyout,true);
+            };
             flyout.Closed+=(_,_)=>TrackChromeFlyout(flyout,false);
             host.UpdateVisibility();RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();
             PublishExtensionTabState();
@@ -68,6 +73,7 @@ public sealed partial class MainWindow
             Log.Write("Native view discarded tab="+tab.Id+"; session snapshot retained");
             if(windowCloseRequested)DispatcherQueue.TryEnqueue(ContinueWindowClose);
             ExtensionRecycleTabDiscarded();
+            SharedTabSlept(tab,item);
         }catch(Exception error){tab.ResourceDiscardPending=false;Log.Write("Discard snapshot: "+error.GetType().Name);StatusText.Text="The tab could not be discarded.";CancelExtensionRecycle("Restarting to apply extension changes.",true);}
     }
     private bool RestoreDiscardedSelection() {
@@ -84,14 +90,16 @@ public sealed partial class MainWindow
         PublishExtensionTabState();
         return true;
     }
-    private bool TryCloseDiscardedTab(TabViewItem item) {
+    // `remember`: another device closed it, so the user can get it back here.
+    private bool TryCloseDiscardedTab(TabViewItem item,bool remember=false) {
         if(item.Tag is not ResourceDiscardedTab record)return false;
         var index=BrowserTabs.TabItems.IndexOf(item);var selected=ReferenceEquals(BrowserTabs.SelectedItem,item);
+        if(remember)RememberClosedTab(record.Snapshot,item);
         selecting=true;
-        try{BrowserTabs.TabItems.Remove(item);discardedResourceTabs.Remove(record);record.Dispose();}finally{selecting=false;}
+        try{BrowserTabs.TabItems.Remove(item);discardedResourceTabs.Remove(record);if(!remember)record.Dispose();}finally{selecting=false;}
         NotifyExtensionTabClosed(record.Snapshot.ExtensionTabId);
-        if(BrowserTabs.TabItems.Count==0){RequestWindowClose();return true;}
-        if(selected){var previous=selecting;selecting=true;try{BrowserTabs.SelectedIndex=Math.Min(index,BrowserTabs.TabItems.Count-1);}finally{selecting=previous;}if(bulkCloseReturnTab==null)ApplySelectedLogicalTab();}
+        if(TabCount==0){RequestWindowClose();return true;}
+        if(selected){var previous=selecting;selecting=true;try{SelectNearTab(index);}finally{selecting=previous;}if(bulkCloseReturnTab==null)ApplySelectedLogicalTab();}
         RefreshDiscardedResourcePlaceholder();SaveSessionSnapshot();UpdateCommandState();return true;
     }
     private IReadOnlyList<SessionTab> ResourceAwareSessionTabs()=>BrowserTabs.TabItems.OfType<TabViewItem>().Select(LogicalSessionTab).Where(value=>value!=null).Cast<SessionTab>().ToArray();

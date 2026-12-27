@@ -179,7 +179,7 @@ public sealed partial class MainWindow : IExtensionThemeHost
             // overrides existed. Outer controls, their data and events stay.
             if(refreshTabs){
                 ReevaluateExtensionThemeScope(BrowserTabs);
-                foreach(var item in BrowserTabs.TabItems.OfType<TabViewItem>().Where(value=>value.IsLoaded).ToArray())RefreshExtensionStockTemplate(item);
+                foreach(var item in BrowserTabs.TabItems.OfType<TabViewItem>().Where(value=>value.IsLoaded).ToArray()){RefreshTabTemplate(item);RefreshTabGrouping(item);}
             }
             if(refreshNavigation)ReevaluateExtensionThemeScope(NavigationBar);
             if(refreshAddress)RefreshExtensionStockTemplate(AddressBox);
@@ -218,6 +218,18 @@ public sealed partial class MainWindow : IExtensionThemeHost
         try{control.Template=null;}
         finally{if(ReferenceEquals(original,DependencyProperty.UnsetValue))control.ClearValue(Control.TemplateProperty);else control.SetValue(Control.TemplateProperty,original);}
         control.ApplyTemplate();
+    }
+    // A tab's icon and outline are single objects, which its template shows through
+    // bindings. The replaced template stays bound for a while, and then both would
+    // show the same object, which XAML refuses. So let the old one go first.
+    private static void RefreshTabTemplate(TabViewItem item)
+    {
+        var icon=item.IconSource;item.IconSource=null;
+        if(VisualTreeHelper.GetChildrenCount(item)!=0 && VisualTreeHelper.GetChild(item,0) is FrameworkElement old){
+            (old.FindName("IconControl") as ContentControl)?.ClearValue(ContentControl.ContentProperty);
+            (old.FindName("SelectedBackgroundPath") as Microsoft.UI.Xaml.Shapes.Path)?.ClearValue(Microsoft.UI.Xaml.Shapes.Path.DataProperty);
+        }
+        try{RefreshExtensionStockTemplate(item);}finally{item.IconSource=icon;}
     }
     private void RebindExtensionPresenterStyle(Control presenter)
     {

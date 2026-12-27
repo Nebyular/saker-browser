@@ -27,7 +27,7 @@ public sealed partial class MainWindow
         var changed=LogicalSessionTab(item)?.Pinned!=pinned;
         if(item.Tag is EngineTab tab)tab.Pinned=pinned;else if(item.Tag is DeferredSessionTab record)record.Session=record.Session with {Pinned=pinned};
         item.IsClosable=!pinned;RefreshTabIcons();
-        if(changed){SaveSessionSnapshot();PublishExtensionTabState();}
+        if(changed){SettleTabs();SaveSessionSnapshot();PublishExtensionTabState();}
         UpdateCommandState();if(ReferenceEquals(BrowserTabs.SelectedItem,item) && SelectedTab is {} selected)QueueSelectedFocus(selected);
     }
     private void BeginBulkClose(TabViewItem keep,bool rightOnly)

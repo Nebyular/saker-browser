@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private readonly HashSet<EngineTab> pendingCloses=[];
     private ScriptDialogRequest? activeScriptRequest;
     private ContentDialog? activeScriptDialog;
-    private bool dialogPumpRunning,menuIsOpen,windowCloseRequested,permitWindowClose,extensionChildrenCloseRunning;
+    private bool dialogPumpRunning,menuIsOpen,permitWindowClose,extensionChildrenCloseRunning;
     // Opt-in regression only: native callbacks/listeners remain real; this hook
     // supplies answers without pretending to exercise ContentDialog hit testing.
     internal Func<ScriptDialogRequest,Task<ScriptDialogAnswer>>? DialogTestResponder;
@@ -32,7 +32,7 @@ public sealed partial class MainWindow
     private EngineTab? CreateWebsitePage(EngineTab opener,IntPtr configuration,IntPtr action,IntPtr features)
     {
         if(closing || windowCloseRequested || appDialogActive || activeScriptRequest!=null || host==null || opener.Closed || opener.IsExtensionHost)return null;
-        if(SessionTabBatchActive || BrowserTabs.TabItems.Count>=DeferredSessionTab.Limit)return null;
+        if(SessionTabBatchActive || TabCount>=DeferredSessionTab.Limit)return null;
         // The pinned navigation-action C API has no modifier getter. Current
         // Win32 key state is a best-effort modifier hint; ordinary requested
         // windows open foreground, never as an unrelated URL-only navigation.
@@ -52,8 +52,9 @@ public sealed partial class MainWindow
             host.RegisterResourceRelationship(opener,tab);
             tab.ExtensionOpenerTabId=opener.ExtensionTabId;
             var position=items.TryGetValue(opener,out var source) ? BrowserTabs.TabItems.IndexOf(source)+1 : BrowserTabs.TabItems.Count;
+            if(source!=null)JoinOpenersGroup(item,source);
             BrowserTabs.TabItems.Insert(position,item);
-            if(foreground){addressOwner=null;BrowserTabs.SelectedItem=item;host.Select(tab);RefreshChrome(tab);}
+            if(foreground){addressOwner=null;BrowserTabs.SelectedItem=item;RevealSelectedTab();host.Select(tab);RefreshChrome(tab);}
             else if(previous!=null)host.Select(previous);
             Log.Write($"Website tab registered id={tab.Id} opener={opener.Id} foreground={foreground}");
         } catch {if(items.Remove(tab,out var item))BrowserTabs.TabItems.Remove(item);host.CloseTab(tab);throw;}
@@ -208,7 +209,7 @@ public sealed partial class MainWindow
         // Closing the last ordinary tab also closes its owner window. Keep that
         // tab alive until persistent children approve, so Stay leaves a usable
         // main browser rather than an empty owner with a revoked native page.
-        if(!windowCloseRequested && !closing && BrowserTabs.TabItems.Count==1 && items.ContainsKey(tab) && extensionPopupWindows.Count>0){SaveSessionSnapshot();windowCloseRequested=true;ContinueWindowClose();return;}
+        if(!windowCloseRequested && !closing && TabCount==1 && items.ContainsKey(tab) && extensionPopupWindows.Count>0){SaveSessionSnapshot();windowCloseRequested=true;ContinueWindowClose();return;}
         if(closing || host==null || tab.Closed || !items.ContainsKey(tab) || !pendingCloses.Add(tab))return;
         // A page blocked on an ordinary script dialog cannot answer close
         // negotiation. Explicit close dismisses those requests as cancellation;
@@ -284,7 +285,7 @@ public sealed partial class MainWindow
     private void CloseRefusedTab(EngineTab tab)
     {
         if(closing || windowCloseRequested || host==null || tab.Closed || !items.ContainsKey(tab) || !host.IsUnretiredTab(tab)){refusedPageTabs.Remove(tab);return;}
-        if(tab.ResourceDiscardPending || extensionRecyclePending || BrowserTabs.TabItems.Count==1){
+        if(tab.ResourceDiscardPending || extensionRecyclePending || TabCount==1){
             if(refusedPageTabs.Add(tab)){
                 if(refusedPageRetry==null){
                     refusedPageRetry=DispatcherQueue.CreateTimer();refusedPageRetry.Interval=TimeSpan.FromSeconds(5);refusedPageRetry.IsRepeating=true;
@@ -309,11 +310,11 @@ public sealed partial class MainWindow
         var index=BrowserTabs.TabItems.IndexOf(item);var selected=SelectedTab==tab;
         // Only accepted closure enters recovery. A failed snapshot must not make
         // a crashed renderer impossible to close; teardown still owns the view.
-        if(remember)try {RememberClosedTab(tab,index);}catch(Exception error){Log.Write("Closed tab snapshot unavailable: "+error.GetType().Name);}
+        if(remember)try {RememberClosedTab(tab,item);}catch(Exception error){Log.Write("Closed tab snapshot unavailable: "+error.GetType().Name);}
         var previousSelecting=selecting;selecting=true;
-        try {BrowserTabs.TabItems.Remove(item);items.Remove(tab);host.CloseTab(tab);if(selected && BrowserTabs.TabItems.Count>0)BrowserTabs.SelectedIndex=Math.Min(index,BrowserTabs.TabItems.Count-1);}finally {selecting=previousSelecting;}
+        try {BrowserTabs.TabItems.Remove(item);items.Remove(tab);host.CloseTab(tab);if(selected && TabCount>0)SelectNearTab(index);}finally {selecting=previousSelecting;}
         NotifyExtensionTabClosed(tab.ExtensionTabId);
-        if(BrowserTabs.TabItems.Count==0){windowCloseRequested=true;DispatcherQueue.TryEnqueue(ContinueWindowClose);return;}
+        if(TabCount==0){windowCloseRequested=true;DispatcherQueue.TryEnqueue(ContinueWindowClose);return;}
         if(!windowCloseRequested && bulkCloseReturnTab==null){if(selected)ApplySelectedLogicalTab();else if(SelectedTab is {} remaining)RefreshChrome(remaining);}
         // Sequential whole-window close is deliberate: tabs already approved
         // can close before a later refusal keeps the remaining window alive.

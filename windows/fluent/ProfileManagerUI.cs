@@ -51,6 +51,7 @@ public sealed partial class MainWindow
             Refresh();await ShowAppDialogAsync(dialog);
         }catch(Exception error){Log.Write("Profiles UI: "+error.GetType().Name);if(!closing)StatusText.Text="Profiles could not be opened. "+error.Message;}
         finally{profileManagerBusy=false;profileManagerCommitting=false;}
+        await SyncProfileRenamedAsync();
         if(switchTo!=null && !closing && !windowCloseRequested && ReferenceEquals(profile,owner))RequestProfileSwitch(switchTo);
     }
 }

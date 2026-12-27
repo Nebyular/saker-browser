@@ -48,7 +48,7 @@ public sealed partial class MainWindow
             try{
                 if(!ReferenceEquals(archive,owner.ImportedSessionArchive) || !archive.Bundles.Any(b=>ReferenceEquals(b,bundle)))throw new InvalidOperationException("Imported sessions changed. Close this window and reopen Imported sessions.");
                 var expected=owner.SavedSessionSnapshot;
-                var records=ImportedSessionOpening.Prepare(choice.Window,BrowserTabs.TabItems.Count);
+                var records=ImportedSessionOpening.Prepare(choice.Window,TabCount);
                 // Reserve rollback bookkeeping before any XAML item/ID exists.
                 // List growth after a successful append could otherwise lose
                 // the only reference identifying an item owned by this batch.
@@ -58,7 +58,7 @@ public sealed partial class MainWindow
                 using(var batch=BeginSessionTabBatch(saveOnDispose:false)){
                     try{
                         foreach(var record in records)prepared.Add(AppendDeferredSessionTab(record));
-                        owner.CommitSessionSnapshot(expected,archive,LogicalSessionTabs(),LogicalSessionSelectedIndex());committed=true;
+                        owner.CommitSessionSnapshot(expected,archive,LogicalSessionTabs(),LogicalSessionSelectedIndex(),TabGroupInfos());committed=true;
                     }catch{
                         // Before publication these IDs/items were never exposed
                         // to extensions or persisted. Remove only our own batch.
