@@ -65,6 +65,12 @@ struct RemoteSiteView: View {
                 Button("Continue Without Encryption") { page.allowUnencrypted() }
                 Button("Go Back") { tab.canGoBack ? tab.goBack() : tab.goHome() }.keyboardShortcut(.defaultAction)
             }
+        case .proxyInTheWay:
+            RemoteNotice(symbol: "network", title: "Connect without your proxy?",
+                         message: "This Mac uses a proxy, and Saker can't use it for this kind of server. If Saker connects directly, \(page.address.host) sees this Mac's own internet address.") {
+                Button("Connect Directly") { page.connectDirectly() }
+                Button("Go Back") { tab.canGoBack ? tab.goBack() : tab.goHome() }.keyboardShortcut(.defaultAction)
+            }
         case .failed(let message):
             RemoteNotice(symbol: "externaldrive.badge.xmark", title: "This server can't be opened", message: message) {
                 Button("Try Again") { page.load() }.keyboardShortcut(.defaultAction)
@@ -151,7 +157,7 @@ private struct RemoteSignIn: View {
     }
 }
 
-private struct RemoteFolderView: View {
+struct RemoteFolderView: View {
     let entries: [RemoteEntry]
     let page: RemotePage
     let tab: BrowserTab
@@ -159,14 +165,21 @@ private struct RemoteFolderView: View {
     @State private var selection = Set<RemoteEntry.ID>()
     @State private var order = [KeyPathComparator(\RemoteEntry.name, comparator: .localizedStandard)]
 
-    private var shown: [RemoteEntry] {
+    /// The entries to list, worked out away from the main thread: a server can send very many.
+    @State private var shown: [RemoteEntry] = []
+    @State private var isSorting = true
+
+    private struct Request: Equatable {
+        let entries: [RemoteEntry], query: String, order: [KeyPathComparator<RemoteEntry>]
+    }
+
+    @concurrent nonisolated static func arrange(_ entries: [RemoteEntry], query: String, order: [KeyPathComparator<RemoteEntry>]) async -> [RemoteEntry] {
         let matching = entries.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.sorted(using: order)
         // Folders first, as on Windows and most servers' own pages.
         return matching.filter { $0.kind == .folder } + matching.filter { $0.kind != .folder }
     }
 
     var body: some View {
-        let shown = shown
         VStack(spacing: 0) {
             Table(shown, selection: $selection, sortOrder: $order) {
                 TableColumn("Name", value: \.name, comparator: .localizedStandard) { entry in
@@ -197,7 +210,7 @@ private struct RemoteFolderView: View {
                 }
             } primaryAction: { ids in open(entries.filter { ids.contains($0.id) }) }
             .overlay {
-                if shown.isEmpty { Text(entries.isEmpty ? "This folder is empty." : "No matching names.").foregroundStyle(.secondary) }
+                if shown.isEmpty, isSorting { ProgressView() } else if shown.isEmpty { Text(entries.isEmpty ? "This folder is empty." : "No matching names.").foregroundStyle(.secondary) }
             }
             Divider()
             HStack {
@@ -206,9 +219,16 @@ private struct RemoteFolderView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Download") { download(entries.filter { selection.contains($0.id) }) }
-                    .disabled(!entries.contains { selection.contains($0.id) && $0.kind == .file })
+                    .disabled(selection.isEmpty || !entries.contains { selection.contains($0.id) && $0.kind == .file })
             }
             .padding(10)
+        }
+        .task(id: Request(entries: entries, query: query, order: order)) {
+            isSorting = true
+            let arranged = await Self.arrange(entries, query: query, order: order)
+            guard !Task.isCancelled else { return }
+            shown = arranged
+            isSorting = false
         }
     }
 

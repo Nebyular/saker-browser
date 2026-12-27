@@ -198,8 +198,14 @@ final class SFTPClient: @unchecked Sendable {
             let id = try send(16) { $0.string([0x2E]) }
             var answer = try reply(to: id, type: 104)
             guard try answer.int() >= 1 else { throw Self.damaged }
-            return try answer.string()
+            return try Self.startFolder(try answer.string())
         }
+    }
+
+    /// Only a whole path will do: the address bar shows it right after the server's name.
+    static func startFolder(_ path: [UInt8]) throws -> [UInt8] {
+        guard path.first == UInt8(ascii: "/") else { throw damaged }
+        return path
     }
 
     func info(_ path: [UInt8]) async throws -> SFTPAttributes {
@@ -214,20 +220,13 @@ final class SFTPClient: @unchecked Sendable {
         try await run { [self] in
             let handle = try open(11) { $0.string(path) }
             defer { closeHandle(handle) }
-            var entries: [RemoteEntry] = []
-            while entries.count < Self.entryLimit {
+            var listing = SFTPListing()
+            while !listing.isFull {
                 let id = try send(12) { $0.string(handle) }
                 guard var answer = try reply(to: id, type: 104, endAllowed: true) else { break }
-                let count = try answer.int()
-                guard count > 0 else { break }
-                for _ in 0..<count {
-                    let name = try answer.string()
-                    _ = try answer.string()
-                    let attributes = try SFTPAttributes(&answer)
-                    if let entry = RemoteEntry(rawName: name, kind: attributes.kind, size: attributes.size, modified: attributes.modified) { entries.append(entry) }
-                }
+                guard try listing.add(&answer) else { break }
             }
-            return entries
+            return listing.entries
         }
     }
 
@@ -377,6 +376,30 @@ final class SFTPClient: @unchecked Sendable {
         }
         guard answer.type == type else { throw Self.damaged }
         return answer.body
+    }
+}
+
+/// A folder's listing as it arrives. Every name counts towards the limits, also those that are left out, or a server could
+/// send unusable ones for ever.
+struct SFTPListing {
+    static let byteLimit = 32 << 20
+    private(set) var entries: [RemoteEntry] = []
+    private(set) var received = 0
+    private(set) var bytes = 0
+    var isFull: Bool { received >= SFTPClient.entryLimit || bytes >= Self.byteLimit }
+
+    /// Reads one answer; false when it has no names.
+    mutating func add(_ answer: inout SFTPReader) throws -> Bool {
+        let count = try answer.int()
+        bytes += answer.bytes.count
+        for _ in 0..<count where !isFull {
+            received += 1
+            let name = try answer.string()
+            _ = try answer.string()
+            let attributes = try SFTPAttributes(&answer)
+            if let entry = RemoteEntry(rawName: name, kind: attributes.kind, size: attributes.size, modified: attributes.modified) { entries.append(entry) }
+        }
+        return count > 0
     }
 }
 

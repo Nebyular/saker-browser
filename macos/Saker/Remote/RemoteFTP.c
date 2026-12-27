@@ -30,7 +30,8 @@ SakerFTPResult SakerFTPPerform(const SakerFTPRequest *request) {
     SET(CURLOPT_URL, request->url);
     SET(CURLOPT_USERNAME, request->user ? request->user : "anonymous");
     SET(CURLOPT_PASSWORD, request->password ? request->password : "anonymous@");
-    SET(CURLOPT_PROXY, "");
+    // An empty address also stops libcurl from reading a proxy from the environment.
+    SET(CURLOPT_PROXY, request->proxy ? request->proxy : "");
     SET(CURLOPT_NETRC, (long)CURL_NETRC_IGNORED);
     SET(CURLOPT_NOSIGNAL, 1L);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);

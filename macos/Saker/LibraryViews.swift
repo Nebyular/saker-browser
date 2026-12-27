@@ -351,6 +351,7 @@ func importBrowsingDataFromFile() -> String? {
         if let bookmarks = payload.bookmarks {
             let (added, duplicates) = store.importBookmarks(bookmarks.entries)
             parts.append("Imported \(added) bookmark\(added == 1 ? "" : "s")" + (duplicates > 0 ? " (\(duplicates) already saved)." : "."))
+            parts += ProfileStore.leftOut(bookmarks.entries.count - added - duplicates, limit: ProfileStore.bookmarkLimit, of: "favourites")
             if !bookmarks.readingList.isEmpty {
                 let reading = store.importReadingList(bookmarks.readingList, source: payload.sources.first ?? "Import")
                 parts.append("\(reading.added) added to Reading List.")
@@ -361,6 +362,7 @@ func importBrowsingDataFromFile() -> String? {
             let result = store.importHistory(payload.visits)
             parts.append("Imported \(result.added) history visit\(result.added == 1 ? "" : "s").")
             if result.duplicates > 0 { parts.append("\(result.duplicates) already in history.") }
+            parts += ProfileStore.leftOut(payload.visits.count - result.added - result.duplicates - result.tooOld, limit: ProfileStore.historyLimit, of: "history visits")
             if result.tooOld > 0 { parts.append("\(result.tooOld) older than your history setting keeps.") }
             if payload.skippedVisits > 0 { parts.append("\(payload.skippedVisits) history records skipped.") }
         }
@@ -455,11 +457,13 @@ func importFromChromiumWithAlert() {
     if bookmarks.state == .on {
         let (added, duplicates) = store.importBookmarks(result.bookmarks)
         parts.append("Imported \(added) bookmark\(added == 1 ? "" : "s")" + (duplicates > 0 ? " (\(duplicates) already saved)." : "."))
+        parts += ProfileStore.leftOut(result.bookmarks.count - added - duplicates, limit: ProfileStore.bookmarkLimit, of: "favourites")
     }
     if history.state == .on {
         let imported = store.importHistory(result.visits)
         parts.append("Imported \(imported.added) history visit\(imported.added == 1 ? "" : "s").")
         if imported.duplicates > 0 { parts.append("\(imported.duplicates) already in history.") }
+        parts += ProfileStore.leftOut(result.visits.count - imported.added - imported.duplicates - imported.tooOld, limit: ProfileStore.historyLimit, of: "history visits")
         if imported.tooOld > 0 { parts.append("\(imported.tooOld) older than your history setting keeps.") }
     }
     if search.state == .on, let provider = result.searchProvider {

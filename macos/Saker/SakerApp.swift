@@ -1,6 +1,15 @@
 import SwiftUI
 
 @main
+enum Main {
+    /// The profile first: if another Saker has it, the message about that must not run inside SwiftUI's own start, where
+    /// something as small as the Dock asking for a menu would start it a second time and crash.
+    @MainActor static func main() {
+        _ = ProfileStore.shared
+        SakerApp.main()
+    }
+}
+
 struct SakerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 

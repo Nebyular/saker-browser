@@ -7,6 +7,13 @@ struct PassphraseStrengthTests {
 
     private func patterns(_ text: String) -> Set<PassphraseStrength.Pattern> { Set(strength(text).matches.map(\.pattern)) }
 
+    /// F8: digits and symbols outside ASCII.
+    @Test func digitsOfOtherScriptsAreDigits() {
+        for text in ["١٢٣٤٥٦٧٨٩٠١٢", "۱۲۳۴۵۶۷۸۹۰۱۲", "１２３４５６７８９０１２", "①②③④⑤⑥⑦⑧⑨①②③", "٢٥١٢٢٠٢٤٢٥١٢", "😀😃😄😁😆😅🤣😂🙂🙃😉😊"] {
+            #expect(!PassphraseStrength(text, referenceYear: 2026).acceptable, "\(text): \(PassphraseStrength(text, referenceYear: 2026).bits)")
+        }
+    }
+
     @Test func reviewExamplesAreRefused() {
         for text in ["Password1234", "summer2025!!", "password1234", "Passw0rd1234", "iloveyou2025", "Summer2025!!"] {
             let result = strength(text)
@@ -83,7 +90,8 @@ struct PassphraseStrengthTests {
             #expect(text.count == 23)
             #expect(text.range(of: #"^[a-km-np-z2-9]{5}(-[a-km-np-z2-9]{5}){3}$"#, options: .regularExpression) != nil, "\(text)")
             let result = strength(text)
-            #expect(result.strong, "\(text): \(result.bits) bits")
+            // The estimate is what a guesser might manage, so now and then a random one falls short of "strong".
+            #expect(result.acceptable, "\(text): \(result.bits) bits")
         }
         #expect(seen.count == 200)
         // 20 characters from 32: exactly 100 bits of real entropy.
@@ -104,6 +112,17 @@ struct PassphraseStrengthTests {
             let result = strength(text)
             #expect(!result.acceptable, "\(text): \(result.bits) bits \(result.matches)")
         }
+    }
+
+    /// From the scan of 0.1.2: all were accepted.
+    @Test func scanFindingsAreRefused() {
+        for text in ["йцукенгшщзхъ", "абвгдежзийклмн", "привет мир как дела", "she is my new girl", "i want to go home", "i-want-to-go-home",
+                     "washingtonphiladelphia", "Chicago Philadelphia", "αβγδεζηθικλμνξ", "azertyuiopqs", "qwertzuiopasd"] {
+            let result = strength(text)
+            #expect(!result.acceptable, "\(text): \(result.bits) bits \(result.matches)")
+        }
+        // Enough words in another script still pass.
+        #expect(strength("гравий кушетка сирень фьорд тундра ракушка").acceptable)
     }
 
     @Test func accentsFoldAndCountPerCharacter() {

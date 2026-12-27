@@ -24,6 +24,7 @@ final class PDFTab {
     @ObservationIgnored private var connection: NSXPCConnection?
     @ObservationIgnored private var copy: PDFCopy?
     @ObservationIgnored private var requested = Set<Int>()
+    @ObservationIgnored private var reading: Task<Void, Never>?
 
     private static let world = WKContentWorld.world(name: "SakerPDF")
 
@@ -53,10 +54,11 @@ final class PDFTab {
         guard pageCount == nil, !isReading, let tab else { return }
         isReading = true
         problem = nil
-        Task {
+        reading = Task {
             defer { isReading = false }
             do {
                 let copy = try await PDFCopy(of: url, from: tab.webView)
+                try Task.checkCancellation()
                 self.copy = copy
                 let handle = try FileHandle(forReadingFrom: copy.file)
                 defer { try? handle.close() }
@@ -67,6 +69,7 @@ final class PDFTab {
                 }
                 if count > 0 { pageCount = count } else { problem = reason ?? "This PDF's pages can't be read." }
             } catch {
+                guard !Task.isCancelled else { return }
                 browserLog.error("PDF copy: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
                 problem = "This PDF's pages can't be read. The website may allow the file to be opened only once."
             }
@@ -121,6 +124,7 @@ final class PDFTab {
     }
 
     func close() {
+        reading?.cancel()
         connection?.invalidate()
         connection = nil
         copy = nil
@@ -128,51 +132,101 @@ final class PDFTab {
 }
 
 /// Resumes a continuation once, from whichever of the answer and the error handler comes first.
-private final class Once<Value: Sendable>: @unchecked Sendable {
+final class Once<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
     init(_ continuation: CheckedContinuation<Value, Never>) { self.continuation = continuation }
-    func resume(_ value: Value) {
+    /// False if it was resumed before.
+    @discardableResult
+    func resume(_ value: Value) -> Bool {
         lock.lock()
         let waiting = continuation
         continuation = nil
         lock.unlock()
         waiting?.resume(returning: value)
+        return waiting != nil
     }
 }
 
-/// A temporary copy of a website's PDF, fetched by WebKit with the page's own sign-in and deleted with this object. A
-/// local file is used where it is.
+/// A temporary copy of a website's PDF, fetched by WebKit with the page's own sign-in and deleted with this object
+/// (or as Saker quits). Cancelling the task that asked for it stops the transfer. A local file is used where it is.
 @MainActor
 final class PDFCopy: NSObject, WKDownloadDelegate {
     let file: URL
     private(set) var name: String?
     private let isTemporary: Bool
+    private let sizeLimit: Int64
     private var finished: CheckedContinuation<Void, any Error>?
+    private var transfer: WKDownload?
+    private var progress: NSKeyValueObservation?
+    private var isStopped = false
 
-    init(of url: URL, from webView: WKWebView) async throws {
+    init(of url: URL, from webView: WKWebView, sizeLimit: Int64 = Int64(PDFHelper.sizeLimit)) async throws {
+        self.sizeLimit = sizeLimit
         isTemporary = !url.isFileURL
-        file = url.isFileURL ? URL(fileURLWithPath: url.path) : FileManager.default.temporaryDirectory.appendingPathComponent("pdf-\(UUID().uuidString).pdf")
+        file = url.isFileURL ? URL(fileURLWithPath: url.path) : PrivateTemporaryFiles.path("pdf-\(UUID().uuidString).pdf")
         super.init()
         guard isTemporary else { return }
         var request = URLRequest(url: url)
         request.cachePolicy = .returnCacheDataElseLoad
-        try await withCheckedThrowingContinuation { continuation in
-            finished = continuation
-            webView.startDownload(using: request) { [self] in $0.delegate = self }
+        try await withTaskCancellationHandler { try await fetch(request, from: webView) } onCancel: {
+            Task { @MainActor in self.stop(CancellationError()) }
         }
+    }
+
+    private func fetch(_ request: URLRequest, from webView: WKWebView) async throws {
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            finished = continuation
+            webView.startDownload(using: request) { self.begin($0) }
+        }
+    }
+
+    private func begin(_ download: WKDownload) {
+        guard !isStopped else { return download.cancel { _ in } }
+        download.delegate = self
+        transfer = download
+        // The length a server gives, if any, need not be true.
+        progress = download.progress.observe(\.completedUnitCount) { [weak self, sizeLimit] progress, _ in
+            guard progress.completedUnitCount > sizeLimit else { return }
+            Task { @MainActor in self?.stop(CocoaError(.fileReadTooLarge)) }
+        }
+    }
+
+    private func stop(_ error: any Error) {
+        guard let finished else { return }
+        isStopped = true
+        transfer?.cancel { _ in }
+        end()
+        finished.resume(throwing: error)
+    }
+
+    private func end() {
+        progress = nil
+        transfer = nil
+        finished = nil
     }
 
     deinit { if isTemporary { try? FileManager.default.removeItem(at: file) } }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        guard response.expectedContentLength <= Int64(PDFHelper.sizeLimit), response.mimeType != "text/html" else { return nil }
+        guard response.expectedContentLength <= sizeLimit, response.mimeType != "text/html" else { return nil }
         name = suggestedFilename
         return file
     }
 
-    func downloadDidFinish(_ download: WKDownload) { finished?.resume(); finished = nil }
-    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) { finished?.resume(throwing: error); finished = nil }
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let finished else { return }
+        // A quick answer can end before its progress was seen.
+        guard (DownloadResume.size(of: file) ?? 0) <= sizeLimit else { return stop(CocoaError(.fileReadTooLarge)) }
+        end()
+        finished.resume()
+    }
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+        let waiting = finished
+        end()
+        waiting?.resume(throwing: error)
+    }
 }
 
 /// The bar above a PDF: pages, go to page, zoom, find, print and save.

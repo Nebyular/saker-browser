@@ -195,15 +195,15 @@ struct RemoteServerTests {
         let client = FTPClient(address: RemoteAddress(scheme: .ftp, host: "127.0.0.1", port: 2121), credentials: nil)
         let whole = temporary(), part = temporary()
         defer { [whole, part].forEach { try? FileManager.default.removeItem(at: $0) } }
-        try await client.download("/big.bin", to: whole, offset: 0, expected: (bigSize, nil)) { _, _ in }
+        try await client.download("/big.bin", to: DownloadFile.create(at: whole), offset: 0, expected: (bigSize, nil)) { _, _ in }
         let data = try Data(contentsOf: whole)
         #expect(data.count == Int(bigSize))
         try data.prefix(10_000_001).write(to: part)
-        try await client.download("/big.bin", to: part, offset: 10_000_001, expected: (bigSize, nil)) { _, _ in }
+        try await client.download("/big.bin", to: #require(DownloadFile(existing: part)), offset: 10_000_001, expected: (bigSize, nil)) { _, _ in }
         #expect(try Data(contentsOf: part) == data)
         // The file on the server is another one now (its size differs), so it starts again.
         try Data(repeating: 1, count: 100).write(to: part)
-        try await client.download("/big.bin", to: part, offset: 100, expected: (5, nil)) { _, _ in }
+        try await client.download("/big.bin", to: #require(DownloadFile(existing: part)), offset: 100, expected: (5, nil)) { _, _ in }
         #expect(try Data(contentsOf: part) == data)
     }
 
@@ -240,13 +240,13 @@ struct RemoteServerTests {
         let file = temporary()
         defer { try? FileManager.default.removeItem(at: file) }
         let started = Date()
-        var handle = try RemoteFile.open(file, from: 0)
+        var handle = try DownloadFile.create(at: file).open(from: 0)
         try await client.download(Array("/big.bin".utf8), to: handle, offset: 0, size: bigSize) { _, _ in }
         print("SFTP: \(Int(40 / Date().timeIntervalSince(started))) MB/s")
         try handle.close()
         let data = try Data(contentsOf: file)
         #expect(data.count == Int(bigSize))
-        handle = try RemoteFile.open(file, from: 7_654_321)
+        handle = try #require(DownloadFile(existing: file)).open(from: 7_654_321)
         #expect(size(file) == 7_654_321)
         try await client.download(Array("/big.bin".utf8), to: handle, offset: 7_654_321, size: bigSize) { _, _ in }
         try handle.close()

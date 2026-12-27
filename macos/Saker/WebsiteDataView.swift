@@ -118,6 +118,9 @@ struct WebsiteDataView: View {
         selection.subtract(chosen.map(\.id))
         Task {
             await ActiveProfile.shared.websiteDataStore.removeData(ofTypes: types, for: chosen.map(\.record))
+            // Both are kept by server, not by the names listed here, so all of them go.
+            if types.contains(WKWebsiteDataTypeCookies) { HTTPSignIns.clear(in: ActiveProfile.shared.websiteDataStore) }
+            SiteIcons.shared.clear(since: .distantPast)
             await reload()
         }
     }

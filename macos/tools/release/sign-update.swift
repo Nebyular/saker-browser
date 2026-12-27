@@ -1,11 +1,11 @@
 // Signs a macOS update manifest for a notarised disk image, as windows/packaging/release-signer does for Windows.
 //
 // Build:  swiftc -O -parse-as-library Shared/UpdateProtocol.swift tools/release/sign-update.swift -o sign-update
-// Run:    SAKER_UPDATE_SIGNING_KEY="$(cat key.pem)" ./sign-update --dmg Saker-macos-arm64.dmg --version 0.1.1 \
+// Run:    op read "op://<vault>/<item>/<field>" | ./sign-update --dmg Saker-macos-arm64.dmg --version 0.1.1 \
 //           --channel development --notes notes.txt --trust Saker/Resources/SakerUpdates.json --out Saker-update-macos-arm64.json
 //
-// The key is one unencrypted PKCS#8 PEM (BEGIN PRIVATE KEY), RSA-3072, read from the environment and never written,
-// printed or logged. Its public key must be one of the trust file's keys, so a manifest is never signed by a key
+// The key is one unencrypted PKCS#8 PEM (BEGIN PRIVATE KEY), RSA-3072, read from standard input straight out of 1Password
+// (other programs can read a file or an environment variable), and never written, printed or logged. Its public key must be one of the trust file's keys, so a manifest is never signed by a key
 // Saker would not accept.
 import CryptoKit
 import Foundation
@@ -51,10 +51,10 @@ enum SignUpdate {
         ]
         let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
-        guard let pem = ProcessInfo.processInfo.environment["SAKER_UPDATE_SIGNING_KEY"], !pem.isEmpty else {
-            throw UpdateProtocol.Failure("SAKER_UPDATE_SIGNING_KEY is not set.")
+        guard isatty(0) == 0, let input = try FileHandle.standardInput.read(upToCount: 1 << 16),
+              let pem = String(data: input, encoding: .utf8), !pem.isEmpty else {
+            throw UpdateProtocol.Failure("Pipe the signing key in on standard input.")
         }
-        unsetenv("SAKER_UPDATE_SIGNING_KEY")
         let (privateKey, spki) = try loadKey(pem: pem)
         let keyID = UpdateProtocol.hex(SHA256.hash(data: spki))
         try UpdateProtocol.need(trust.keys.contains { $0.keyID == keyID }, "The signing key is not one of the trust file's keys.")
@@ -75,7 +75,7 @@ enum SignUpdate {
     static func loadKey(pem: String) throws -> (SecKey, Data) {
         let lines = pem.split(whereSeparator: \.isNewline).map(String.init)
         try UpdateProtocol.need(lines.first == "-----BEGIN PRIVATE KEY-----" && lines.last == "-----END PRIVATE KEY-----",
-                                "SAKER_UPDATE_SIGNING_KEY must hold one unencrypted PKCS#8 PEM (BEGIN PRIVATE KEY).")
+                                "Standard input must hold one unencrypted PKCS#8 PEM (BEGIN PRIVATE KEY).")
         guard let der = Data(base64Encoded: lines.dropFirst().dropLast().joined()) else { throw UpdateProtocol.Failure("The signing key is damaged.") }
         var reader = DER.Reader(der)
         var info = try reader.read(0x30)

@@ -23,10 +23,6 @@ struct AddonServicesTests {
         #expect((manifest["permissions"] as? [String])?.contains("nativeMessaging") == true)
         #expect(ExtensionPackage.addonPermissions(manifest) == ["bookmarks", "history"])
         #expect(!ExtensionPackage.asksForNativeMessaging(manifest))
-        // Updates are compared with what the add-on asked for, not the added permission.
-        #expect(!ExtensionPackage.requestedAccess(manifest).contains("nativeMessaging"))
-        #expect(ExtensionPackage.addedAccess(from: manifest, to: ["permissions": ["bookmarks", "history", "nativeMessaging", "<all_urls>",
-                                                                                "https://example.com/*"]]) == ["nativeMessaging"])
     }
 
     @Test func anAddonThatAskedForNativeMessagingKeepsIt() throws {

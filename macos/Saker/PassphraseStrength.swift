@@ -17,7 +17,7 @@ struct PassphraseStrength: Sendable {
     static let analysedLength = 64
 
     enum Pattern: Sendable, Equatable {
-        case commonPassword, word, phrase, repeated, sequence, keyboard, date, separator, random
+        case known, commonPassword, word, phrase, repeated, sequence, keyboard, date, separator, random
     }
 
     struct Match: Sendable, Equatable {
@@ -29,13 +29,19 @@ struct PassphraseStrength: Sendable {
     /// log2 of the guesses an attacker needs.
     let bits: Double
     let longEnough: Bool
-    /// The cheapest split of the passphrase that the estimate is based on.
+    /// The cheapest split of the passphrase that the estimate is based on (without its separators when that is cheaper).
     let matches: [Match]
 
-    init(_ text: String, referenceYear: Int = Calendar(identifier: .gregorian).component(.year, from: .now)) {
+    /// `known`: what someone guessing already knows, such as the account's username, tried first.
+    init(_ text: String, known: [String] = [], referenceYear: Int = Calendar(identifier: .gregorian).component(.year, from: .now)) {
         let text = text.precomposedStringWithCanonicalMapping
         longEnough = text.count >= SyncCrypto.minimumPassphraseLength
-        let analysis = Analysis(Array(text.prefix(Self.analysedLength)), referenceYear: referenceYear)
+        // Digits of every script count as the digits they are: ١٢٣٤ is no harder than 1234.
+        let characters = text.prefix(Self.analysedLength).map { character in
+            character.isASCII ? character : character.wholeNumberValue.flatMap { (0...9).contains($0) ? Character(String($0)) : nil } ?? character
+        }
+        let analysis = Analysis(characters, referenceYear: referenceYear,
+                                cache: Analysis.Cache(known: Self.knownWords(known)))
         (bits, matches) = analysis.estimate()
     }
 
@@ -46,6 +52,7 @@ struct PassphraseStrength: Sendable {
     /// What to avoid, judged by the guessable parts found; nil when there's nothing in particular.
     var advice: String? {
         let found = Set(matches.map(\.pattern))
+        if found.contains(.known) { return "Avoid your username, the server's address and the names of your Mac and profile: they're guessed first." }
         if found.contains(.commonPassword) { return "It's a common password, or close to one." }
         if found.contains(.phrase) { return "Avoid well-known phrases and sayings." }
         if found.contains(.word) { return "Common words and names are guessed first, even with capitals or symbols swapped in. Use more of them, or random words." }
@@ -54,6 +61,23 @@ struct PassphraseStrength: Sendable {
         if found.contains(.repeated) { return "Avoid repeating characters, words or parts." }
         if found.contains(.date) { return "Avoid years and dates." }
         return nil
+    }
+
+    /// Each text whole, without its punctuation, and in parts (split at punctuation and between letters and digits), as
+    /// folded characters.
+    private static func knownWords(_ texts: [String]) -> [[Character]] {
+        var words = Set<String>()
+        for text in texts.map({ Words.fold($0.precomposedStringWithCanonicalMapping) }) {
+            words.insert(text)
+            words.insert(text.filter { $0.isLetter || $0.isNumber })
+            for part in text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+                words.insert(String(part))
+                words.formUnion(part.split(whereSeparator: \.isNumber).map(String.init))
+                words.formUnion(part.split(whereSeparator: \.isLetter).map(String.init))
+            }
+        }
+        // Forwards and backwards.
+        return words.filter { $0.count >= 3 }.flatMap { [Array($0), Array($0.reversed())] }
     }
 
     /// A random passphrase of 100 bits: four groups of five characters from a 32-character alphabet without l, o, 0
@@ -74,10 +98,10 @@ struct PassphraseStrength: Sendable {
 
     /// The estimate for the passphrase last asked about, so a view can ask on every render without redoing it. Keyed
     /// by a digest, so the cache doesn't keep the passphrase itself.
-    @MainActor static func cached(_ text: String) -> PassphraseStrength {
-        let key = Data(SHA256.hash(data: Data(text.utf8)))
+    @MainActor static func cached(_ text: String, known: [String] = []) -> PassphraseStrength {
+        let key = Data(SHA256.hash(data: Data(([text] + known).joined(separator: "\0").utf8)))
         if let last = lastEstimate, last.key == key { return last.strength }
-        let strength = PassphraseStrength(text)
+        let strength = PassphraseStrength(text, known: known)
         lastEstimate = (key, strength)
         return strength
     }
@@ -115,6 +139,7 @@ extension PassphraseStrength {
             list(commonPasswords, .commonPassword, 0),
             list(english, .word, 0),
             list(names, .word, 1),
+            list(places, .word, 1),
             list(german, .word, 1),
             list(french, .word, 1),
             list(spanish, .word, 1),
@@ -142,13 +167,14 @@ extension PassphraseStrength {
             return prefixes
         }()
 
-        /// The system word list (about 210,000 lower-case English words), sorted, if the app can read it; empty if
+        /// The system word list (about 230,000 English words and names, in lower case), sorted, if the app can read it; empty if
         /// not.
         static let systemWords: [String] = {
             guard let text = try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8) else { return [] }
-            return text.split(separator: "\n")
-                .filter { $0.count >= 3 && $0.allSatisfy { $0.isASCII && $0.isLowercase } }
-                .map(String.init).sorted()
+            // Names of people and places are listed with a capital.
+            return Set(text.split(separator: "\n")
+                .filter { $0.utf8.count >= 3 && $0.utf8.allSatisfy { (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) } }
+                .map { $0.lowercased() }).sorted()
         }()
         /// Every system word counts as ranked behind all the common ones.
         static let systemWordBits = log2(Double(common.count + max(systemWords.count, 1)))
@@ -251,6 +277,32 @@ extension PassphraseStrength {
         abigail ella grace chloe hannah anna jasmine natalie samantha rachel rebecca laura amy julia kate katie helen \
         alice victoria diana smith johnson williams jones miller davis wilson anderson taylor moore jackson white \
         harris martin thompson clark lewis walker hall allen young king wright scott green baker adams nelson hill
+        """
+
+        /// Cities, countries and states, some written without their space, as in passwords.
+        static let places = """
+        london paris tokyo sydney melbourne brisbane perth adelaide hobart darwin canberra auckland wellington christchurch newyork chicago boston \
+        houston dallas austin phoenix philadelphia washington seattle portland denver detroit atlanta miami orlando tampa nashville memphis \
+        baltimore cleveland cincinnati pittsburgh milwaukee minneapolis indianapolis columbus charlotte sacramento oakland sandiego sanfrancisco \
+        sanjose losangeles lasvegas neworleans kansascity stlouis saltlakecity honolulu anchorage brooklyn manhattan queens bronx hollywood \
+        toronto montreal vancouver ottawa calgary edmonton winnipeg quebec halifax manchester liverpool birmingham glasgow edinburgh cardiff \
+        belfast dublin leeds sheffield bristol nottingham newcastle southampton portsmouth plymouth leicester coventry oxford cambridge brighton \
+        berlin hamburg munich munchen cologne koln frankfurt stuttgart dusseldorf dortmund leipzig dresden hannover nuremberg vienna wien salzburg \
+        zurich geneva basel bern amsterdam rotterdam utrecht brussels antwerp marseille lyon toulouse nice bordeaux strasbourg madrid barcelona \
+        valencia seville sevilla malaga bilbao lisbon lisboa porto rome roma milan milano naples napoli turin torino florence firenze venice venezia \
+        bologna athens istanbul ankara izmir warsaw warszawa krakow gdansk prague praha budapest bucharest sofia belgrade zagreb copenhagen \
+        stockholm oslo helsinki reykjavik moscow moskva petersburg kiev kyiv minsk riga vilnius tallinn cairo casablanca lagos nairobi capetown \
+        johannesburg dubai abudhabi doha riyadh jerusalem telaviv beirut baghdad tehran karachi lahore islamabad delhi mumbai bangalore chennai \
+        kolkata hyderabad dhaka kathmandu colombo bangkok hanoi saigon singapore jakarta bali manila kualalumpur hongkong shanghai beijing shenzhen \
+        taipei seoul busan osaka kyoto nagoya sapporo mexico havana bogota lima santiago buenosaires montevideo caracas quito saopaulo riodejaneiro \
+        brasilia america usa england scotland ireland wales britain unitedkingdom unitedstates australia newzealand canada germany deutschland \
+        france spain espana italy italia portugal netherlands holland belgium switzerland austria poland polska sweden norway denmark finland \
+        iceland greece turkey turkiye russia ukraine romania hungary croatia serbia egypt morocco nigeria kenya southafrica israel india pakistan \
+        bangladesh thailand vietnam malaysia indonesia philippines china taiwan japan korea brazil brasil argentina chile colombia peru cuba \
+        jamaica europe africa asia california texas florida nevada arizona colorado oregon alaska hawaii virginia carolina georgia alabama \
+        tennessee kentucky louisiana mississippi missouri michigan minnesota wisconsin illinois indiana ohio pennsylvania newjersey maryland \
+        delaware connecticut massachusetts vermont maine oklahoma arkansas kansas nebraska dakota montana wyoming utah idaho iowa queensland \
+        victoria tasmania
         """
 
         static let german = """
@@ -407,8 +459,12 @@ private struct Analysis {
     /// wider set. prefix[i] is the sum for chars[0..<i].
     let randomPrefix: [Double]
 
-    /// Estimates of repeated units, shared with the analyses of those units.
-    final class Cache { var repeats: [String: Double] = [:] }
+    /// Estimates of repeated units, and what the guesser knows, shared with the analyses of the passphrase's parts.
+    final class Cache {
+        var repeats: [String: Double] = [:]
+        let known: [[Character]]
+        init(known: [[Character]] = []) { self.known = known }
+    }
     let cache: Cache
 
     init(_ chars: [Character], referenceYear: Int, cache: Cache = Cache()) {
@@ -427,14 +483,66 @@ private struct Analysis {
         let ascii = log2(Double(max(pool, 10)))
         let other = log2(Double(pool + 100))
         var prefix = [0.0]
-        for character in chars { prefix.append(prefix.last! + (character.isASCII ? ascii : other)) }
+        for character in chars {
+            prefix.append(prefix.last! + (character.isASCII ? ascii : Self.otherScriptBits(character) ?? other))
+        }
         randomPrefix = prefix
     }
 
+    /// Letters of other scripts. Saker has no word lists or keyboard layouts for them, so a run of them is taken for
+    /// words or a keyboard row, not random letters: about what a common word costs an attacker for its length.
+    private static func otherScriptBits(_ character: Character) -> Double? {
+        guard let scalar = character.unicodeScalars.first else { return nil }
+        // Symbols and emoji come from a few favourites and neighbours in a picker.
+        guard character.isLetter else { return 4 }
+        switch scalar.value {
+        case ..<0x250, 0x1E00...0x1EFF: return nil  // Latin, with accents.
+        case 0x3040...0x30FF, 0x3400...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0x20000...0x3FFFF: return 4  // Chinese, Japanese, Korean.
+        default: return 2
+        }
+    }
+
+    /// The cheapest of the passphrase as it stands and as two passphrases mixed together: p*a*s*s*w*o*r*d and
+    /// a1b2c3d4e5f6 are no harder than their halves, plus how they were mixed.
     func estimate() -> (Double, [Match]) {
+        var best = estimateJoined()
+        let n = chars.count
+        guard n >= 8 else { return best }
+        func consider(_ first: [Character], _ second: [Character], _ mixing: Double) {
+            guard first.count >= 3, second.count >= 3 else { return }
+            let a = part(first).estimateAsTyped()
+            guard a.0 + mixing < best.0 else { return }
+            let b = part(second).estimateAsTyped()
+            if a.0 + b.0 + mixing < best.0 { best = (a.0 + b.0 + mixing, a.1 + b.1) }
+        }
+        let even = chars.indices.filter { $0 % 2 == 0 }.map { chars[$0] }, odd = chars.indices.filter { $0 % 2 == 1 }.map { chars[$0] }
+        consider(even, odd, 2)
+        // Letters and digits among symbols, or letters among anything else, wherever they are.
+        for kind in [{ $0.isLetter || $0.isNumber }, { $0.isLetter }] as [(Character) -> Bool] {
+            let rest = chars.filter { !kind($0) }
+            let places = (0..<rest.count).reduce(0.0) { $0 + log2(Double(n - $1) / Double($1 + 1)) }
+            consider(chars.filter(kind), rest, places + 1)
+        }
+        return best
+    }
+
+    private func part(_ chars: [Character]) -> Analysis { Analysis(chars, referenceYear: referenceYear, cache: cache) }
+
+    /// The same separator between words is one choice, not one for each gap: the passphrase without it, plus that choice.
+    private func estimateJoined() -> (Double, [Match]) {
+        let whole = estimateAsTyped()
+        let separators = Set(chars.filter { " -_.,/+".contains($0) })
+        guard separators.count == 1, let separator = separators.first else { return whole }
+        let joined = chars.filter { $0 != separator }
+        guard !joined.isEmpty else { return whole }
+        let (bits, matches) = part(joined).estimateAsTyped()
+        return bits + 4 < whole.0 ? (bits + 4, matches) : whole
+    }
+
+    private func estimateAsTyped() -> (Double, [Match]) {
         guard !chars.isEmpty else { return (0, []) }
         var found = dictionaryMatches() + phraseMatches() + sequenceMatches() + keyboardMatches() + dateMatches()
-        found += separatorMatches() + repeatMatches() + earlierRepeatMatches()
+        found += separatorMatches() + repeatMatches() + earlierRepeatMatches() + knownMatches()
         return cheapest(found)
     }
 
@@ -605,6 +713,21 @@ private struct Analysis {
         return bits
     }
 
+    // MARK: What the guesser knows
+
+    /// The username and the like, with the usual capitals and swapped letters.
+    private func knownMatches() -> [Match] {
+        var matches: [Match] = []
+        for word in cache.known where word.count <= folded.count {
+            for start in 0...folded.count - word.count {
+                let range = start..<start + word.count
+                guard let swaps = leetVariants(Array(folded[range])).filter({ $0.letters == word }).map(\.bits).min() else { continue }
+                matches.append(Match(range: range, pattern: .known, bits: 3 + swaps + capitalBits(range)))
+            }
+        }
+        return matches
+    }
+
     // MARK: Phrases
 
     /// Two or more consecutive words of a well-known phrase, run together or with one separator between them, in any
@@ -714,7 +837,7 @@ private struct Analysis {
                 // Only the shortest unit: abab is ab twice, not also abab once.
                 guard count >= 2, !(1..<unit).contains(where: { unit % $0 == 0 && isPeriodic(base, $0) }) else { continue }
                 let key = String(base)
-                let bits = cache.repeats[key] ?? Analysis(Array(base), referenceYear: referenceYear, cache: cache).estimate().0
+                let bits = cache.repeats[key] ?? part(Array(base)).estimateJoined().0
                 cache.repeats[key] = bits
                 for times in 2...count {
                     matches.append(Match(range: start..<start + times * unit, pattern: .repeated, bits: max(bits, 1) + log2(Double(times))))

@@ -57,13 +57,10 @@ struct DownloadResume: Codable, Equatable {
 
     /// Puts a part, which begins at `offset`, in its place in the file and deletes it. If this is interrupted, doing it again
     /// gives the same file.
-    @concurrent static func join(_ part: URL, at offset: Int64, into file: URL) async throws {
+    @concurrent static func join(_ part: URL, at offset: Int64, into file: DownloadFile) async throws {
         guard size(of: part) != nil else { return }
-        guard let has = size(of: file), has >= offset else { throw CocoaError(.fileReadCorruptFile) }
-        let from = try FileHandle(forReadingFrom: part), to = try FileHandle(forUpdating: file)
+        let from = try FileHandle(forReadingFrom: part), to = try file.open(from: offset)
         defer { try? from.close(); try? to.close() }
-        try to.truncate(atOffset: UInt64(offset))
-        try to.seek(toOffset: UInt64(offset))
         while let data = try from.read(upToCount: 4 << 20), !data.isEmpty { try to.write(contentsOf: data) }
         try to.synchronize()
         try FileManager.default.removeItem(at: part)

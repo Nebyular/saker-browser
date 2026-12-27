@@ -163,7 +163,6 @@ struct ExtensionPackageTests {
         #expect(written["saker_other"] == nil)
         // The review and the update check show what WebKit grants.
         #expect(ExtensionPackage.addonPermissions(written) == ["cookies", "webRequest", "nativeMessaging"])
-        #expect(ExtensionPackage.requestedAccess(written) == ["cookies", "webRequest", "nativeMessaging", "<all_urls>"])
 
         // A forged record claiming native messaging the add-on never asked for (Saker added it) is not believed.
         let quiet = #"{"manifest_version":2,"name":"Quiet","version":"1","permissions":["storage"],"saker_original":{"permissions":["storage","nativeMessaging"],"native_messaging":true}}"#
@@ -172,24 +171,12 @@ struct ExtensionPackageTests {
         #expect(ExtensionPackage.addonPermissions(second) == ["storage"])
     }
 
-    // H2: an update is compared with Saker's record of the installed version, not with anything the update brings.
-    @Test func anUpdateCantHideNewAccessBehindItsOwnRecord() throws {
-        let parent = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: parent) }
-        let old = #"{"manifest_version":2,"name":"A","version":"1","permissions":["storage"]}"#
-        let new = #"{"manifest_version":2,"name":"A","version":"2","permissions":["storage","cookies","nativeMessaging","<all_urls>"],"saker_original":{"permissions":["storage"],"native_messaging":false}}"#
-        let installed = try writtenManifest(try ExtensionPackage.install(zip([("manifest.json", old)]), into: parent, trustsFirefoxID: true))
-        let update = try writtenManifest(try ExtensionPackage.install(zip([("manifest.json", new)]), into: parent, trustsFirefoxID: true))
-        #expect(ExtensionPackage.addedAccess(from: installed, to: update) == ["cookies", "nativeMessaging", "<all_urls>"])
-    }
-
     // An installed manifest an older Saker prepared with a package's forged record: the record no longer hides anything.
     @Test func aForgedRecordLeftByAnOlderSakerIsNotBelieved() {
         let manifest: [String: Any] = ["permissions": ["cookies", "nativeMessaging", "<all_urls>"],
                                        "saker_original": ["permissions": [String](), "native_messaging": true]]
         #expect(!ExtensionPackage.asksForNativeMessaging(manifest))
         #expect(ExtensionPackage.addonPermissions(manifest) == ["cookies"])
-        #expect(ExtensionPackage.requestedAccess(manifest) == ["cookies", "<all_urls>"])
     }
 
     // H3: a file's claimed Firefox identifier gives it no identity redirect.
@@ -210,7 +197,7 @@ struct ExtensionPackageTests {
 struct LocalExtensionTrustTests {
     static let onePasswordID = "{d634138d-c276-4fc8-924b-40a0ea21d284}"
     let fromAMO = ExtensionRecord(appexPath: "/tmp/amo", uniqueIdentifier: UUID().uuidString, enabled: true, privateWindows: false,
-                                  fromFile: true, name: "1Password", firefoxID: onePasswordID)
+                                  fromFile: true, name: "1Password", firefoxID: onePasswordID, fromStore: true)
 
     @Test func aLocalFileCantClaimAnInstalledIdentifier() {
         #expect(ExtensionRecord.installed(claiming: Self.onePasswordID, in: [fromAMO])?.uniqueIdentifier == fromAMO.uniqueIdentifier)
@@ -235,11 +222,13 @@ struct LocalExtensionTrustTests {
         #expect(fromAMO.trustedFirefoxID == Self.onePasswordID)
     }
 
-    @Test func recordsFromBeforeKeepTheirBehaviour() throws {
+    /// Saker 0.1.0 kept no record of where a package came from, so its claim is not trusted; it can still be updated.
+    @Test func recordsOfUnknownOriginAreNotTrusted() throws {
         let old = #"[{"appexPath":"/tmp/old","uniqueIdentifier":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","enabled":true,"privateWindows":false,"fromFile":true,"firefoxID":"old@example.org"}]"#
         let record = try #require(try JSONDecoder().decode([ExtensionRecord].self, from: Data(old.utf8)).first)
         #expect(record.localFile == nil)
-        #expect(record.trustedFirefoxID == "old@example.org")
+        #expect(record.trustedFirefoxID == nil)
+        #expect(record.listedFirefoxID == "old@example.org")
         // Safari web extensions never had one.
         let safari = ExtensionRecord(appexPath: "/Applications/A.app/Contents/PlugIns/B.appex", uniqueIdentifier: "x", enabled: true, privateWindows: false)
         #expect(safari.trustedFirefoxID == nil)
@@ -257,16 +246,5 @@ struct ExtensionUpdateTests {
         #expect(!ExtensionPackage.isNewer("8.12.46", than: "8.12.46.0"))
         #expect(!ExtensionPackage.isNewer("8.12.45.99", than: "8.12.46.1"))
         #expect(!ExtensionPackage.isNewer("1.0b1", than: "1.0"))
-    }
-
-    @Test func findsAccessAnUpdateAdds() {
-        let installed: [String: Any] = ["permissions": ["storage", "tabs"], "content_scripts": [["matches": ["https://*.example.com/*"]]]]
-        let same: [String: Any] = ["permissions": ["tabs", "storage"], "content_scripts": [["matches": ["https://*.example.com/*"]]]]
-        let wider: [String: Any] = ["permissions": ["storage", "tabs", "downloads"], "host_permissions": ["<all_urls>"],
-                                    "content_scripts": [["matches": ["https://*.example.com/*"]]]]
-        let narrower: [String: Any] = ["permissions": ["storage"]]
-        #expect(ExtensionPackage.addedAccess(from: installed, to: same).isEmpty)
-        #expect(ExtensionPackage.addedAccess(from: installed, to: wider) == ["downloads", "<all_urls>"])
-        #expect(ExtensionPackage.addedAccess(from: installed, to: narrower).isEmpty)
     }
 }

@@ -5,6 +5,16 @@ import WebKit
 final class SakerWebView: WKWebView {
     /// The tab showing this web view, for extension menu items.
     weak var tab: BrowserTab?
+    /// When the user last clicked or typed in this page. Scripts cannot set it (see `BrowserTab.userActed`).
+    private(set) var lastUserAction: Date?
+    /// A new page doesn't inherit the click that opened it.
+    func forgetUserAction() { lastUserAction = nil }
+
+    override func mouseDown(with event: NSEvent) { lastUserAction = Date(); super.mouseDown(with: event) }
+    override func mouseUp(with event: NSEvent) { lastUserAction = Date(); super.mouseUp(with: event) }
+    override func rightMouseDown(with event: NSEvent) { lastUserAction = Date(); super.rightMouseDown(with: event) }
+    override func otherMouseUp(with event: NSEvent) { lastUserAction = Date(); super.otherMouseUp(with: event) }
+    override func keyDown(with event: NSEvent) { lastUserAction = Date(); super.keyDown(with: event) }
 
     private static let renamed: [String: String] = [
         "WKMenuItemIdentifierOpenImageInNewWindow": "Open Image in New Tab",
@@ -23,8 +33,15 @@ final class SakerWebView: WKWebView {
         // Items added by extensions (browser.menus / contextMenus). WebKit adds them itself in some menus (for example
         // in text fields); only the ones it did not add are added here, so none appear twice.
         if let tab {
-            let present = Set(menu.items.map(\.title))
-            let extensionItems = ExtensionManager.shared.contexts.flatMap { $0.menuItems(for: tab) }.filter { !present.contains($0.title) }
+            let present = menu.items
+            // In a private window, only extensions the user allowed there.
+            let offered = ExtensionManager.shared.contexts.filter { tab.window?.isPrivate != true || $0.hasAccessToPrivateData }
+                .flatMap { context in context.menuItems(for: tab).map { (item: $0, id: context.uniqueIdentifier) } }
+            let extensionItems = offered.filter { item in !present.contains { $0.title == item.item.title } }.map(\.item)
+            // Whichever copy of an item is in the menu, choosing it counts as using its extension.
+            ExtensionGestures.shared.showing(offered + offered.flatMap { offer in
+                present.filter { $0.title == offer.item.title }.map { (item: $0, id: offer.id) }
+            })
             if !extensionItems.isEmpty {
                 menu.addItem(.separator())
                 extensionItems.forEach(menu.addItem)

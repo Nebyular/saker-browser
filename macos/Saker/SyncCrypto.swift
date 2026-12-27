@@ -41,6 +41,44 @@ enum SyncCrypto {
         return Keys(masterKey: hkdf(stretched, info: "saker-sync v1 master"), authKey: hkdf(stretched, info: "saker-sync v1 auth"))
     }
 
+    // MARK: Version 2 (saker-sync-v2.md, sections 3.1 and 7.3)
+
+    static let bundleAAD2 = Data("saker-sync v2 bundle".utf8)
+
+    /// `signingKey` is a P-256 private key. It proves the passphrase without sending anything a server could use elsewhere,
+    /// and is never stored.
+    struct Keys2: Sendable {
+        var masterKey: Data
+        var signingKey: P256.Signing.PrivateKey
+        var publicKey: Data { signingKey.publicKey.x963Representation }
+    }
+
+    /// The username goes into the salt, so a server can't prepare guesses for all its accounts at once.
+    static func deriveKeys2(username: String, passphrase: String, salt: Data, memoryKiB: Int, iterations: Int) throws -> Keys2 {
+        guard acceptable(memoryKiB: memoryKiB, iterations: iterations, salt: salt) else { throw CryptoError.unsupportedParameters }
+        let own = hkdf(salt, info: "saker-sync v2 salt|" + username.lowercased(), count: 16)
+        let stretched = try stretch(passphrase: passphrase, salt: own, memoryKiB: memoryKiB, iterations: iterations)
+        var signing: P256.Signing.PrivateKey?, n = 0
+        while signing == nil {
+            signing = try? P256.Signing.PrivateKey(rawRepresentation: hkdf(stretched, info: "saker-sync v2 sign|\(n)"))
+            n += 1
+        }
+        return Keys2(masterKey: hkdf(stretched, info: "saker-sync v2 master"), signingKey: signing!)
+    }
+
+    /// What a proof signs: each field after its length as 4 big-endian bytes.
+    static func proofMessage(purpose: String, username: String, host: String, spki: Data, challenge: Data, detail: Data) -> Data {
+        var message = Data()
+        for field in [Data("saker-sync v2 proof".utf8), Data(purpose.utf8), Data(username.lowercased().utf8), Data(host.utf8), spki, challenge, detail] {
+            withUnsafeBytes(of: UInt32(field.count).bigEndian) { message.append(contentsOf: $0) }
+            message += field
+        }
+        return message
+    }
+
+    /// The first 16 bytes of a payload's SHA-256, to recognise it again (section 3.5).
+    static func shortDigest(_ data: Data) -> Data { Data(SHA256.hash(data: data).prefix(16)) }
+
     static func stretch(passphrase: String, salt: Data, memoryKiB: Int, iterations: Int) throws -> Data {
         guard acceptable(memoryKiB: memoryKiB, iterations: iterations, salt: salt) else { throw CryptoError.unsupportedParameters }
         let password = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
@@ -52,9 +90,9 @@ enum SyncCrypto {
         return Data(output)
     }
 
-    static func hkdf(_ ikm: Data, info: String) -> Data {
+    static func hkdf(_ ikm: Data, info: String, count: Int = 32) -> Data {
         let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: ikm), salt: Data(), info: Data(info.utf8),
-                                         outputByteCount: 32)
+                                         outputByteCount: count)
         return key.withUnsafeBytes { Data($0) }
     }
 
@@ -174,6 +212,15 @@ struct SyncClock: Codable, Equatable, Sendable {
         }
     }
 
+    /// How far ahead of this device's clock another device's stamp may be. A later one would win every merge for good.
+    static let tolerance: Int64 = 86_400_000
+    static func currentMillis() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) }
+
+    /// Whether a stamp is so far in the future that no device with a working clock made it.
+    static func isTooFarAhead(_ stamp: String, now: Int64 = currentMillis()) -> Bool {
+        Stamp(stamp).map { $0.millis > now + tolerance } ?? false
+    }
+
     /// The last stamp made or seen.
     var last: String?
     var device: String
@@ -184,8 +231,9 @@ struct SyncClock: Codable, Equatable, Sendable {
     }
 
     /// A stamp for a local change at `now` (milliseconds since 1970).
-    mutating func tick(now: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))) -> String {
-        let previous = last.flatMap(Stamp.init)
+    mutating func tick(now: Int64 = currentMillis()) -> String {
+        // A last stamp from the far future (kept by an earlier version) is not carried on.
+        let previous = last.flatMap(Stamp.init).flatMap { $0.millis > now + Self.tolerance ? nil : $0 }
         var next: Stamp
         if let previous, now <= previous.millis {
             next = Stamp(millis: previous.millis, counter: previous.counter + 1, device: device)
@@ -199,7 +247,8 @@ struct SyncClock: Codable, Equatable, Sendable {
 
     /// Before applying a received record.
     mutating func receive(_ stamp: String) {
-        guard Stamp(stamp) != nil else { return }
+        // One from the far future would be carried on into every later stamp.
+        guard Stamp(stamp) != nil, !Self.isTooFarAhead(stamp) else { return }
         if last.map({ stamp > $0 }) ?? true { last = stamp }
     }
 }

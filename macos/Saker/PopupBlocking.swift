@@ -35,8 +35,10 @@ final class PopupBlocking: NSObject, WKScriptMessageHandler {
     }
 
     /// The site's remembered answer for pop-ups, from the profile, or only from the window in a private window.
-    static func allowed(_ site: String, in window: BrowserWindowModel?) -> Bool {
-        if window?.isPrivate == true { return (window?.privatePermissions[site + " " + SitePermissionKind.popups.rawValue] ?? ProfileStore.shared.defaultPermission(.popups)) == true }
+    static func allowed(_ site: String, in tab: BrowserTab) -> Bool {
+        // A page whose certificate isn't trusted may not be the site the user allowed.
+        if tab.hasUntrustedCertificate { return false }
+        if tab.isPrivate { return (tab.window?.privatePermissions[site + " " + SitePermissionKind.popups.rawValue] ?? ProfileStore.shared.defaultPermission(.popups)) == true }
         return ProfileStore.shared.permission(.popups, for: site) == true
     }
 
@@ -45,7 +47,7 @@ final class PopupBlocking: NSObject, WKScriptMessageHandler {
             guard let tab = (message.webView as? SakerWebView)?.tab, let text = message.body as? String, text.count <= 8192 else { return }
             let base = message.frameInfo.request.url ?? message.webView?.url
             let target = text.isEmpty ? nil : URL(string: text, relativeTo: base)?.absoluteURL
-            tab.popupWasBlocked(target)
+            tab.popupWasBlocked(target, from: message.frameInfo)
         }
     }
 }
@@ -59,35 +61,47 @@ extension BrowserTab {
         /// The latest blocked address, if it is an ordinary web page Saker may open.
         var url: URL?
         var count = 1
+        /// The frame that tried, so WebKit opens the pop-up as that page's own.
+        var frame: WKFrameInfo?
     }
 
-    func popupWasBlocked(_ target: URL?) {
-        guard let page = webView.url, let scheme = page.scheme?.lowercased(), scheme == "http" || scheme == "https",
+    /// The notice names the page on screen; pop-ups its other sites' frames try to open are blocked without one.
+    func popupWasBlocked(_ target: URL?, from frame: WKFrameInfo) {
+        guard let page = url, let scheme = page.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = page.host() else { return }
         let site = SitePermission.origin(scheme: scheme, host: host, port: page.port ?? 0)
+        guard PageNotifications.site(of: frame.securityOrigin) == site else { return }
         let url = target.flatMap { BrowsingDataRules.isRecordable($0) ? $0 : nil }
         if var blocked = blockedPopup, blocked.site == site {
             blocked.count += 1
+            blocked.frame = frame
             if let url { blocked.url = url }
             blockedPopup = blocked
         } else {
-            blockedPopup = BlockedPopup(site: site, host: host, url: url)
+            blockedPopup = BlockedPopup(site: site, host: host, url: url, frame: frame)
         }
     }
 
     /// Opens the blocked pop-up's page in a tab after this one, because the user asked.
     func openBlockedPopup() {
-        guard let url = blockedPopup?.url, let window else { return }
+        guard let blocked = blockedPopup, let url = blocked.url, let frame = blocked.frame else { return }
         blockedPopup = nil
-        let tab = window.makeTab()
-        tab.loadForUser(url)
-        window.insert(tab, after: self, select: true)
+        // Opened by the page itself, so the pop-up's site sees where the request came from. WebKit takes a script Saker
+        // runs for the user as a click.
+        let preferences = webView.configuration.preferences, allowed = preferences.javaScriptCanOpenWindowsAutomatically
+        preferences.javaScriptCanOpenWindowsAutomatically = true
+        opensPopupForUser = true
+        Task {
+            _ = try? await webView.callAsyncJavaScript("window.open(address)", arguments: ["address": url.absoluteString], in: frame, contentWorld: SiteIcons.world)
+            opensPopupForUser = false
+            if !allowed { applyPopupPermission() }
+        }
     }
 
     /// Lets this site open pop-ups from now on, and opens the one just blocked.
     func allowPopups() {
         guard let blocked = blockedPopup else { return }
-        if window?.isPrivate == true {
+        if isPrivate {
             window?.privatePermissions[blocked.site + " " + SitePermissionKind.popups.rawValue] = true
         } else {
             ProfileStore.shared.remember(.popups, for: blocked.site, allowed: true)
@@ -99,8 +113,8 @@ extension BrowserTab {
     /// Lets the page on screen open windows without a click only if the user allowed it for its site.
     func applyPopupPermission() {
         var allowed = false
-        if let page = webView.url, let scheme = page.scheme?.lowercased(), scheme == "http" || scheme == "https", let host = page.host() {
-            allowed = PopupBlocking.allowed(SitePermission.origin(scheme: scheme, host: host, port: page.port ?? 0), in: window)
+        if let page = url, let scheme = page.scheme?.lowercased(), scheme == "http" || scheme == "https", let host = page.host() {
+            allowed = PopupBlocking.allowed(SitePermission.origin(scheme: scheme, host: host, port: page.port ?? 0), in: self)
         }
         let preferences = webView.configuration.preferences
         if preferences.javaScriptCanOpenWindowsAutomatically != allowed { preferences.javaScriptCanOpenWindowsAutomatically = allowed }

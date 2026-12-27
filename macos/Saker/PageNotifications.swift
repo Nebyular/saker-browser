@@ -75,15 +75,24 @@ final class PageNotifications: NSObject, WKScriptMessageHandlerWithReply {
     /// Notifications on screen: macOS identifier → the tab and the page's own id for it.
     private struct Shown { weak var tab: BrowserTab?; let id: String; let page: URL? }
     private var shown: [String: Shown] = [:]
-    /// Pages (tab and address) that have asked already; a page asks at most once.
+    /// Sites that have asked already, by tab; each asks at most once.
     private var asked: Set<String> = []
 
     static func site(of origin: WKSecurityOrigin) -> String {
         SitePermission.origin(scheme: origin.protocol, host: origin.host, port: origin.port)
     }
 
+    /// Notifications need https, or a server on this Mac: anyone on the network can change an http page.
+    static func isSecure(_ page: URL) -> Bool {
+        page.scheme?.lowercased() == "https" || (page.scheme?.lowercased() == "http" && BrowsingDataRules.httpsUpgrade(of: page) == nil
+                                                 && page.host()?.lowercased().hasSuffix(".local") != true)
+    }
+
     private func answer(for site: String, in tab: BrowserTab) -> String {
-        if tab.window?.isPrivate == true { return "denied" }
+        // No notifications from private windows, but pages there can't tell: they see a site that hasn't asked.
+        if tab.isPrivate { return "default" }
+        // A page whose certificate isn't trusted may not be the site the user allowed.
+        if tab.hasUntrustedCertificate { return "denied" }
         switch ProfileStore.shared.permission(.notifications, for: site) {
         case true?: return "granted"
         case false?: return "denied"
@@ -93,20 +102,26 @@ final class PageNotifications: NSObject, WKScriptMessageHandlerWithReply {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
         guard let body = message.body as? [String: Any], let kind = body["kind"] as? String,
-              let tab = (message.webView as? SakerWebView)?.tab, let page = message.webView?.url,
-              ["http", "https"].contains(page.scheme?.lowercased() ?? "") else { return (nil, "Notifications are not available here") }
+              let tab = (message.webView as? SakerWebView)?.tab, tab.window != nil,
+              let page = tab.url, Self.isSecure(page) else { return (nil, "Notifications are not available here") }
         let site = Self.site(of: message.frameInfo.securityOrigin)
         // Only the page itself or a frame of the same site.
         let pageSite = SitePermission.origin(scheme: page.scheme ?? "", host: page.host() ?? "", port: page.port ?? 0)
-        guard message.frameInfo.isMainFrame || site == pageSite else { return ("denied", nil) }
+        // A sandboxed page has no site of its own, so it can't be given one's permission.
+        guard site == pageSite else { return ("denied", nil) }
         switch kind {
         case "permission":
             return (answer(for: site, in: tab), nil)
         case "request":
             let current = answer(for: site, in: tab)
-            let key = "\(ObjectIdentifier(tab).hashValue)|\(page.absoluteString)"
-            guard current == "default", !asked.contains(key) else { return (current, nil) }
+            let key = "\(tab.id)|\(site)"
+            guard current == "default", tab.userActed, !asked.contains(key) else { return (current, nil) }
             asked.insert(key)
+            if tab.isPrivate {
+                // As long as someone takes to answer Not now.
+                try? await Task.sleep(for: .milliseconds(Int.random(in: 1200...3500)))
+                return ("default", nil)
+            }
             return (await ask(site: site, host: message.frameInfo.securityOrigin.host, tab: tab), nil)
         case "show":
             guard answer(for: site, in: tab) == "granted", let id = body["id"] as? String, id.count <= 64 else { return (false, nil) }
@@ -132,9 +147,8 @@ final class PageNotifications: NSObject, WKScriptMessageHandlerWithReply {
         alert.addButton(withTitle: "Not now")
         alert.buttons[0].keyEquivalent = ""
         alert.buttons[2].keyEquivalent = "\r"
-        tab.window?.select(tab)
-        let response: NSApplication.ModalResponse
-        if let host = tab.window?.window { response = await alert.beginSheetModal(for: host) } else { response = alert.runModal() }
+        alert.holdBack(alert.buttons[0])
+        let response = await tab.presentSheet(alert)
         switch response {
         case .alertFirstButtonReturn:
             ProfileStore.shared.remember(.notifications, for: site, allowed: true)
@@ -180,13 +194,12 @@ final class PageNotifications: NSObject, WKScriptMessageHandlerWithReply {
             tab.window?.window?.makeKeyAndOrderFront(nil)
             NSApp.activate()
         }
-        let id = entry.id.replacingOccurrences(of: "\"", with: "")
-        tab.webView.evaluateJavaScript("window.__sakerNotificationEvent?.(\"\(id)\", \"\(type)\")", in: nil, in: .page)
+        tab.webView.callAsyncJavaScript("window.__sakerNotificationEvent?.(id, type)", arguments: ["id": entry.id, "type": type], in: nil, in: .page)
     }
 
-    /// Forgets a page's request when it navigates, so a new page may ask once.
-    func pageChanged(_ tab: BrowserTab) {
-        let prefix = "\(ObjectIdentifier(tab).hashValue)|"
+    /// Forgets which sites a closed tab's pages asked for.
+    func tabEnded(_ tab: BrowserTab) {
+        let prefix = "\(tab.id)|"
         asked = asked.filter { !$0.hasPrefix(prefix) }
     }
 }

@@ -17,10 +17,17 @@ final class DownloadItem: Identifiable {
     /// The number extensions know this download by (downloads API), unique while Saker runs.
     let extensionID: Int
     @ObservationIgnored private static var nextExtensionID = 1
+    /// Private downloads count separately, so gaps in the ordinary numbers don't tell an extension about them.
+    @ObservationIgnored private static var nextPrivateExtensionID = 1_000_000_001
     let started: Date
     let sourceURL: URL?
+    /// Where the file really came from, after any redirects.
+    fileprivate(set) var finalURL: URL?
     private(set) var filename: String
+    /// Where the file was put. Another file may be there by now: use `file` for anything that touches it.
     private(set) var destination: URL?
+    /// Which file this download made there; nil until it exists.
+    @ObservationIgnored private(set) var identity: FileIdentity?
     fileprivate(set) var state = State.downloading {
         didSet {
             guard state != oldValue else { return }
@@ -46,9 +53,13 @@ final class DownloadItem: Identifiable {
     @ObservationIgnored fileprivate weak var webView: WKWebView?
     @ObservationIgnored fileprivate var progressObservation: NSKeyValueObservation?
     /// A file on an FTP or SFTP server: how to fetch it (from an offset), and the running transfer.
-    typealias RemoteFetch = @Sendable (_ destination: URL, _ offset: Int64, _ progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void
+    typealias RemoteFetch = @Sendable (_ destination: DownloadFile, _ offset: Int64, _ progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void
     @ObservationIgnored fileprivate var remoteFetch: RemoteFetch?
     @ObservationIgnored fileprivate var remoteTask: Task<Void, Never>?
+
+    /// The user agreed to receive the file without encryption in HTTPS-only mode, and whether any step was unencrypted.
+    @ObservationIgnored fileprivate var allowsUnencrypted = false
+    @ObservationIgnored fileprivate var wasUnencrypted = false
 
     /// The page the download started from, for the quarantine record.
     let pageURL: URL?
@@ -62,15 +73,16 @@ final class DownloadItem: Identifiable {
     fileprivate init(download: WKDownload, webView: WKWebView?) {
         id = UUID()
         started = Date()
-        extensionID = Self.takeExtensionID()
-        pageURL = webView?.url
         // Private if its tab's window is private or its web view keeps no website data; a private download whose
         // window cannot be found is listed nowhere.
         let window = (webView as? SakerWebView)?.tab?.window
         isPrivate = window?.isPrivate == true || webView?.configuration.websiteDataStore.isPersistent == false
+        extensionID = Self.takeExtensionID(isPrivate: isPrivate)
+        let frame = download.originatingFrame, origin = frame.securityOrigin
+        pageURL = Self.page(shown: (webView as? SakerWebView)?.tab?.url, isMainFrame: frame.isMainFrame, scheme: origin.protocol, host: origin.host, port: origin.port)
         privateWindow = isPrivate ? window : nil
         sourceURL = download.originalRequest?.url
-        filename = download.originalRequest?.url?.lastPathComponent ?? "download"
+        filename = DownloadNaming.safeFilename(download.originalRequest?.url?.lastPathComponent ?? "download")
         self.webView = webView
         attach(download)
     }
@@ -79,13 +91,14 @@ final class DownloadItem: Identifiable {
     init(savedFile: URL, source: URL?, privateWindow: BrowserWindowModel? = nil) {
         id = UUID()
         started = Date()
-        extensionID = Self.takeExtensionID()
+        extensionID = Self.takeExtensionID(isPrivate: privateWindow != nil)
         pageURL = nil
         isPrivate = privateWindow != nil
         self.privateWindow = privateWindow
         sourceURL = source
         filename = savedFile.lastPathComponent
         destination = savedFile
+        identity = FileIdentity(of: savedFile)
         state = .completed
         if let size = (try? savedFile.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
             receivedBytes = Int64(size)
@@ -97,7 +110,7 @@ final class DownloadItem: Identifiable {
     fileprivate init(remote source: URL, filename: String, size: Int64?, privateWindow: BrowserWindowModel?, fetch: @escaping RemoteFetch) {
         id = UUID()
         started = Date()
-        extensionID = Self.takeExtensionID()
+        extensionID = Self.takeExtensionID(isPrivate: privateWindow != nil)
         pageURL = nil
         isPrivate = privateWindow != nil
         self.privateWindow = privateWindow
@@ -112,19 +125,22 @@ final class DownloadItem: Identifiable {
     fileprivate init(record: DownloadRecord, resume: DownloadResume?, part: (file: URL, offset: Int64)?) {
         id = record.id
         started = record.started
-        extensionID = Self.takeExtensionID()
+        extensionID = Self.takeExtensionID(isPrivate: false)
         pageURL = record.page
         isPrivate = false
         sourceURL = record.source
+        finalURL = record.final
         filename = record.filename
-        destination = record.path.map { URL(fileURLWithPath: $0) }
+        identity = record.identity ?? record.adoptedIdentity(canResume: resume != nil)
+        // An unfinished download that made no file, or whose file is gone, has no claim to the name.
+        if identity != nil || record.state == .completed { destination = record.path.map { URL(fileURLWithPath: $0) } }
         receivedBytes = record.received
         expectedBytes = record.expected
         self.resume = resume
         self.part = part
         if resume != nil, record.state != .completed {
             // What is on disk counts, not what was last written down.
-            receivedBytes = part.map { $0.offset + (DownloadResume.size(of: $0.file) ?? 0) } ?? destination.flatMap(DownloadResume.size) ?? 0
+            receivedBytes = part.map { $0.offset + (DownloadResume.size(of: $0.file) ?? 0) } ?? file?.size ?? 0
         }
         switch record.state {
         case .completed: state = .completed
@@ -147,7 +163,8 @@ final class DownloadItem: Identifiable {
         case .failed(let reason): kind = .failed; message = reason
         }
         return DownloadRecord(id: id, started: started, source: Self.recordable(sourceURL), page: Self.recordable(pageURL), filename: filename,
-                              path: destination?.path, state: kind, message: message, received: receivedBytes, expected: expectedBytes)
+                              path: destination?.path, state: kind, message: message, received: receivedBytes, expected: expectedBytes,
+                              identity: identity, final: Self.recordable(finalURL))
     }
 
     /// Only web and server addresses are saved, never data: or blob: ones (which hold the file itself) or sign-in details.
@@ -157,19 +174,38 @@ final class DownloadItem: Identifiable {
         return url
     }
 
-    private static func takeExtensionID() -> Int {
+    private static func takeExtensionID(isPrivate: Bool) -> Int {
+        if isPrivate {
+            defer { nextPrivateExtensionID += 1 }
+            return nextPrivateExtensionID
+        }
         defer { nextExtensionID += 1 }
         return nextExtensionID
+    }
+
+    /// The page to record for a download: the one on screen (never one still loading), or the site of the embedded frame that
+    /// started it. Nil if that frame has no site of its own.
+    nonisolated static func page(shown: URL?, isMainFrame: Bool, scheme: String, host: String, port: Int) -> URL? {
+        if isMainFrame { return shown }
+        guard !host.isEmpty, ["http", "https"].contains(scheme) else { return nil }
+        return URL(string: SitePermission.origin(scheme: scheme, host: host, port: port) + "/")
+    }
+
+    /// The website or server to show as the file's source.
+    var site: String? {
+        guard let url = finalURL ?? sourceURL, ["http", "https", "ftp", "ftps", "sftp"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url.host(percentEncoded: true).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     fileprivate func attach(_ download: WKDownload) {
         self.download = download
         transferStarts()
         state = .downloading
-        progressObservation = download.progress.observe(\.completedUnitCount, options: [.initial, .new]) { [weak self] progress, _ in
+        progressObservation = download.progress.observe(\.completedUnitCount, options: [.initial, .new]) { [weak self, weak download] progress, _ in
             let received = progress.completedUnitCount, expected = progress.totalUnitCount
             Task { @MainActor in
-                guard let self else { return }
+                // A late report from before a pause would count from the new place.
+                guard let self, let download, self.download === download else { return }
                 let before = self.part?.offset ?? 0
                 self.progressed(to: before + received, of: expected > 0 ? before + expected : self.resume?.total ?? -1)
             }
@@ -180,6 +216,7 @@ final class DownloadItem: Identifiable {
         receivedBytes = received
         expectedBytes = expected
         guard state == .downloading else { return }
+        if part == nil, received > 0 { claimFile() }
         let now = Date()
         // A resumed download jumps from nothing to where it stopped; that is not its speed.
         guard let last = lastSample, last.bytes > 0, received >= last.bytes else { lastSample = (now, received); return }
@@ -198,30 +235,62 @@ final class DownloadItem: Identifiable {
         return Double(expectedBytes - receivedBytes) / speed
     }
 
-    /// The finished file is gone from the Downloads folder (Saker cannot tell for other folders after a restart).
-    var isMissing: Bool {
-        guard state == .completed, let destination,
-              let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
-              destination.path.hasPrefix(folder.path + "/") else { return false }
-        return !FileManager.default.fileExists(atPath: destination.path)
+    private var presence: FileIdentity.Presence { destination.map { FileIdentity.presence(of: identity, at: $0) } ?? .gone }
+
+    /// This download's file, if it is still where it was put: never another file that has taken its name.
+    var file: DownloadFile? {
+        guard let destination, let identity, presence == .same else { return nil }
+        return DownloadFile(url: destination, identity: identity)
     }
+
+    /// The finished file was moved, deleted or replaced (Saker cannot tell for folders outside Downloads after a restart).
+    var isMissing: Bool { state == .completed && [.gone, .other].contains(presence) }
+
+    /// The finished file to open. One Saker may not look at after a restart is left to macOS.
+    var openableFile: URL? { state == .completed && !isMissing ? destination : nil }
 
     /// Whether Saker can move the finished file to the Trash.
     var canDeleteFile: Bool {
-        guard state == .completed, let destination else { return false }
-        // isDeletableFile alone also accepts a file that is gone.
-        return FileManager.default.fileExists(atPath: destination.path) && FileManager.default.isDeletableFile(atPath: destination.path)
+        guard state == .completed, let file else { return false }
+        return FileManager.default.isDeletableFile(atPath: file.url.path)
     }
 
+    /// The name was chosen; WebKit makes the file.
     fileprivate func setDestination(_ url: URL) {
         destination = url
+        identity = nil
+        receivedBytes = 0
         filename = url.lastPathComponent
     }
 
-    /// Deletes the incomplete file of a download that cannot be resumed, so no partial file is left in Downloads.
+    fileprivate func setFile(_ file: DownloadFile) {
+        destination = file.url
+        identity = file.identity
+        filename = file.url.lastPathComponent
+    }
+
+    /// Remembers which file WebKit made. WebKit never replaces a file, so once anything has arrived (or the download has
+    /// `ended` well) the file there is this download's. Before that only an empty one that Saker made can be.
+    fileprivate func claimFile(ended: Bool = false) {
+        guard identity == nil, let destination else { return }
+        guard receivedBytes > 0 || ended || DownloadResume.size(of: destination) == 0 && FileIdentity.isMadeBySaker(destination) else { return }
+        identity = FileIdentity(of: destination)
+    }
+
+    /// Deletes the incomplete file of a download that cannot be resumed, so no partial file is left in Downloads. The name
+    /// is then free for others, so the download gives it up.
     fileprivate func removePartialFile() {
-        guard state != .completed, let destination else { return }
-        try? FileManager.default.removeItem(at: destination)
+        guard state != .completed else { return }
+        claimFile()
+        if let file { try? FileManager.default.removeItem(at: file.url) }
+        destination = nil
+        identity = nil
+    }
+
+    /// The bytes that are there to go on from.
+    func resumableBytes() -> Int64? {
+        guard let resume, let has = file?.size, has > 0, has <= resume.total else { return nil }
+        return has
     }
 
     /// Whether the downloads list of `window` shows this download: every window shows ordinary downloads; a private
@@ -248,6 +317,22 @@ struct DownloadRecord: Codable, Equatable {
     var message: String?
     var received: Int64
     var expected: Int64
+    /// Which file is meant (absent in lists from 0.1.2 and earlier), and the address after redirects.
+    var identity: FileIdentity?
+    var final: URL?
+
+    /// For a list without identities: the file at the path, if it can only be this download's.
+    func adoptedIdentity(canResume: Bool) -> FileIdentity? {
+        guard let path, let found = FileIdentity(of: URL(fileURLWithPath: path)) else { return nil }
+        let age = Double(found.created) / 1_000_000_000 - started.timeIntervalSince1970
+        switch state {
+        case .completed:
+            // The user may have changed the file since; programs that save keep its creation date.
+            return DownloadResume.size(of: URL(fileURLWithPath: path)) == received || (-5...86_400).contains(age) ? found : nil
+        default:
+            return canResume && age >= -5 && FileIdentity.isMadeBySaker(URL(fileURLWithPath: path)) ? found : nil
+        }
+    }
 }
 
 /// The profile's downloads, shared by all windows. Files go straight to the Downloads folder, as on Windows. The list is
@@ -296,7 +381,14 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     private var resumeFolder: URL? { directory?.appendingPathComponent("download-resume", isDirectory: true) }
     private func resumeFile(_ id: UUID) -> URL? { resumeFolder?.appendingPathComponent(id.uuidString + ".resume") }
 
+    /// When a row last came, went or changed its buttons.
+    @ObservationIgnored private var lastMoved = Date.distantPast
+    /// Whether the rows have stood still long enough that a click is on the one the user meant: a website can add
+    /// downloads at any moment.
+    var isSettled: Bool { Date().timeIntervalSince(lastMoved) > 0.5 }
+
     fileprivate func listChanged() {
+        lastMoved = Date()
         guard directory != nil, saveTask == nil else { return }
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -331,7 +423,8 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     private func partFile(for item: DownloadItem, at offset: Int64) -> URL {
         let folder = item.isPrivate ? nil : resumeFolder
         if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let file = (folder ?? FileManager.default.temporaryDirectory).appendingPathComponent("\(item.id.uuidString).\(offset).part")
+        let name = "\(item.id.uuidString).\(offset).part"
+        let file = folder?.appendingPathComponent(name) ?? PrivateTemporaryFiles.path(name)
         try? FileManager.default.removeItem(at: file)
         return file
     }
@@ -345,16 +438,22 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         return nil
     }
 
-    /// Joins what arrived since the last pause to the file.
-    private func joinPart(of item: DownloadItem) async {
-        guard let part = item.part, let destination = item.destination else { return }
+    /// Joins what arrived since the last pause to the file. False if that failed: the file is then not whole.
+    @discardableResult
+    private func joinPart(of item: DownloadItem) async -> Bool {
+        guard let part = item.part else { return true }
+        defer { item.part = nil }
         do {
-            try await DownloadResume.join(part.file, at: part.offset, into: destination)
+            // A whole new copy needs nothing of a file that was moved meanwhile, only a name.
+            if part.offset == 0, item.file == nil { item.setFile(try createFile(named: item.filename)) }
+            guard let file = item.file else { throw DownloadFile.changed }
+            try await DownloadResume.join(part.file, at: part.offset, into: file)
+            return true
         } catch {
             browserLog.error("Joining a download failed: \(error.localizedDescription, privacy: .public)")
             try? FileManager.default.removeItem(at: part.file)
+            return false
         }
-        item.part = nil
     }
 
     private func discardUnfinished(_ item: DownloadItem) {
@@ -367,8 +466,23 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     // MARK: Quitting
 
     /// Downloads that would be lost if Saker quit now: private ones, and those the server cannot continue.
-    var lostByQuitting: Int { items.filter { $0.state == .downloading && ($0.isPrivate || !$0.canPause || $0.remoteFetch != nil) }.count }
-    var hasActive: Bool { items.contains { $0.state == .downloading } }
+    var lostByQuitting: Int { (items + unlisted).filter { $0.state == .downloading && ($0.isPrivate || !$0.canPause || $0.remoteFetch != nil) }.count }
+    var hasActive: Bool { (items + unlisted).contains { $0.state == .downloading } }
+
+    /// Saves the list as Saker quits. Private downloads end here, so nothing unfinished of theirs stays on disk.
+    func saveForQuit() {
+        for item in items + unlisted where item.isPrivate && item.state != .completed {
+            let download = item.download
+            item.download = nil
+            item.remoteTask?.cancel()
+            item.state = .cancelled
+            discardUnfinished(item)
+            download?.cancel { _ in }
+        }
+        save()
+        // Tests running at the same time share the folder.
+        if !SyncManager.isTesting { PrivateTemporaryFiles.removeOwn() }
+    }
 
     /// Pauses what can go on after a restart, waiting a few seconds at most.
     func pauseForQuit() async {
@@ -377,7 +491,7 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         let deadline = Date().addingTimeInterval(4)
         while active.contains(where: { $0.state == .downloading }), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
         items.forEach { $0.remoteTask?.cancel() }
-        save()
+        saveForQuit()
     }
 
     /// The downloads `window` lists (private downloads only in their own window).
@@ -385,10 +499,11 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
 
     func activeCount(in window: BrowserWindowModel?) -> Int { items(in: window).filter { $0.state == .downloading }.count }
 
-    /// A private window is closing: its downloads leave the list (their files stay; one still downloading finishes
-    /// unlisted), along with any private download whose window is already gone.
+    /// A private window is closing: its downloads leave the list (finished files stay, unfinished ones go; one still
+    /// downloading finishes unlisted), along with any private download whose window is already gone.
     func privateWindowClosed(_ window: BrowserWindowModel) {
         let leaving = items.filter { $0.isPrivate && ($0.privateWindow == nil || $0.privateWindow === window) }
+        for item in leaving where item.state != .downloading && item.state != .completed { discardUnfinished(item) }
         unlisted = (unlisted + leaving).filter { $0.state == .downloading && $0.destination != nil }
         items.removeAll { item in leaving.contains { $0 === item } }
     }
@@ -405,6 +520,7 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     /// Lists a file an extension saved straight to disk.
     @discardableResult
     func addSaved(_ file: URL, from source: String?, privateWindow: BrowserWindowModel? = nil) -> DownloadItem {
+        Self.quarantine(DownloadFile(existing: file))
         if privateWindow == nil { Self.recordSource(file, source: source.flatMap(URL.init(string:)), page: nil) }
         let item = DownloadItem(savedFile: file, source: source.flatMap(URL.init(string:)), privateWindow: privateWindow)
         items.insert(item, at: 0)
@@ -416,7 +532,7 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     func forget(where shouldForget: (DownloadItem) -> Bool) {
         for item in items where item.state != .downloading && shouldForget(item) {
             // An unfinished file is no use once its download is forgotten.
-            if item.resume != nil || item.remoteFetch != nil { discardUnfinished(item) }
+            if item.state != .completed { discardUnfinished(item) }
         }
         items.removeAll { $0.state != .downloading && shouldForget($0) }
     }
@@ -452,8 +568,9 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
             // It may have finished meanwhile.
             guard item.state == .downloading, item.download === download else { return }
             item.download = nil
+            item.claimFile()
             await joinPart(of: item)
-            if item.resume == nil { discardUnfinished(item) }
+            if item.resume == nil || isUnlisted(item) { discardUnfinished(item) }
             item.state = item.resume == nil && state == .paused ? .failed("This server can't continue downloads, so it starts again.") : state
         }
     }
@@ -488,7 +605,8 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         item.state = .downloading
         Task {
             await joinPart(of: item)
-            if let resume = item.resume, let has = item.destination.flatMap(DownloadResume.size), has > 0, has <= resume.total {
+            // Only from this download's own file: another may have taken its name.
+            if let resume = item.resume, let has = item.resumableBytes() {
                 if has == resume.total { finish(item); return }
                 item.part = (partFile(for: item, at: has), has)
                 webView.startDownload(using: resume.request(from: has), completionHandler: follow)
@@ -518,38 +636,45 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         ExtensionServices.shared.downloadCreated(item)
         Task {
             guard let destination = await chooseDestination(for: item.filename, item: item, host: window?.window) else { return }
-            item.setDestination(destination)
-            runRemote(item)
+            do {
+                // The file is made at once, so its name stays this download's however long the server takes.
+                item.setFile(try ProfileStore.shared.settings.askWhereToSave ? .create(at: destination) : createFile(named: item.filename))
+                runRemote(item)
+            } catch { item.state = .failed(error.localizedDescription) }
         }
         return item
     }
 
     private func runRemote(_ item: DownloadItem) {
-        guard let destination = item.destination, let fetch = item.remoteFetch else { item.state = .failed(Self.cannotRetry); return }
+        guard let fetch = item.remoteFetch else { item.state = .failed(Self.cannotRetry); return }
         let previous = item.remoteTask
         item.transferStarts()
         item.state = .downloading
         item.remoteTask = Task {
             // A paused transfer finishes writing before the next one starts.
             await previous?.value
-            let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)??.int64Value ?? 0
             do {
-                try await fetch(destination, size) { received, expected in
+                // The file was moved or replaced, or removed because nothing had arrived: this starts a new one.
+                if item.file == nil { item.setFile(try createFile(named: item.filename)) }
+                guard let file = item.file else { throw DownloadFile.changed }
+                try await fetch(file, file.size ?? 0) { received, expected in
                     Task { @MainActor in if item.state == .downloading { item.progressed(to: received, of: expected) } }
                 }
                 guard item.state == .downloading else { return }
-                let final = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)??.int64Value ?? 0
+                let final = item.file?.size ?? item.receivedBytes
                 item.receivedBytes = final
                 item.expectedBytes = final
+                Self.quarantine(item.file)
                 item.state = .completed
             } catch {
                 if item.state == .downloading { item.state = .failed(error.localizedDescription) }
+                if isUnlisted(item) { discardUnfinished(item) } else if item.file?.size == 0 { item.removePartialFile() }
             }
         }
     }
 
     func open(_ item: DownloadItem) {
-        guard item.state == .completed, let url = item.destination else { return }
+        guard let url = item.openableFile else { return }
         // Gatekeeper checks apps and installers here, as when they are opened in Finder.
         NSWorkspace.shared.open(url)
     }
@@ -561,13 +686,13 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     }
 
     func showInFinder(_ item: DownloadItem) {
-        guard let url = item.destination else { return }
+        guard let url = item.openableFile ?? item.file?.url else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     /// Moves the finished file to the Trash and takes the download off the list.
     func deleteFile(of item: DownloadItem) {
-        guard item.canDeleteFile, let url = item.destination else { return }
+        guard item.canDeleteFile, let url = item.file?.url else { return }
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             forget { $0 === item }
@@ -584,6 +709,16 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
             // Taken off the list before it began (a closed private window).
             return nil
         }
+        guard await allowsConnection(of: item, to: response.url, host: download.webView?.window) else {
+            item.download = nil
+            item.part = nil
+            if item.resume == nil { discardUnfinished(item) }
+            item.state = .cancelled
+            return nil
+        }
+        // The user can cancel while asked.
+        guard item.state == .downloading, item.download === download else { return nil }
+        item.finalURL = response.url
         if let part = item.part, let resume = item.resume {
             switch resume.answer(response, from: part.offset) {
             case .rest:
@@ -629,38 +764,119 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
             try? FileManager.default.removeItem(at: chosen)
             return chosen
         }
-        return DownloadNaming.uniqueDestination(in: folder, for: suggestedFilename)
+        return DownloadNaming.uniqueDestination(in: folder, for: suggestedFilename, taken: promisedNames)
+    }
+
+    /// Names given to downloads whose files WebKit is about to make.
+    private var promisedNames: Set<String> {
+        Set((items + unlisted).filter { $0.state == .downloading && $0.identity == nil }.compactMap(\.destination).map(DownloadNaming.key))
+    }
+
+    /// An empty file of its own for a download, in the Downloads folder.
+    private func createFile(named name: String) throws -> DownloadFile {
+        guard let folder = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            throw RemoteError.failed("Downloads are unavailable.")
+        }
+        return try .create(in: folder, for: name, taken: promisedNames)
+    }
+
+    private func isUnlisted(_ item: DownloadItem) -> Bool { unlisted.contains { $0 === item } }
+
+    // MARK: HTTPS-only mode
+
+    /// Whether any step to a file was over plain HTTP, which others on the network can read and change.
+    nonisolated static func isUnencrypted(_ addresses: [URL?]) -> Bool {
+        addresses.contains { $0.flatMap(BrowsingDataRules.httpsUpgrade) != nil }
+    }
+
+    func download(_ download: WKDownload, decidedPolicyForHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> WKDownload.RedirectPolicy {
+        guard let item = item(for: download) else {
+            _ = await download.cancel()
+            return .cancel
+        }
+        let isAllowed = item.allowsUnencrypted || allowsInsecure(request.url, for: download)
+        if ProfileStore.shared.settings.httpsOnly, !isAllowed, Self.dropsEncryption(from: response.url, to: request.url) {
+            // Stopped before anything is asked for over HTTP: the address itself can be private.
+            item.download = nil
+            item.part = nil
+            if item.resume == nil || isUnlisted(item) { discardUnfinished(item) }
+            item.state = .failed("HTTPS-only mode stopped this download: the website sent it on to an address without encryption.")
+            // Refusing the redirect alone isn't enough: WebKit then reads the redirect's own answer as a file for a download that is
+            // gone, and takes that as a fault that ends its network process.
+            _ = await download.cancel()
+            return .cancel
+        }
+        if !isAllowed, Self.isUnencrypted([response.url, request.url]) { item.wasUnencrypted = true }
+        return .allow
+    }
+
+    /// Whether a redirect leaves an encrypted (or this Mac's own) address for a plain HTTP one.
+    nonisolated static func dropsEncryption(from old: URL?, to new: URL?) -> Bool { !isUnencrypted([old]) && isUnencrypted([new]) }
+
+    /// The user chose to open this site over HTTP.
+    private func allowsInsecure(_ address: URL?, for download: WKDownload?) -> Bool {
+        guard let address, let store = download?.webView?.configuration.websiteDataStore else { return false }
+        return BrowserTab.allowsInsecure(address, in: store)
+    }
+
+    /// In HTTPS-only mode, asks before saving a file that came over plain HTTP.
+    private func allowsConnection(of item: DownloadItem, to address: URL?, host: NSWindow?) async -> Bool {
+        guard ProfileStore.shared.settings.httpsOnly, !item.allowsUnencrypted,
+              item.wasUnencrypted || [item.sourceURL, address].contains(where: { Self.isUnencrypted([$0]) && !allowsInsecure($0, for: item.download) }) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "This download isn't encrypted"
+        alert.informativeText = "You chose HTTPS-only mode, but “\(DownloadNaming.safeFilename(address?.lastPathComponent ?? item.filename).limited(characters: 80, bytes: 320))” comes over HTTP. Others on the network could read or change it."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Download Anyway")
+        let answer = if let host { await alert.beginSheetModal(for: host) } else { alert.runModal() }
+        item.allowsUnencrypted = answer == .alertSecondButtonReturn
+        return item.allowsUnencrypted
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let item = item(for: download), item.state == .downloading else { return }
         item.download = nil
+        if item.part == nil { item.claimFile(ended: true) }
         Task {
-            await joinPart(of: item)
+            guard await joinPart(of: item) else {
+                if item.resume == nil || isUnlisted(item) { discardUnfinished(item) }
+                item.state = .failed("The file could not be saved, or was moved before it was complete. Try again.")
+                return
+            }
             finish(item)
         }
     }
 
     /// The last piece is on disk. A file that isn't as long as the server said is never passed off as complete.
     private func finish(_ item: DownloadItem) {
-        if let resume = item.resume, let size = item.destination.flatMap(DownloadResume.size), size != resume.total {
+        if let resume = item.resume, let size = item.file?.size, size != resume.total {
             discardUnfinished(item)
             item.state = .failed("The download was incomplete. Try again to start from the beginning.")
             return
         }
-        if let total = item.resume?.total { item.receivedBytes = total; item.expectedBytes = total }
+        if let total = item.resume?.total ?? item.file?.size { item.receivedBytes = total; item.expectedBytes = total }
         setResume(nil, for: item)
+        Self.quarantine(item.file)
         // No "Where from" for private downloads (Spotlight indexes it); macOS's quarantine stays on every file.
-        if let file = item.destination, !item.isPrivate { Self.recordSource(file, source: item.sourceURL, page: item.pageURL) }
+        if let file = item.file?.url, !item.isPrivate { Self.recordSource(file, source: item.finalURL ?? item.sourceURL, asked: item.sourceURL, page: item.pageURL) }
         item.state = .completed
+    }
+
+    /// macOS marks what Saker makes; this makes sure, for a disk or a WebKit that didn't.
+    nonisolated static func quarantine(_ file: DownloadFile?) {
+        guard var url = file?.url, (try? url.resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties == nil else { return }
+        var values = URLResourceValues()
+        values.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String, kLSQuarantineAgentNameKey as String: "Saker"]
+        do { try url.setResourceValues(values) } catch { browserLog.error("A download could not be quarantined: \(error.localizedDescription, privacy: .public)") }
     }
 
     /// Every file Saker creates is already quarantined by macOS (the App Sandbox marks it, with Saker as the agent), so
     /// Gatekeeper checks downloads when they are opened, as Windows adds the Mark of the Web. Saker leaves that mark
     /// alone and adds where the file came from (Finder's "Where from", com.apple.metadata:kMDItemWhereFroms), as Safari does.
-    nonisolated static func recordSource(_ file: URL, source: URL?, page: URL?) {
-        // Only web addresses are recorded (not blob: or data: addresses, which hold the file itself).
-        let sources = [source, page].compactMap { $0 }
+    nonisolated static func recordSource(_ file: URL, source: URL?, asked: URL? = nil, page: URL?) {
+        // Only web addresses are recorded (not blob: or data: addresses, which hold the file itself): where the file came
+        // from first, then the address asked for if that sent Saker elsewhere, then the page.
+        let sources = [source, asked == source ? nil : asked, page].compactMap { $0 }
             .filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") && $0.user == nil && $0.password == nil }
             .map(\.absoluteString)
         guard !sources.isEmpty, let data = try? PropertyListSerialization.data(fromPropertyList: sources, format: .binary, options: 0) else { return }
@@ -673,9 +889,10 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
     func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
         guard let item = item(for: download), item.state == .downloading else { return }
         item.download = nil
+        item.claimFile()
         Task {
             await joinPart(of: item)
-            if item.resume == nil { discardUnfinished(item) }
+            if item.resume == nil || isUnlisted(item) { discardUnfinished(item) }
             item.state = .failed(error.localizedDescription)
         }
     }
@@ -690,6 +907,6 @@ extension BrowserTab {
     @objc(_webView:contextMenuDidCreateDownload:)
     func webView(_ webView: WKWebView, contextMenuDidCreate download: WKDownload) {
         DownloadManager.shared.track(download, from: webView)
-        statusMessage = "Downloading “\(download.originalRequest?.url?.lastPathComponent ?? "file")”. See Downloads in the toolbar."
+        statusMessage = "Downloading “\(DownloadNaming.safeFilename(download.originalRequest?.url?.lastPathComponent ?? "file"))”. See Downloads in the toolbar."
     }
 }

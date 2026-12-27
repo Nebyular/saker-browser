@@ -5,6 +5,9 @@ import Testing
 /// Merging (spec 6) between devices through an in-memory stand-in for the server. No network, files or Keychain.
 struct SyncMergeTests {
     static let space = "8b0e3f5a-6c1d-4e2b-9a7f-0c1d2e3f4a5b"
+    /// A few minutes ahead of the clock, as another device's may be; far ahead is refused (see `SyncStampTests`).
+    static let soon = SyncClock.currentMillis() + 600_000
+    static func stamp(_ millis: Int64, _ device: String) -> String { SyncClock.Stamp(millis: millis, counter: 0, device: device).text }
     static let keys = SyncSpaceKeys(dataKey: SyncCrypto.random(32), idKey: SyncCrypto.random(32))
 
     /// Keeps each record's latest envelope, with a cursor, as the server does.
@@ -93,9 +96,9 @@ struct SyncMergeTests {
         b.sync(server)
         // B changes first, A later; B syncs last but A's change is newer.
         b.data.favourites[0].title = "From B"
-        b.engine.capture(b.data, now: 2_000_000_000_000)
+        b.engine.capture(b.data, now: Self.soon)
         a.data.favourites[0].title = "From A"
-        a.engine.capture(a.data, now: 2_000_000_000_500)
+        a.engine.capture(a.data, now: Self.soon + 500)
         a.sync(server)
         b.sync(server)
         a.sync(server)
@@ -122,9 +125,9 @@ struct SyncMergeTests {
         // A deletes Keep; B edits it later but hasn't sent the edit. B's edit is newer than the deletion's stamp, so B
         // keeps it and sends it, and A takes the newer edit: Keep comes back.
         a.data.favourites = []
-        a.engine.capture(a.data, now: 2_000_000_000_000)
+        a.engine.capture(a.data, now: Self.soon)
         b.data.favourites[0].title = "Kept on B"
-        b.engine.capture(b.data, now: 2_000_000_000_500)
+        b.engine.capture(b.data, now: Self.soon + 500)
         a.sync(server)
         b.sync(server)
         a.sync(server)
@@ -133,9 +136,9 @@ struct SyncMergeTests {
 
         // The other way round: B's unsent edit is older than A's deletion, so the deletion wins everywhere.
         b.data.favourites[0].title = "Edited early"
-        b.engine.capture(b.data, now: 2_000_000_001_000)
+        b.engine.capture(b.data, now: Self.soon + 1_000)
         a.data.favourites = []
-        a.engine.capture(a.data, now: 2_000_000_001_500)
+        a.engine.capture(a.data, now: Self.soon + 1_500)
         a.sync(server)
         b.sync(server)
         a.sync(server)
@@ -231,7 +234,7 @@ struct SyncMergeTests {
     }
 
     private func sealed(collection: String, id: String, payload: [String: JSONValue]) -> SyncAPI.Envelope {
-        let box = try! SyncCrypto.seal(JSONValue.object(payload).canonicalData, key: Self.keys.dataKey,
+        let box = try! SyncCrypto.seal(JSONValue.object(keyed(payload, collection, id)).canonicalData, key: Self.keys.dataKey,
                                        aad: SyncCrypto.recordAAD(space: Self.space, collection: collection, id: id))
         return SyncAPI.Envelope(space: Self.space, collection: collection, id: id, nonce: box.nonce, ciphertext: box.ciphertext, deleted: false)
     }
@@ -281,7 +284,8 @@ struct SyncMergeTests {
     }
 
     /// Spec 7.7: a full resync never drops local data because the server lacks it (a server could delete anything by
-    /// leaving it out); it sends it again, with its stamp. Deletions the server lacks are forgotten.
+    /// leaving it out); it sends it again, with its stamp. Deletions the server lacks are remembered, so it can't bring the
+    /// items back afterwards.
     @Test func fullResyncSendsAgainWhatTheServerNoLongerHas() throws {
         var a = Device("a")
         a.data.favourites = [favourite("Old", "https://old.example/"), favourite("Fresh", "https://fresh.example/"),
@@ -300,7 +304,7 @@ struct SyncMergeTests {
         a.engine.capture(a.data)
         a.engine.reconcile(seen: Set(server.records.keys))
         #expect(a.titles() == ["Old", "Fresh", "New here"])
-        #expect(!a.engine.state.records.values.contains { $0.deleted })
+        #expect(a.engine.state.records.values.filter(\.deleted).count == 1)
         let uploads = a.engine.pendingUploads(maxRecordBytes: 262_144)
         #expect(Set(uploads.map(\.key)).isSuperset(of: [old, home]))
         #expect(uploads.first { $0.key == old }?.changed == stamp)
@@ -354,7 +358,7 @@ struct SyncMergeTests {
         let server = Server()
         var a = Device("a"), b = Device("b")
         a.data.favourites = [favourite("Fav", "https://fav.example/")]
-        a.sync(server, now: 2_000_000_000_000)
+        a.sync(server, now: Self.soon)
         b.sync(server)
         let fav = a.data.favourites[0].id.uuidString.lowercased()
         let key = SyncSpaceState.key(SyncEngine.favourites, fav)
@@ -364,13 +368,13 @@ struct SyncMergeTests {
         #expect(b.titles() == ["Fav"])
         #expect(server.records[key]?.deleted == false)
         // A newer authentic deletion applies.
-        server.post([tombstone(collection: SyncEngine.favourites, id: fav, changed: "2100000000000-0000-a")])
+        server.post([tombstone(collection: SyncEngine.favourites, id: fav, changed: Self.stamp(Self.soon + 2_000, "a"))])
         b.sync(server)
         #expect(b.titles().isEmpty)
-        #expect(b.engine.state.records[key]?.deleted == true && b.engine.state.records[key]?.changed == "2100000000000-0000-a")
+        #expect(b.engine.state.records[key]?.deleted == true && b.engine.state.records[key]?.changed == Self.stamp(Self.soon + 2_000, "a"))
         // An older live version after it loses too; the device sends its deletion again.
         server.post([sealed(collection: SyncEngine.favourites, id: fav, payload: [
-            "v": .int(1), "changed": .string("2050000000000-0000-x"), "title": .string("Back"), "url": .string("https://fav.example/"),
+            "v": .int(1), "changed": .string(Self.stamp(Self.soon + 1_000, "x")), "title": .string("Back"), "url": .string("https://fav.example/"),
             "folder": .string(""), "position": .string("V")])])
         b.sync(server)
         #expect(b.titles().isEmpty && server.records[key]?.deleted == true)
@@ -378,7 +382,7 @@ struct SyncMergeTests {
         let sent = try #require(server.records[key])
         let plain = try SyncCrypto.open(.init(nonce: try #require(sent.nonce), ciphertext: try #require(sent.ciphertext)), key: Self.keys.dataKey,
                                         aad: SyncCrypto.recordAAD(space: Self.space, collection: SyncEngine.favourites, id: fav))
-        #expect(try JSONValue.decode(plain) == SyncEngine.tombstone("2100000000000-0000-a"))
+        #expect(try JSONValue.decode(plain) == SyncEngine.tombstone(Self.stamp(Self.soon + 2_000, "a"), version: 2))
     }
 
     @Test func historyDeletionsMustBeAuthentic() {
@@ -386,7 +390,7 @@ struct SyncMergeTests {
         var a = Device("a"), b = Device("b")
         let visit = HistoryRecord(url: "https://visit.example/", title: "Visit", visited: Date().addingTimeInterval(-60))
         let id = visit.id.uuidString.lowercased()
-        server.post(SyncEngine.seal([(SyncEngine.history, id, .object(["v": .int(1), "changed": .string("2000000000000-0000-a"),
+        server.post(SyncEngine.seal([(SyncEngine.history, id, .object(["v": .int(1), "changed": .string(Self.stamp(Self.soon, "a")),
                                                                         "url": .string(visit.url), "title": .string(visit.title),
                                                                         "visited": .string(SyncEngine.isoDate(visit.visited))]))],
                                     space: Self.space, keys: Self.keys, maxRecordBytes: 262_144))
@@ -400,7 +404,7 @@ struct SyncMergeTests {
         let tombstones = SyncEngine.seal(a.engine.historyTombstones(a.engine.pendingHistoryDeletions), space: Self.space, keys: Self.keys,
                                          maxRecordBytes: 262_144)
         #expect(tombstones.isEmpty)  // A never knew the visit, so it has nothing to delete
-        server.post([tombstone(collection: SyncEngine.history, id: id, changed: "2000000000001-0000-a")])
+        server.post([tombstone(collection: SyncEngine.history, id: id, changed: Self.stamp(Self.soon, "a"))])
         b.sync(server)
         #expect(b.data.history.isEmpty)
     }

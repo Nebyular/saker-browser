@@ -10,6 +10,8 @@ import os
 // - it replaces only the app bundle it lives in, never a path it is given;
 // - it installs only a newer version (or an explicit Development→Release return), checked again by the installer
 //   against the signed manifest, and removes staged copies that aren't installed;
+// - the installer runs only when this helper started it, never from a command line, and checks the app again once it is
+//   in place;
 // - it trusts only a manifest it verifies itself against that app's trust file, a disk image whose SHA-256 the manifest
 //   signs, and an app inside it signed by the same Developer ID team as the installed app, notarised, with the same
 //   identifier and the signed version.
@@ -18,9 +20,17 @@ let updaterLog = Logger(subsystem: "io.github.nebyular.saker.Updater", category:
 
 enum Installed {
     /// The app this helper belongs to: …/Saker.app/Contents/XPCServices/SakerUpdater.xpc → …/Saker.app.
-    static var app: URL {
-        Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL
-    }
+    /// From the code that is running, not the path it was started with, with every link resolved, and settled once:
+    /// whoever starts this helper can't aim it at another copy.
+    static let app: URL = {
+        var code: SecCode?, still: SecStaticCode?, path: CFURL?
+        if SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCopyStaticCode(code, [], &still) == errSecSuccess, let still {
+            SecCodeCopyPath(still, [], &path)
+        }
+        let helper = (path as URL?) ?? Bundle.main.bundleURL
+        let real = realpath(helper.path, nil).map { pointer in defer { free(pointer) }; return String(cString: pointer) } ?? helper.path
+        return URL(fileURLWithPath: real).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }()
 
     static func version(of app: URL) throws -> UpdateProtocol.Version {
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
@@ -44,6 +54,39 @@ enum Installed {
         return team
     }
 
+    /// The team that signed this running helper. The app around it must be that team's too (see `checkInstalled`).
+    static func ownTeam() throws -> String {
+        var code: SecCode?, still: SecStaticCode?, information: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCopyStaticCode(code, [], &still) == errSecSuccess, let still,
+              SecCodeCopySigningInformation(still, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let team = (information as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty else {
+            throw UpdateProtocol.Failure("This copy of Saker is not signed for distribution, so it cannot install updates.")
+        }
+        return team
+    }
+
+    /// The installed app is intact and this helper's own team's, so its update keys, channel and version can be believed.
+    static func checkInstalled(_ app: URL) throws -> String {
+        let team = try ownTeam()
+        var requirement: SecRequirement?
+        let text = "anchor apple generic and identifier \"io.github.nebyular.saker\" and certificate leaf[subject.OU] = \"\(team)\""
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
+            throw UpdateProtocol.Failure("The update requirement could not be built.")
+        }
+        let status = SecStaticCodeCheckValidity(try staticCode(app), SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), requirement)
+        try UpdateProtocol.need(status == errSecSuccess, "This copy of Saker has been changed, so it cannot install updates (\(status)).")
+        try checkIsSaker(app)
+        return team
+    }
+
+    /// Saker's helpers carry its identifier and version too, so the bundle must also be the app itself.
+    static func checkIsSaker(_ app: URL) throws {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        try UpdateProtocol.need(info?["CFBundlePackageType"] as? String == "APPL" && info?["CFBundleExecutable"] as? String == "Saker"
+                                && info?["CFBundleIdentifier"] as? String == "io.github.nebyular.saker", "The update is not the Saker app.")
+        _ = try UpdateClient.trust(inApp: app)
+    }
+
     /// Developer ID Application from `team`, Saker's identifier, intact including nested code, and notarised.
     static func check(_ app: URL, team: String) throws {
         let text = "anchor apple generic and identifier \"io.github.nebyular.saker\" and certificate leaf[subject.OU] = \"\(team)\""
@@ -52,9 +95,10 @@ enum Installed {
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
             throw UpdateProtocol.Failure("The update requirement could not be built.")
         }
-        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSRestrictToAppLike)
         let status = SecStaticCodeCheckValidity(try staticCode(app), flags, requirement)
         try UpdateProtocol.need(status == errSecSuccess, "The update is not a notarised Saker signed by the same developer (\(status)).")
+        try checkIsSaker(app)
     }
 
     /// The signed manifest kept beside a staged copy: `.Saker-update-<id>.app` → `.Saker-update-<id>.json`.
@@ -74,6 +118,28 @@ enum Installed {
         for name in names where name.hasPrefix(".Saker-update-") || name.hasPrefix(".Saker-previous-") {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
+    }
+
+    /// The signed manifest's bytes. A link, a pipe or anything else but a small ordinary file is refused, not waited for.
+    static func readManifest(_ file: URL) throws -> Data {
+        let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        try UpdateProtocol.need(descriptor >= 0, "The update's manifest cannot be read.")
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        try UpdateProtocol.need(fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_size <= 1 << 20,
+                                "The update's manifest is not an ordinary file.")
+        return try handle.readToEnd() ?? Data()
+    }
+
+    /// Whether the process that started this one is this same helper, signed by the installed app's team.
+    static func startedByHelper() -> Bool {
+        guard let identifier = Bundle.main.bundleIdentifier, let team = try? ownTeam() else { return false }
+        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+        var code: SecCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: getppid()] as CFDictionary, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 
     static func isSymbolicLink(_ url: URL) -> Bool {
@@ -125,6 +191,7 @@ final class UpdaterConnection: NSObject, UpdaterService, @unchecked Sendable {
 
     func stage(envelope: Data, channel: String, tag: String, explicitReturn: Bool, localImage: URL? = nil) async throws -> UpdateProtocol.Version {
         let target = Installed.app
+        let team = try Installed.checkInstalled(target)
         let trust = try UpdateClient.trust(inApp: target)
         let release = try UpdateProtocol.verify(trust, envelope: envelope, channel: channel, tag: tag)
         let current = try Installed.version(of: target)
@@ -133,7 +200,6 @@ final class UpdaterConnection: NSObject, UpdaterService, @unchecked Sendable {
         let minimum = release.minimumSystemVersion.split(separator: ".").compactMap { Int($0) } + [0, 0, 0]
         try UpdateProtocol.need((system.majorVersion, system.minorVersion, system.patchVersion) >= (minimum[0], minimum[1], minimum[2]),
                                 "This update needs macOS \(release.minimumSystemVersion) or later.")
-        let team = try Installed.team(of: target)
         if let staged, staged.version == release.version, FileManager.default.fileExists(atPath: staged.app.path) { return staged.version }
 
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("saker-update-\(UUID().uuidString)", isDirectory: true)
@@ -187,15 +253,28 @@ final class UpdaterConnection: NSObject, UpdaterService, @unchecked Sendable {
             // A detached copy of this helper, in its own session so it outlives Saker and this service.
             var attributes: posix_spawnattr_t?
             posix_spawnattr_init(&attributes)
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
-            defer { posix_spawnattr_destroy(&attributes) }
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            // The installer checks who started it, then says so here; until then this helper must not end.
+            let ready = Pipe()
+            var files: posix_spawn_file_actions_t?
+            posix_spawn_file_actions_init(&files)
+            posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
+            posix_spawn_file_actions_adddup2(&files, ready.fileHandleForWriting.fileDescriptor, 1)
+            posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0)
+            defer { posix_spawnattr_destroy(&attributes); posix_spawn_file_actions_destroy(&files) }
             let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
             let arguments = [executable, "--install", staged.app.path, String(clientPID), relaunch ? "relaunch" : "stay"]
             var argv = arguments.map { strdup($0) } + [nil]
             defer { argv.forEach { free($0) } }
             var child: pid_t = 0
-            let status = posix_spawn(&child, executable, nil, &attributes, &argv, environ)
+            let status = posix_spawn(&child, executable, &files, &attributes, &argv, environ)
+            try? ready.fileHandleForWriting.close()
             if status == 0 {
+                var waiting = pollfd(fd: ready.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                guard poll(&waiting, 1, 15_000) == 1, let answer = try? ready.fileHandleForReading.read(upToCount: 1), answer.count == 1 else {
+                    reply("The installer could not start.")
+                    return
+                }
                 updaterLog.notice("Installer started for \(staged.version.description, privacy: .public)")
                 self.staged = nil
                 reply(nil)
@@ -209,6 +288,11 @@ final class UpdaterConnection: NSObject, UpdaterService, @unchecked Sendable {
 /// `--install <staged app> <Saker's pid> relaunch|stay`: waits for Saker to quit, then swaps the apps.
 func installStaged(_ arguments: [String]) -> Int32 {
     guard arguments.count == 5, let pid = pid_t(arguments[3]) else { return 2 }
+    guard Installed.startedByHelper() else { updaterLog.error("Refused an install that Saker didn't ask for"); return 2 }
+    // Tell the helper that started this one that it may end; nothing more is written there.
+    try? FileHandle.standardOutput.write(contentsOf: Data([1]))
+    let null = open("/dev/null", O_WRONLY)
+    if null >= 0 { dup2(null, 1); close(null) }
     let staged = URL(fileURLWithPath: arguments[2]).standardizedFileURL
     let target = Installed.app
     // Only a staged copy this helper made, beside its own app.
@@ -219,46 +303,69 @@ func installStaged(_ arguments: [String]) -> Int32 {
         if Date() > deadline { updaterLog.error("Saker did not quit; the update waits."); return 1 }
         usleep(200_000)
     }
-    // The staged copy goes whatever happens: installed, or refused.
+    // The folder both apps are in, held open: the swap happens there even if something else takes its path.
+    let folder = open(target.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard folder >= 0 else { return 1 }
+    defer { close(folder) }
+    /// Swaps the two apps in one step, so there is always a Saker.app in place.
+    func swap() throws {
+        var held = stat(), named = stat()
+        try UpdateProtocol.need(fstat(folder, &held) == 0 && lstat(target.deletingLastPathComponent().path, &named) == 0
+                                && held.st_dev == named.st_dev && held.st_ino == named.st_ino, "Saker's folder was moved.")
+        try UpdateProtocol.need(renameatx_np(folder, staged.lastPathComponent, folder, target.lastPathComponent, UInt32(RENAME_SWAP)) == 0,
+                                "The update could not be put in place (\(errno)).")
+    }
+    // The staged copy goes whatever happens: installed, or refused. After the swap, that is the old app.
     defer { Installed.removeStaged(staged) }
     do {
         try UpdateProtocol.need(!Installed.isSymbolicLink(staged) && !Installed.isSymbolicLink(target)
                                 && !Installed.isSymbolicLink(Installed.manifest(for: staged)), "The update is a link.")
-        try Installed.check(staged, team: try Installed.team(of: target))
+        let team = try Installed.checkInstalled(target)
+        try Installed.check(staged, team: team)
         // Never an older or equal Saker, except a Development→Release return under a manifest this Saker trusts.
-        let envelope = try Data(contentsOf: Installed.manifest(for: staged))
-        try UpdateProtocol.checkInstall(try UpdateClient.trust(inApp: target), envelope: envelope,
-                                        staged: try Installed.version(of: staged), current: try Installed.version(of: target))
-        let backup = target.deletingLastPathComponent().appendingPathComponent(".Saker-previous-\(UUID().uuidString).app", isDirectory: true)
-        try FileManager.default.moveItem(at: target, to: backup)
+        let envelope = try Installed.readManifest(Installed.manifest(for: staged))
+        let trust = try UpdateClient.trust(inApp: target), current = try Installed.version(of: target)
+        try UpdateProtocol.checkInstall(trust, envelope: envelope, staged: try Installed.version(of: staged), current: current)
+        try swap()
         do {
-            try FileManager.default.moveItem(at: staged, to: target)
+            // What is in place now must be what was checked: the staged copy could have been changed in between.
+            try UpdateProtocol.need(!Installed.isSymbolicLink(target), "The update is a link.")
+            try Installed.check(target, team: team)
+            try UpdateProtocol.checkInstall(trust, envelope: envelope, staged: try Installed.version(of: target), current: current)
         } catch {
-            try? FileManager.default.moveItem(at: backup, to: target)
+            try swap()
             throw error
         }
-        try? FileManager.default.removeItem(at: backup)
         updaterLog.notice("Installed \(((try? Installed.version(of: target))?.description ?? "?"), privacy: .public)")
         if arguments[4] == "relaunch" { _ = try? run("/usr/bin/open", [target.path]) }
         return 0
     } catch {
         updaterLog.error("Install failed: \(error.localizedDescription, privacy: .public)")
-        if arguments[4] == "relaunch" { _ = try? run("/usr/bin/open", [target.path]) }
+        // Only a Saker that is intact: swapping back may have failed too.
+        if arguments[4] == "relaunch", (try? Installed.checkInstalled(target)) != nil { _ = try? run("/usr/bin/open", [target.path]) }
         return 1
     }
 }
 
 final class UpdaterDelegate: NSObject, NSXPCListenerDelegate {
-    /// Saker itself: the same team when signed for distribution, otherwise the same identifier (development builds).
-    static let clientRequirement: String = {
+    /// Saker itself: the same team. A build without a team goes by the identifier, which anyone can claim, so only a
+    /// Debug build may; otherwise nil, and nobody can connect.
+    static let clientRequirement: String? = {
+        // Saker's native messaging helper has the same identifier, but is not an app.
+        let app = " and info [CFBundlePackageType] = \"APPL\""
         if let team = try? Installed.team(of: Installed.app) {
-            return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"io.github.nebyular.saker\""
+            return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"io.github.nebyular.saker\"" + app
         }
-        return "identifier \"io.github.nebyular.saker\""
+        #if DEBUG
+        return "identifier \"io.github.nebyular.saker\"" + app
+        #else
+        return nil
+        #endif
     }()
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        connection.setCodeSigningRequirement(Self.clientRequirement)
+        guard let requirement = Self.clientRequirement else { return false }
+        connection.setCodeSigningRequirement(requirement)
         connection.exportedInterface = NSXPCInterface(with: UpdaterService.self)
         connection.exportedObject = UpdaterConnection(clientPID: connection.processIdentifier)
         connection.resume()

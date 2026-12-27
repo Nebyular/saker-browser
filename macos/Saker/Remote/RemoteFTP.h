@@ -20,6 +20,7 @@ typedef struct {
     int infoOnly;         // only the size and date of a file
     long long resumeFrom;
     const char *caFile;   // tests only; NULL uses the system's certificates
+    const char *proxy;    // a socks5h:// address; NULL connects directly
     long connectTimeout;  // seconds
     size_t (*write)(const void *bytes, size_t length, void *context); // returns length, or less to stop
     int (*progress)(long long received, long long expected, void *context); // non-zero stops the transfer

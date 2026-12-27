@@ -8,7 +8,10 @@ import Synchronization
 struct SyncBundle: Equatable, Sendable {
     private(set) var object: [String: JSONValue]
 
-    init() { object = ["v": .int(1), "spaces": .object([:])] }
+    init() { object = ["v": .int(2), "spaces": .object([:])] }
+
+    /// The account's version of the protocol, which the bundle is wrapped for (version 2, section 3.2).
+    var version: Int { object["v"]?.int == 2 ? 2 : 1 }
 
     init(plaintext: Data) throws {
         guard let object = (try? JSONValue.decode(plaintext))?.object, object["spaces"]?.object != nil else {
@@ -43,7 +46,13 @@ struct SyncBundle: Equatable, Sendable {
                 guard keys.count == list.count else { continue }
                 old = keys
             }
-            result[id] = SyncSpaceKeys(dataKey: data, idKey: idKey, dataKeyNext: next, dataKeysOld: old)
+            var idNext: Data?
+            if version == 2 {
+                // Both or neither (version 2, section 3.2): records sealed with the one have ids from the other.
+                idNext = Self.key(entry["idKeyNext"])
+                guard (next == nil) == (idNext == nil), (entry["idKeyNext"] == nil) == (idNext == nil) else { continue }
+            }
+            result[id] = SyncSpaceKeys(dataKey: data, idKey: idKey, dataKeyNext: next, dataKeysOld: old, idKeyNext: idNext, version: version)
         }
         return result
     }
@@ -76,12 +85,12 @@ struct SyncBundle: Equatable, Sendable {
     /// The most keys of given-up rotations a space keeps; a rotation is given up only when another starts.
     static let maxOldKeys = 16
 
-    /// Step 1: a fresh random `dataKeyNext` for every space, and this device as the one rotating. A rotation still
-    /// under way is given up, never reused: whoever it was meant to keep out (a device removed since, or anyone with
-    /// the old passphrase) may have seen its key. Its key moves to `dataKeysOld`, so records already sealed with it
-    /// stay readable until step 2 seals them again with the fresh key. Returns whether there was anything to rotate.
+    /// Step 1: a fresh random `dataKeyNext` and `idKeyNext` for every space. This device is named only for the space it is
+    /// linked to: the others go on with theirs at once. A rotation still under way is given up, never reused: whoever it was
+    /// meant to keep out (a device removed since, or anyone with the old passphrase) may have seen its keys. Its data key
+    /// moves to `dataKeysOld`, so step 2 can still tell records sealed with it. Returns whether there was anything to rotate.
     @discardableResult
-    mutating func startRotation(device: String, now: Int64) -> Bool {
+    mutating func startRotation(device: String, linked: String?, now: Int64) -> Bool {
         let keys = spaces
         guard !keys.isEmpty else { return false }
         updateSpaces { spaces in
@@ -93,27 +102,52 @@ struct SyncBundle: Equatable, Sendable {
                     entry["dataKeysOld"] = .array(old.map { .string($0.base64EncodedString()) })
                 }
                 entry["dataKeyNext"] = .string(SyncCrypto.random(32).base64EncodedString())
-                entry["rotation"] = .object(["device": .string(device), "started": .int(now)])
+                entry["idKeyNext"] = .string(SyncCrypto.random(32).base64EncodedString())
+                entry["rotation"] = .object(id == linked ? ["device": .string(device), "started": .int(now)] : ["started": .int(now)])
                 spaces[id] = .object(entry)
             }
         }
         return true
     }
 
-    /// Spaces with a rotation this device should finish now: one it started, or another device's that has waited
-    /// longer than `rotationTakeover` (or says nothing of who started it).
-    func rotationsToFinish(device: String, now: Int64) -> [String] {
-        let keys = spaces
-        return (object["spaces"]?.object ?? [:]).compactMap { id, entry in
-            guard keys[id]?.dataKeyNext != nil else { return nil }
-            let rotation = entry["rotation"]
-            if rotation?["device"]?.string == device { return id }
-            guard let started = rotation?["started"]?.int else { return id }
-            return now - started >= Self.rotationTakeover ? id : nil
-        }.sorted()
+    /// A device that had been away for longer than `rotationAway` before the rotation started waits this long: it may have
+    /// missed much, so others go first.
+    static let rotationPatience: Int64 = 24 * 60 * 60 * 1000, rotationAway: Int64 = 24 * 60 * 60 * 1000
+
+    /// Whether this device finishes the space's rotation now: one it started, one that names no device, or another device's
+    /// that has waited longer than `rotationTakeover` (or gives an impossible time, which would otherwise never be old
+    /// enough). `lastSettled` is when this device last completed a sync with no rotation under way.
+    func shouldFinishRotation(of space: String, device: String, lastSettled: Int64?, now: Int64) -> Bool {
+        guard spaces[space]?.dataKeyNext != nil else { return false }
+        let rotation = object["spaces"]?[space]?["rotation"]
+        let named = rotation?["device"]?.string
+        if named == device { return true }
+        guard let started = rotation?["started"]?.int, started > 0, started <= now + Self.rotationTakeover else { return true }
+        if started - (lastSettled ?? 0) > Self.rotationAway { return now - started >= Self.rotationPatience }
+        return named == nil || now - started >= Self.rotationTakeover
     }
 
-    var isRotating: Bool { spaces.values.contains { $0.dataKeyNext != nil } }
+    /// When the space's rotation started; nil without one.
+    func rotationStarted(_ space: String) -> Int64? {
+        spaces[space]?.dataKeyNext == nil ? nil : object["spaces"]?[space]?["rotation"]?["started"]?.int ?? 0
+    }
+
+    /// Moves a version 1 bundle to version 2 (section 9): the caller starts a rotation for every space in it. One that
+    /// version 1 left unfinished changed only the data key, which version 2 doesn't take: that key is kept for opening.
+    mutating func moveToVersion2() {
+        let pending = spaces.compactMapValues { keys in keys.idKeyNext == nil ? keys.dataKeyNext.map { (old: keys.dataKeysOld, key: $0) } : nil }
+        object["v"] = .int(2)
+        updateSpaces { spaces in
+            for (id, keys) in pending {
+                guard var entry = spaces[id]?.object else { continue }
+                let old = (keys.old.filter { $0 != keys.key } + [keys.key]).suffix(Self.maxOldKeys)
+                entry["dataKeysOld"] = .array(old.map { .string($0.base64EncodedString()) })
+                entry["dataKeyNext"] = nil
+                entry["rotation"] = nil
+                spaces[id] = .object(entry)
+            }
+        }
+    }
 
     /// Step 3: the space's `dataKeyNext` becomes its `dataKey`, if it is still `next` (the key its records were
     /// re-encrypted with). Returns whether it changed.
@@ -123,7 +157,9 @@ struct SyncBundle: Equatable, Sendable {
         updateSpaces { spaces in
             guard var entry = spaces[id]?.object else { return }
             entry["dataKey"] = .string(next.base64EncodedString())
+            entry["idKey"] = entry["idKeyNext"] ?? entry["idKey"]
             entry["dataKeyNext"] = nil
+            entry["idKeyNext"] = nil
             entry["dataKeysOld"] = nil
             entry["rotation"] = nil
             spaces[id] = .object(entry)
@@ -134,14 +170,16 @@ struct SyncBundle: Equatable, Sendable {
     // MARK: Wrapping
 
     /// Opens a bundle from the server. Its inner revision must be the one stored beside it (spec 3.2).
-    static func open(_ wrapped: SyncAPI.Bundle, masterKey: Data) throws -> SyncBundle {
+    static func open(_ wrapped: SyncAPI.Bundle, masterKey: Data, version: Int) throws -> SyncBundle {
         let plaintext: Data
         do {
-            plaintext = try SyncCrypto.open(.init(nonce: wrapped.nonce, ciphertext: wrapped.ciphertext), key: masterKey, aad: SyncCrypto.bundleAAD)
+            plaintext = try SyncCrypto.open(.init(nonce: wrapped.nonce, ciphertext: wrapped.ciphertext), key: masterKey,
+                                            aad: version == 2 ? SyncCrypto.bundleAAD2 : SyncCrypto.bundleAAD)
         } catch {
             throw SyncError.wrongPassphrase
         }
         let bundle = try SyncBundle(plaintext: plaintext)
+        guard bundle.version == version else { throw SyncError.damagedBundle }
         guard let inner = bundle.revision else {
             syncLog.error("Refused a key bundle without its revision inside")
             throw SyncError.bundleOutdated
@@ -150,13 +188,15 @@ struct SyncBundle: Equatable, Sendable {
             syncLog.error("Refused a key bundle whose revision doesn't match the one inside it")
             throw SyncError.bundleMismatch
         }
+        // Revisions count up from 1; one no account reaches would overflow when the next is written.
+        guard (1..<1 << 53).contains(inner) else { throw SyncError.damagedBundle }
         return bundle
     }
 
     /// Seals the bundle as `revision`, which is written inside it too.
     mutating func seal(masterKey: Data, revision: Int64) throws -> SyncAPI.Bundle {
         object["revision"] = .int(revision)
-        let sealed = try SyncCrypto.seal(plaintext, key: masterKey, aad: SyncCrypto.bundleAAD)
+        let sealed = try SyncCrypto.seal(plaintext, key: masterKey, aad: version == 2 ? SyncCrypto.bundleAAD2 : SyncCrypto.bundleAAD)
         return SyncAPI.Bundle(nonce: sealed.nonce, ciphertext: sealed.ciphertext, revision: revision)
     }
 }
@@ -167,6 +207,15 @@ struct SyncSecrets: Codable, Equatable, Sendable {
     var token: String?
     var masterKey: Data
     var bundle: Data
+    /// Encrypts saved addresses in the state file (section 3.5, step 4: nothing kept may depend on `idKey`). Nil before
+    /// version 2, which used a key made from `idKey`.
+    var localKey: Data?
+    /// The space's earlier id keys, newest first: for finding what an old id stood for.
+    var oldIDKeys: [Data]?
+    /// A new passphrase's key and salt, from before they are sent until the server's answer: without an answer, the
+    /// next bundle shows which passphrase counts.
+    var next: Next?
+    struct Next: Codable, Equatable, Sendable { var masterKey: Data; var salt: Data }
 }
 
 /// Where `SyncSecrets` are kept. The app uses the login Keychain; tests use memory, so they never touch the user's

@@ -417,7 +417,8 @@ features:
     scope: shared
     priority: should
     windows: {status: partial, notes: "Encrypted contact and form-value storage with explicit fill; automatic address autofill is not built (implemented-capabilities.md B30, saved-form-values.md)."}
-    macos: {status: partial, notes: "Saved addresses (name, organisation, email, phone, postal address) in Settings › Autofill, AES-GCM encrypted with a key in the login keychain, imported from vCard files, and filled only from Edit › Fill Address (test record 2026-12-04-m30-should-features.md). Arbitrary saved form values and Chromium import are not built."}
+    macos: {status: partial, notes: "Saved addresses (name, organisation, email, phone, postal address) in Settings › Autofill, AES-GCM encrypted with a key in the login keychain, imported from vCard files, and filled only from Edit › Fill Address, after a sheet that shows each value; hidden fields are left empty (test records 2026-12-04-m30-should-features.md, 2026-12-25-0.1.3-fixes.md). Arbitrary saved form values and Chromium import are not built."}
+    differences: "macOS shows the values and asks before filling, and skips fields the user can't see."
   - id: passwords.payment
     area: passwords
     title: Payment card autofill
@@ -435,7 +436,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "No automatic telemetry, upload or log attachment (saker-feedback.md)."}
-    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md). The one exception is the padlock's Check Encryption, which, when clicked, opens a cookie-free connection to the site on screen to read its TLS version (test record 2026-12-13-m34-profiles-tls-default-browser.md). A page's icon is asked for as part of the page; an icon on another server only over HTTPS and without cookies (test record 2026-12-25-m36-menu-icons-downloads-remote.md)."}
+    macos: {status: done, notes: "Saker makes no network requests of its own; only pages the user opens and their downloads (test record 2026-11-29-m6-system-integration.md). The one exception is the padlock's Check Encryption, which, when clicked, opens a cookie-free connection to the site on screen to read its TLS version (test record 2026-12-13-m34-profiles-tls-default-browser.md). A page's icon is asked for by the page itself, also when it is on another server (test record 2026-12-25-0.1.3-fixes.md)."}
     privacy: No analytics or usage pings.
   - id: privacy.crash-reports
     area: privacy
@@ -553,7 +554,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Setting, off by default: http pages are tried over https, and Saker asks before opening the http page. An https page opened directly, and an http-only site showed the question and opened after Continue (checked 2026-12-25 with a development build in a Windows 11 virtual machine)."}
-    macos: {status: done, notes: "Setting (off by default): http pages are tried over https; without a secure version Saker asks before opening the http page (test record 2026-11-29-m8-security-and-resilience.md)."}
+    macos: {status: done, notes: "Setting (off by default): http pages are tried over https; without a secure version Saker asks before opening the http page (test records 2026-11-29-m8-security-and-resilience.md, 2026-12-25-0.1.3-fixes.md)."}
   - id: security.certificates
     area: security
     title: Connection and certificate details
@@ -777,7 +778,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Checks at launch and hourly; notify-only by default or automatic download (saker-updates.md). Not yet run against a published release."}
-    macos: {status: partial, notes: "Checks GitHub at launch and hourly; notify, or download and install when Saker quits; the updater helper replaces the app after it quits. The helper's steps were run end to end with a test key; the full in-app flow awaits a published release (test record 2026-12-03-m23-updates.md)."}
+    macos: {status: done, notes: "Checks GitHub at launch and hourly; notify, or download and install when Saker quits. Checked in a macOS virtual machine against the published 0.1.2: found, downloaded, installed on quit and accepted by macOS (test record 2026-12-25-0.1.3-fixes.md). 0.1.2 and earlier find updates but never download them on their own; fixed in 0.1.3."}
     depends_on: [updates.signed]
   - id: updates.return-to-release
     area: updates

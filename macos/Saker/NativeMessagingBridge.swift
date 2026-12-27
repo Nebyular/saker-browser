@@ -11,6 +11,9 @@ final class NativeMessagingBridge: NSObject {
     private var connection: NSXPCConnection?
     private var ports: [String: WKWebExtension.MessagePort] = [:]
     private var oneShots: [String: CheckedContinuation<Data?, Error>] = [:]
+    /// The extension (its Saker identifier) each session belongs to, and the ports whose host is still starting.
+    private var owners: [String: String] = [:]
+    private var starting: [(owner: String, relay: PortRelay, port: WKWebExtension.MessagePort)] = []
 
     struct BridgeError: LocalizedError {
         let message: String
@@ -37,10 +40,27 @@ final class NativeMessagingBridge: NSObject {
         connection = nil
         let ended = ports
         ports = [:]
+        owners = [:]
         ended.values.forEach { $0.disconnect(throwing: BridgeError(message: "Saker’s native messaging helper stopped.")) }
         let waiting = oneShots
         oneShots = [:]
         waiting.values.forEach { $0.resume(throwing: BridgeError(message: "Saker’s native messaging helper stopped.")) }
+    }
+
+    /// The extension was turned off or removed: its hosts stop, whatever WebKit does with its ports.
+    func disconnect(_ owner: String) {
+        let pending = starting.filter { $0.owner == owner }
+        starting.removeAll { $0.owner == owner }
+        for entry in pending {
+            entry.relay.disconnected = true
+            entry.port.disconnect()
+        }
+        for session in owners.filter({ $0.value == owner }).keys {
+            owners[session] = nil
+            service()?.close(session: session)
+            ports.removeValue(forKey: session)?.disconnect()
+            oneShots.removeValue(forKey: session)?.resume(throwing: BridgeError(message: "The extension was turned off."))
+        }
     }
 
     private func open(host: String, extensionID: String) async throws -> String {
@@ -66,7 +86,7 @@ final class NativeMessagingBridge: NSObject {
     /// Called synchronously from WebKit's delegate call. The connection is confirmed at once and the port's handlers are
     /// in place before control returns: WebKit does not deliver the extension's messages to a port whose connection is
     /// still pending. Messages wait while the host starts; if it cannot start, the port is disconnected with the reason.
-    func connect(_ port: WKWebExtension.MessagePort, extensionID: String, completion: @escaping (Error?) -> Void) {
+    func connect(_ port: WKWebExtension.MessagePort, extensionID: String, owner: String, completion: @escaping (Error?) -> Void) {
         guard let host = port.applicationIdentifier else {
             completion(BridgeError(message: "No native messaging host was named."))
             return
@@ -84,11 +104,14 @@ final class NativeMessagingBridge: NSObject {
             MainActor.assumeIsolated {
                 relay.disconnected = true
                 guard let self, let session = relay.session, self.ports.removeValue(forKey: session) != nil else { return }
+                self.owners[session] = nil
                 self.service()?.close(session: session)
             }
         }
         completion(nil)
+        starting.append((owner, relay, port))
         Task { @MainActor in
+            defer { starting.removeAll { $0.relay === relay } }
             do {
                 let session = try await open(host: host, extensionID: extensionID)
                 if relay.disconnected {
@@ -96,21 +119,26 @@ final class NativeMessagingBridge: NSObject {
                     return
                 }
                 ports[session] = port
+                owners[session] = owner
                 relay.session = session
                 for message in relay.pending { try send(message, session: session) }
                 relay.pending = []
             } catch {
                 relay.pending = []
-                port.disconnect(throwing: error)
+                if !relay.disconnected { port.disconnect(throwing: error) }
             }
         }
     }
 
     /// `runtime.sendNativeMessage`: starts the host, sends one message and returns its first reply.
-    func sendOnce(_ message: Any, host: String?, extensionID: String) async throws -> Any? {
+    func sendOnce(_ message: Any, host: String?, extensionID: String, owner: String) async throws -> Any? {
         guard let host else { throw BridgeError(message: "No native messaging host was named.") }
         let session = try await open(host: host, extensionID: extensionID)
-        defer { service()?.close(session: session) }
+        owners[session] = owner
+        defer {
+            owners[session] = nil
+            service()?.close(session: session)
+        }
         let reply: Data? = try await withCheckedThrowingContinuation { continuation in
             oneShots[session] = continuation
             do { try send(message, session: session) } catch {
@@ -135,6 +163,7 @@ final class NativeMessagingBridge: NSObject {
     }
 
     fileprivate func closed(session: String, reason: String?) {
+        owners[session] = nil
         oneShots.removeValue(forKey: session)?.resume(throwing: BridgeError(message: reason ?? "The host closed without replying."))
         if let port = ports.removeValue(forKey: session) {
             if let reason { port.disconnect(throwing: BridgeError(message: reason)) } else { port.disconnect() }
@@ -151,8 +180,11 @@ final class NativeMessagingBridge: NSObject {
 
 /// Receives the helper's calls on its own queue and passes them to the bridge on the main actor.
 private final class ClientRelay: NSObject, NativeMessagingClient {
-    func receive(_ message: Data, session: String) {
-        Task { @MainActor in NativeMessagingBridge.shared.received(message, session: session) }
+    func receive(_ message: Data, session: String, reply: @escaping @Sendable () -> Void) {
+        Task { @MainActor in
+            NativeMessagingBridge.shared.received(message, session: session)
+            reply()
+        }
     }
 
     func closed(session: String, reason: String?) {

@@ -509,18 +509,18 @@
 				CODE_SIGN_ENTITLEMENTS = Saker/Saker.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Saker/Vendor/Argon2";
 				INFOPLIST_FILE = "Saker-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Saker;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				OTHER_LDFLAGS = "-lcurl";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -536,18 +536,18 @@
 				CODE_SIGN_ENTITLEMENTS = Saker/Saker.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Saker/Vendor/Argon2";
 				INFOPLIST_FILE = "Saker-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Saker;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				OTHER_LDFLAGS = "-lcurl";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -561,9 +561,9 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -576,9 +576,9 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -590,13 +590,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SakerNativeMessaging-Info.plist";
 				OTHER_CODE_SIGN_FLAGS = "--identifier io.github.nebyular.saker";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.NativeMessaging;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -608,13 +608,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SakerNativeMessaging-Info.plist";
 				OTHER_CODE_SIGN_FLAGS = "--identifier io.github.nebyular.saker";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.NativeMessaging;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -626,12 +626,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SakerUpdater-Info.plist";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.Updater;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -643,13 +643,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = SakerPDF.entitlements;
 				INFOPLIST_FILE = "SakerPDF-Info.plist";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.PDF;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -661,12 +661,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SakerUpdater-Info.plist";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.Updater;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -678,13 +678,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = SakerPDF.entitlements;
 				INFOPLIST_FILE = "SakerPDF-Info.plist";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Free software under the GNU General Public License, version 3 or (at your option) any later version. SPDX: GPL-3.0-or-later";
-				MARKETING_VERSION = 0.1.2;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Licensed under the GNU General Public License, version 3.";
+				MARKETING_VERSION = 0.1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nebyular.saker.PDF;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

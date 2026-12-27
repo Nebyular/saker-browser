@@ -51,7 +51,9 @@ struct RemoteAddress: Hashable, Sendable {
 
     var url: URL {
         let sign = user.flatMap { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) }.map { $0 + "@" } ?? ""
-        return URL(string: "\(scheme.rawValue)://\(sign)\(hostAndPort)\(path)") ?? URL(string: "about:blank")!
+        // Whatever the path is, it never runs on from the host's name.
+        let slash = path.isEmpty || path.hasPrefix("/") ? "" : "/"
+        return URL(string: "\(scheme.rawValue)://\(sign)\(hostAndPort)\(slash)\(path)") ?? URL(string: "about:blank")!
     }
 
     /// Tabs share one sign-in for a server.
@@ -115,11 +117,11 @@ struct RemoteAddress: Hashable, Sendable {
         bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { encode(Array($0)) }.joined(separator: "/")
     }
 
-    /// A name to show: without control characters or marks that reverse text, which can disguise a file's type.
+    /// A name to show: without control characters, line breaks (which can push the end out of view) or marks that reverse text, which can disguise a file's type.
     static func displayName(_ bytes: [UInt8]) -> String {
         let text = String(validating: bytes, as: UTF8.self) ?? String(bytes: bytes, encoding: .isoLatin1) ?? "?"
         return String(String.UnicodeScalarView(text.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0) && !(0x202A...0x202E).contains($0.value) && !(0x2066...0x2069).contains($0.value)
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) && !(0x202A...0x202E).contains($0.value) && !(0x2066...0x2069).contains($0.value)
                 && ![0x200E, 0x200F, 0x061C].contains($0.value)
         }))
     }
@@ -135,18 +137,20 @@ extension UInt8 {
 struct RemoteEntry: Identifiable, Equatable, Sendable {
     enum Kind: Sendable { case folder, file, link }
     let rawName: [UInt8]
+    /// Worked out once: a listing can have very many.
+    let name: String
     let kind: Kind
     var size: Int64?
     var modified: Date?
 
     var id: [UInt8] { rawName }
-    var name: String { RemoteAddress.displayName(rawName) }
 
     /// Nil for names that are not one plain name: "." and "..", or anything with a slash or control character.
     init?(rawName: [UInt8], kind: Kind, size: Int64? = nil, modified: Date? = nil) {
         guard !rawName.isEmpty, rawName.count <= 1024, rawName != [0x2E], rawName != [0x2E, 0x2E],
               rawName.allSatisfy({ $0 >= 0x20 && $0 != 0x7F && $0 != UInt8(ascii: "/") }) else { return nil }
         self.rawName = rawName
+        name = RemoteAddress.displayName(rawName)
         self.kind = kind
         self.size = kind == .file ? size : nil
         self.modified = modified
@@ -165,6 +169,8 @@ enum RemoteError: LocalizedError, Equatable {
     case signInNeeded(refused: Bool)
     case unknownHost(SSHHostKey)
     case changedHost
+    /// This Mac uses a proxy that Saker can't use for the server.
+    case proxyInTheWay
     case notFound
     case failed(String)
 
@@ -173,6 +179,7 @@ enum RemoteError: LocalizedError, Equatable {
         case .signInNeeded(let refused): refused ? "The server refused the user name or password." : "The server asks you to sign in."
         case .unknownHost: "The server's identity has not been confirmed."
         case .changedHost: "The server's identity has changed."
+        case .proxyInTheWay: "This Mac uses a proxy that Saker can't use for this server."
         case .notFound: "There is no such file or folder on the server, or you can't open it."
         case .failed(let message): message
         }

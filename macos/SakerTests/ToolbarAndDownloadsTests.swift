@@ -83,11 +83,11 @@ struct SavedDownloadsTests {
         // An earlier attempt was cut off after "de".
         try Data("abcde".utf8).write(to: file)
         try Data("defgh".utf8).write(to: part)
-        try await DownloadResume.join(part, at: 3, into: file)
+        try await DownloadResume.join(part, at: 3, into: #require(DownloadFile(existing: file)))
         #expect(try Data(contentsOf: file) == Data("abcdefgh".utf8))
         #expect(!FileManager.default.fileExists(atPath: part.path))
         try Data("x".utf8).write(to: part)
-        await #expect(throws: (any Error).self) { try await DownloadResume.join(part, at: 99, into: file) }
+        await #expect(throws: (any Error).self) { try await DownloadResume.join(part, at: 99, into: #require(DownloadFile(existing: file))) }
         try? FileManager.default.removeItem(at: part)
     }
 
@@ -147,11 +147,10 @@ struct SavedDownloadsTests {
     }
 
     @Test @MainActor func aFinishedFileCanBeDeletedOrOnlyTakenOffTheList() throws {
-        let downloads = try #require(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("saker-downloads-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let kept = downloads.appendingPathComponent("saker-test-kept-\(UUID().uuidString).txt")
-        let deleted = downloads.appendingPathComponent("saker-test-deleted-\(UUID().uuidString).txt")
+        let kept = folder.appendingPathComponent("saker-test-kept-\(UUID().uuidString).txt")
+        let deleted = folder.appendingPathComponent("saker-test-deleted-\(UUID().uuidString).txt")
         defer { for file in [folder, kept, deleted] { try? FileManager.default.removeItem(at: file) } }
         for file in [kept, deleted] { try Data("abc".utf8).write(to: file) }
         let manager = DownloadManager(directory: folder)
@@ -199,7 +198,8 @@ struct SiteIconTests {
     }
 
     @Test @MainActor func decodesAndRejects() async throws {
-        let decoder = SiteIconDecoder()
+        // More time than in the app: the whole suite runs at once.
+        let decoder = SiteIconDecoder(timeLimit: .seconds(60))
         let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="lime"/></svg>"#.utf8)
         let pixels = try #require(await decoder.pixels(of: svg, type: ""))
         #expect(Array(pixels.prefix(4)) == [0, 255, 0, 255])
@@ -235,15 +235,15 @@ struct PDFHelperTests {
             connection.resume()
             let handle = try FileHandle(forReadingFrom: file)
             let count = await withCheckedContinuation { continuation in
-                let service = connection.remoteObjectProxyWithErrorHandler { _ in continuation.resume(returning: -1) } as! any PDFService
+                let service = connection.remoteObjectProxyWithErrorHandler { @Sendable _ in continuation.resume(returning: -1) } as! any PDFService
                 service.open(handle) { count, _ in continuation.resume(returning: count) }
             }
             return (count, connection)
         }
         let (count, connection) = try await open(data as Data)
         defer { connection.invalidate() }
-        #expect(count == 3)
-        let service = connection.remoteObjectProxyWithErrorHandler { _ in } as! any PDFService
+        try #require(count == 3)
+        let service = connection.remoteObjectProxyWithErrorHandler { @Sendable _ in } as! any PDFService
         let picture: (Data?, Int, Int) = await withCheckedContinuation { c in service.picture(page: 2, side: 300) { c.resume(returning: ($0, $1, $2)) } }
         #expect(picture.1 == 150 && picture.2 == 300)
         let pixels = try #require(picture.0)

@@ -28,19 +28,43 @@ struct SyncSessionTests {
         /// Answers a request with a raw status, headers and body before anything else.
         var raw: ((URLRequest) -> (Int, [String: String], Data)?)?
         var requests = 0
+        /// Every path asked for, version included.
+        var paths: [String] = []
+        var protocols = [1, 2]
+        /// Runs when an account moves to version 2, before the answer.
+        var onUpgrade: ((StubServer) -> Void)?
+        /// The account's version, when the test cares: requests of the other version are then refused as the real server does.
+        var accountVersion: Int?
+        /// The next request to this path is carried out, and its answer lost.
+        var losesAnswerTo: String?
+        /// The body POST /v1/accounts got.
+        var accountRequest = Data()
 
         var revision: Int64 { (bundle["revision"] as? NSNumber)?.int64Value ?? 1 }
 
         func handle(_ request: URLRequest, body: Data) -> (Int, Any) {
             lock.lock(); defer { lock.unlock() }
+            let answer = answer(request, body: body)
+            guard losesAnswerTo == request.url!.path else { return answer }
+            losesAnswerTo = nil
+            return (502, ["error": "gateway", "message": "Lost."])
+        }
+
+        private func answer(_ request: URLRequest, body: Data) -> (Int, Any) {
             requests += 1
-            let path = request.url!.path
+            let path = request.url!.path.replacingOccurrences(of: "/v2/", with: "/v1/")
+            paths.append(request.url!.path)
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            if let accountVersion, path != "/v1/info", path != "/v1/prelogin", request.url!.path != "/v2/account/upgrade",
+               !request.url!.path.hasPrefix("/v\(accountVersion)/") {
+                return path == "/v1/sessions" ? (401, ["error": "unauthorized"]) : (403, ["error": "wrong-version"])
+            }
             switch (request.httpMethod ?? "GET", path) {
             case ("GET", "/v1/info"):
-                return (200, ["server": "saker-sync", "version": "1", "protocol": [1], "registration": "invite",
+                return (200, ["server": "saker-sync", "version": "1", "protocol": protocols, "registration": "invite",
                               "limits": ["recordBytes": 262_144, "batchRecords": 500, "batchBytes": 4_194_304, "accountBytes": 1_073_741_824]])
             case ("POST", "/v1/accounts"):
+                accountRequest = body
                 bundle = json["bundle"] as? [String: Any] ?? [:]
                 bundle["revision"] = 1
                 kdf = json["kdf"] as? [String: Any] ?? kdf
@@ -62,7 +86,17 @@ struct SyncSessionTests {
                 bundle = ["nonce": json["nonce"] ?? "", "ciphertext": json["ciphertext"] ?? "", "revision": revision + 1]
                 return (200, bundle)
             case ("POST", "/v1/prelogin"):
-                return (200, ["kdf": kdf])
+                return (200, ["kdf": kdf, "challenge": Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()])
+            case ("POST", "/v1/account/upgrade"):
+                guard let proof = json["proof"] as? [String: Any], proof["signature"] is String else { return (400, ["error": "invalid"]) }
+                let sent = json["bundle"] as? [String: Any] ?? [:]
+                kdf = json["kdf"] as? [String: Any] ?? kdf
+                bundle = ["nonce": sent["nonce"] ?? "", "ciphertext": sent["ciphertext"] ?? "", "revision": revision + 1]
+                if accountVersion != nil { accountVersion = 2 }
+                onUpgrade?(self)
+                return (200, ["revision": revision])
+            case ("POST", "/v1/sessions"):
+                return (200, ["device": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "token": "token2", "expires": "2027-12-14T00:00:00Z"])
             case ("POST", "/v1/account/passphrase"):
                 let sent = json["bundle"] as? [String: Any] ?? [:]
                 kdf = json["kdf"] as? [String: Any] ?? kdf
@@ -74,7 +108,7 @@ struct SyncSessionTests {
                 if let recordsReply { return (200, recordsReply(since)) }
                 let page = records.filter { ($0["cursor"] as! Int64) > since }
                 return (200, ["records": page, "cursor": cursor, "more": false,
-                              "bundleRevision": bundleRevisionOverride ?? revision, "oldest": 0])
+                              "bundleRevision": bundleRevisionOverride.map { bundleRevisionOverride = nil; return $0 } ?? revision, "oldest": 0])
             case ("POST", "/v1/records"):
                 // As the real server: the batch must be encrypted with the current bundle, and every record, deletions
                 // included, carries a nonce and ciphertext.
@@ -90,7 +124,7 @@ struct SyncSessionTests {
                 for var record in batch {
                     if let condition = (record["ifCursor"] as? NSNumber)?.int64Value {
                         let current = records.first { $0["collection"] as? String == record["collection"] as? String && $0["id"] as? String == record["id"] as? String }
-                        guard (current?["cursor"] as? Int64) == condition else { continue }
+                        guard (current?["cursor"] as? Int64 ?? 0) == condition else { continue }
                         record["ifCursor"] = nil
                     }
                     cursor += 1
@@ -170,6 +204,9 @@ struct SyncSessionTests {
         var data = SyncLocalData(favourites: [], readingList: [], settings: BrowserSettings(), profileName: "Personal", profileColour: "blue")
         /// Like the Profiles window refusing a name another profile has.
         var refusedNames: Set<String> = []
+        /// Like a full disk.
+        var cannotSave = false
+        func saveNow() -> Bool { !cannotSave }
         var syncData: SyncLocalData { data }
         func applySyncData(_ data: SyncLocalData) {
             var applied = data
@@ -185,7 +222,7 @@ struct SyncSessionTests {
         let address: SyncServerAddress
     }
 
-    private func fixture() throws -> Fixture {
+    func fixture() throws -> Fixture {
         SyncClient.testProtocols.withLock { $0 = [StubProtocol.self] }
         let host = "s\(UUID().uuidString.prefix(8).lowercased()).stub.test"
         let server = StubServer()
@@ -195,7 +232,7 @@ struct SyncSessionTests {
         return Fixture(server: server, folder: folder, address: SyncServerAddress(url: URL(string: "https://\(host)/")!, pin: nil))
     }
 
-    private func signedIn(_ fixture: Fixture, profile: MemoryProfile) async throws -> SyncSession {
+    func signedIn(_ fixture: Fixture, profile: MemoryProfile) async throws -> SyncSession {
         let session = SyncSession(file: fixture.folder.appendingPathComponent("sync.json"), secretStore: fixture.secrets,
                                   secretAccount: "test", local: profile)
         try await session.createAccount(server: fixture.address, username: "tester", invite: "INVITE",
@@ -232,6 +269,63 @@ struct SyncSessionTests {
         // It read everything up to its own upload (which comes back, unchanged, next time).
         #expect(second.state?.cursor == fixture.server.cursor - 1)
         #expect(second.state?.records.values.allSatisfy { !$0.dirty } == true)
+    }
+
+    /// A favourites file that was damaged, or gone, opens as an empty list: that must not empty the account.
+    @Test(arguments: [true, false]) func lostFavouritesComeBack(damaged: Bool) async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        let profile = MemoryProfile()
+        profile.data.favourites = [BookmarkRecord(title: "WebKit", url: "https://webkit.org/", folder: "")]
+        _ = try await signedIn(fixture, profile: profile)
+
+        profile.data.favourites = []
+        let next = SyncSession(file: fixture.folder.appendingPathComponent("sync.json"), secretStore: fixture.secrets, secretAccount: "test", local: profile)
+        // Nothing was lost in the Reading List, which never had anything.
+        #expect(!next.startAgain(damaged: [], missing: [SyncEngine.readingList]))
+        #expect(next.startAgain(damaged: damaged ? [SyncEngine.favourites] : [], missing: damaged ? [] : [SyncEngine.favourites]))
+        // Also after another launch, before anything was synced.
+        SyncSession.waitForSaves()
+        let session = SyncSession(file: fixture.folder.appendingPathComponent("sync.json"), secretStore: fixture.secrets, secretAccount: "test", local: profile)
+        try session.loadSecrets()
+        #expect(session.needsFirstSync)
+        let plan = try await session.prepareFirstSync()
+        #expect(plan.downloads[SyncEngine.favourites] == 1)
+        try await session.commitFirstSync(plan)
+        #expect(profile.data.favourites.map(\.title) == ["WebKit"])
+    }
+
+    /// The state never says more than the profile on disk has: that would look like deletions after a crash.
+    @Test func theStateWaitsForTheProfile() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.folder) }
+        let profile = MemoryProfile(), file = fixture.folder.appendingPathComponent("sync.json")
+        let session = try await signedIn(fixture, profile: profile)
+        SyncSession.waitForSaves()
+        let before = try Data(contentsOf: file)
+        profile.cannotSave = true
+        profile.data.favourites = [BookmarkRecord(title: "New", url: "https://new.example/", folder: "")]
+        session.captureLocalChanges()
+        SyncSession.waitForSaves()
+        #expect(try Data(contentsOf: file) == before)
+        profile.cannotSave = false
+        session.save()
+        SyncSession.waitForSaves()
+        #expect(try Data(contentsOf: file) != before)
+    }
+
+    @Test func aDamagedFileIsNoted() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("saker-damaged-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("not json".utf8).write(to: folder.appendingPathComponent("bookmarks.json"))
+        let store = ProfileStore(directory: folder)
+        #expect(store.damaged == [.bookmarks] && store.missing.contains(.readingList))
+        // What sync is told about is written when it asks.
+        store.syncObserver = { #expect(store.flush(only: [.settings])) }
+        store.settings.homePage = "https://start.example/"
+        let saved = try String(contentsOf: folder.appendingPathComponent("settings.json"), encoding: .utf8)
+        #expect(saved.contains("start.example"))
     }
 
     @Test func turningOffDuringASyncWritesNothingBack() async throws {
@@ -300,7 +394,7 @@ struct SyncSessionTests {
 
     // MARK: History, tabs, addresses
 
-    private func record(_ fixture: Fixture, _ collection: String) -> [[String: Any]] {
+    func record(_ fixture: Fixture, _ collection: String) -> [[String: Any]] {
         fixture.server.lock.withLock { fixture.server.records.filter { $0["collection"] as? String == collection } }
     }
 
@@ -364,10 +458,10 @@ struct SyncSessionTests {
 
         // Another device's tabs arrive; removing that device removes them.
         let other = engine.tabsID(for: "other-device")
-        let payload = JSONValue.object(["v": .int(1), "changed": .string("2000000000000-0000-other-device"), "deviceName": .string("Other Mac"),
+        let payload = JSONValue.object(["v": .int(1), "changed": .string(SyncMergeTests.stamp(SyncMergeTests.soon, "other-device")), "deviceName": .string("Other Mac"),
                                         "platform": .string("macos"),
                                         "windows": .array([.object(["tabs": .array([.object(["title": .string("Elsewhere"), "url": .string("https://elsewhere.example/")])])])])])
-        let sealed = try SyncCrypto.seal(payload.canonicalData, key: engine.keys.dataKey,
+        let sealed = try SyncCrypto.seal(JSONValue.object(keyed(payload.object!, SyncEngine.tabs, other, idKey: engine.keys.idKey)).canonicalData, key: engine.keys.dataKey,
                                          aad: SyncCrypto.recordAAD(space: engine.space, collection: SyncEngine.tabs, id: other))
         fixture.server.lock.withLock {
             fixture.server.cursor += 1
@@ -472,9 +566,9 @@ struct SyncSessionTests {
         let session = try await signedIn(fixture, profile: MemoryProfile())
         let elsewhere = try self.fixture()
         defer { try? FileManager.default.removeItem(at: elsewhere.folder) }
-        let target = elsewhere.address.url.appendingPathComponent("v1/devices").absoluteString
+        let target = elsewhere.address.url.appendingPathComponent("v2/devices").absoluteString
         fixture.server.raw = { request in
-            request.url?.path == "/v1/devices" ? (302, ["Location": target, "Content-Type": "application/json"], Data("{}".utf8)) : nil
+            request.url?.path == "/v2/devices" ? (302, ["Location": target, "Content-Type": "application/json"], Data("{}".utf8)) : nil
         }
         do {
             _ = try await session.devices()
@@ -491,11 +585,11 @@ struct SyncSessionTests {
         defer { try? FileManager.default.removeItem(at: fixture.folder) }
         let session = try await signedIn(fixture, profile: MemoryProfile())
         let huge = Data("[".utf8) + Data(repeating: 0x20, count: SyncClient.responseLimit + 10) + Data("]".utf8)
-        fixture.server.raw = { request in request.url?.path == "/v1/devices" ? (200, ["Content-Type": "application/json"], huge) : nil }
+        fixture.server.raw = { request in request.url?.path == "/v2/devices" ? (200, ["Content-Type": "application/json"], huge) : nil }
         await #expect(throws: SyncError.tooMuchData) { try await session.devices() }
 
         let line = Data("data: ".utf8) + Data(repeating: 0x61, count: SyncClient.eventLineLimit * 2)
-        fixture.server.raw = { request in request.url?.path == "/v1/events" ? (200, ["Content-Type": "text/event-stream"], line) : nil }
+        fixture.server.raw = { request in request.url?.path == "/v2/events" ? (200, ["Content-Type": "text/event-stream"], line) : nil }
         let events = try await (try #require(session.client)).events()
         await #expect(throws: SyncError.badResponse) { for try await _ in events {} }
     }
@@ -515,7 +609,7 @@ struct SyncSessionTests {
 
     // MARK: Key rotation (spec 3.5)
 
-    private func opens(_ record: [String: Any], with key: Data) -> Bool {
+    func opens(_ record: [String: Any], with key: Data) -> Bool {
         guard let nonce = (record["nonce"] as? String).flatMap({ Data(base64Encoded: $0) }),
               let ciphertext = (record["ciphertext"] as? String).flatMap({ Data(base64Encoded: $0) }),
               let space = record["space"] as? String, let collection = record["collection"] as? String, let id = record["id"] as? String else { return false }
@@ -523,7 +617,7 @@ struct SyncSessionTests {
                                      aad: SyncCrypto.recordAAD(space: space, collection: collection, id: id))) != nil
     }
 
-    private func keys(_ session: SyncSession) throws -> SyncSpaceKeys { try #require(session.engine).keys }
+    func keys(_ session: SyncSession) throws -> SyncSpaceKeys { try #require(session.engine).keys }
 
     /// Another device of the same account and space: the first one's state file under a device id of its own.
     private func secondDevice(_ fixture: Fixture) throws {
@@ -558,7 +652,7 @@ struct SyncSessionTests {
 
         try await session.removeDevice("lost-device")
         let new = try keys(session)
-        #expect(new.dataKey != old.dataKey && new.dataKeyNext == nil && new.idKey == old.idKey)
+        #expect(new.dataKey != old.dataKey && new.dataKeyNext == nil && new.idKey != old.idKey && new.idKeyNext == nil)
         #expect(session.link?.bundleRevision == revision + 2 && session.link?.rotationPending == nil)
         let records = fixture.server.lock.withLock { fixture.server.records }
         #expect(!records.isEmpty && records.allSatisfy { opens($0, with: new.dataKey) && !opens($0, with: old.dataKey) })
@@ -637,14 +731,16 @@ struct SyncSessionTests {
         profile.data.favourites = [BookmarkRecord(title: "One", url: "https://one.example/", folder: "")]
         let session = try await signedIn(fixture, profile: profile)
         let masterKey = try #require(try fixture.secrets.load("test")).masterKey
+        // It has been in the space since before the rotation started.
+        session.joinedLongAgo()
         // Another device started a rotation 20 minutes ago and was never seen again.
         func startElsewhere(minutesAgo: Int64) throws {
             let wrapped = fixture.server.lock.withLock { fixture.server.bundle }
             let current = SyncAPI.Bundle(nonce: Data(base64Encoded: wrapped["nonce"] as! String)!,
                                          ciphertext: Data(base64Encoded: wrapped["ciphertext"] as! String)!,
                                          revision: (wrapped["revision"] as? NSNumber)?.int64Value)
-            var bundle = try SyncBundle.open(current, masterKey: masterKey)
-            bundle.startRotation(device: "gone-device", now: SyncSession.nowMillis - minutesAgo * 60_000)
+            var bundle = try SyncBundle.open(current, masterKey: masterKey, version: 2)
+            bundle.startRotation(device: "gone-device", linked: session.link?.space, now: SyncSession.nowMillis - minutesAgo * 60_000)
             let sealed = try bundle.seal(masterKey: masterKey, revision: (current.revision ?? 0) + 1)
             fixture.server.lock.withLock {
                 fixture.server.bundle = ["nonce": sealed.nonce.base64EncodedString(), "ciphertext": sealed.ciphertext.base64EncodedString(),
@@ -664,7 +760,7 @@ struct SyncSessionTests {
 
     // MARK: Rotations given up, failures and overlaps (review of the rotation work)
 
-    private func secondSession(_ fixture: Fixture, _ profile: MemoryProfile) async throws -> SyncSession {
+    func secondSession(_ fixture: Fixture, _ profile: MemoryProfile) async throws -> SyncSession {
         try fixture.secrets.save(try #require(try fixture.secrets.load("test")), "second")
         try secondDevice(fixture)
         let second = SyncSession(file: fixture.folder.appendingPathComponent("second.json"), secretStore: fixture.secrets,
@@ -674,10 +770,12 @@ struct SyncSessionTests {
     }
 
     /// The space's keys in the bundle the session keeps in its store.
-    private func currentBundleKeys(_ session: SyncSession) throws -> SyncSpaceKeys {
+    func currentBundleKeys(_ session: SyncSession) throws -> SyncSpaceKeys {
         let stored = try #require(try session.secretStore.load(session.secretAccount))
         let space = try #require(session.link?.space)
-        return try #require(try SyncBundle(plaintext: stored.bundle).spaces[space])
+        var keys = try #require(try SyncBundle(plaintext: stored.bundle).spaces[space])
+        keys.deviceKey = stored.localKey
+        return keys
     }
 
     /// A removal while an earlier rotation is still under way: the earlier key (which the first removed device, or a

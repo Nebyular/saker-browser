@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 /// What Saker Sync carries for a profile: favourites, the Reading List, the profile's name and colour, the settings of
 /// spec section 5.8, history, this device's open tabs, saved addresses and the extension list.
@@ -17,6 +18,12 @@ struct SyncLocalData: Equatable, Sendable {
     var addresses: [AddressCard]? = nil
     /// Extensions from addons.mozilla.org and Safari web extensions turned on here; nil before the list is loaded.
     var extensions: [SyncExtension]? = nil
+    /// Pinned tabs and tab groups (version 2, sections 5.11 and 5.12); nil while they aren't shared.
+    var shared: SharedTabsData? = nil
+    /// Shared tabs unpinned or taken out of a group here, not closed.
+    var keptTabs: Set<UUID> = []
+    /// From an apply only: shared tabs another device closed.
+    var closedTabs: Set<UUID> = []
 }
 
 struct SyncSpaceKeys: Equatable, Sendable {
@@ -26,16 +33,31 @@ struct SyncSpaceKeys: Equatable, Sendable {
     var dataKeyNext: Data?
     /// Keys of rotations given up for a fresh one: only for opening records not yet sealed again.
     var dataKeysOld: [Data] = []
+    /// With `dataKeyNext` (version 2): record ids come from it.
+    var idKeyNext: Data?
+    /// The account's version of the protocol.
+    var version = 2
+    /// Encrypts saved addresses at rest. Not in the bundle: each device has its own.
+    var deviceKey: Data?
 
-    init(dataKey: Data, idKey: Data, dataKeyNext: Data? = nil, dataKeysOld: [Data] = []) {
+    init(dataKey: Data, idKey: Data, dataKeyNext: Data? = nil, dataKeysOld: [Data] = [], idKeyNext: Data? = nil, version: Int = 2) {
         self.dataKey = dataKey
         self.idKey = idKey
         self.dataKeyNext = dataKeyNext
         self.dataKeysOld = dataKeysOld
+        self.idKeyNext = idKeyNext
+        self.version = version
     }
 
+    /// Record ids are derived with this one (version 2, section 3.4).
+    var currentIDKey: Data { idKeyNext ?? idKey }
+
+    /// The keys whose records are applied. In version 2, only the one new records use: during a rotation, records under an
+    /// older key wait until a device that knows them seals them again (section 3.3).
+    var openingKeys: [Data] { version == 2 ? [sealKey] : everyKey }
+
     /// Every key a record of the space may be sealed with, the one new records use first.
-    var openingKeys: [Data] { (dataKeyNext.map { [$0] } ?? []) + [dataKey] + dataKeysOld.reversed() }
+    var everyKey: [Data] { (dataKeyNext.map { [$0] } ?? []) + [dataKey] + dataKeysOld.reversed() }
 
     /// The key new records are sealed with (spec 3.3).
     var sealKey: Data { dataKeyNext ?? dataKey }
@@ -44,7 +66,6 @@ struct SyncSpaceKeys: Equatable, Sendable {
         try SyncCrypto.seal(plaintext, key: sealKey, aad: aad)
     }
 
-    /// Opens with `dataKeyNext`, then `dataKey`, then any key of a given-up rotation.
     func open(_ sealed: SyncCrypto.Sealed, aad: Data) throws -> Data {
         for key in openingKeys {
             if let plaintext = try? SyncCrypto.open(sealed, key: key, aad: aad) { return plaintext }
@@ -52,8 +73,9 @@ struct SyncSpaceKeys: Equatable, Sendable {
         throw SyncCrypto.CryptoError.damaged
     }
 
-    /// Seals what this device keeps at rest (spec 5.9). From `idKey`, which a rotation doesn't change.
-    var localKey: Data { SyncCrypto.hkdf(idKey, info: "saker-sync v1 local state") }
+    /// Seals what this device keeps at rest (spec 5.9). Version 1 made it from `idKey`, which a rotation now changes.
+    var localKey: Data { deviceKey ?? localKey1 }
+    var localKey1: Data { SyncCrypto.hkdf(idKey, info: "saker-sync v1 local state") }
 }
 
 /// What this device knows of one record: its newest version (payload, unknown fields included), and how the local
@@ -71,6 +93,10 @@ struct SyncRecordState: Codable, Equatable, Sendable {
     var dirty = false
     /// Kept but not shown here (a value this device refuses); never deleted for being absent locally.
     var held = false
+    /// The natural key the id comes from, where it has one (version 2, section 3.4). Kept for deletions too.
+    var key: String?
+    /// A deletion of a shared tab that stays open as an ordinary one (section 5.12).
+    var kept: Bool?
     /// In the state file only: an address payload, sealed with the space's data key (spec 5.9).
     var sealed: Data?
 }
@@ -89,16 +115,97 @@ struct SyncSpaceState: Codable, Equatable, Sendable {
     var tabsRecord: String?
     /// Extension suggestions the user dismissed here.
     var dismissedExtensions: [String]?
+    /// When the first sync was confirmed (milliseconds since 1970); nil for one done by 0.1.2 or earlier.
+    var joined: Int64?
+
+    // Version 2.
+    /// The latest version this device has seen of each record but history's, so a rotation seals again only what it knows.
+    var known: [String: SyncKnownRecord]?
+    /// A digest of the id key the ids here come from; nil for state from version 1.
+    var idKey: Data?
+    /// A digest of the data key the last completed full resync used (section 3.5, step 5).
+    var resynced: Data?
+    /// Pinned tabs and groups here were matched with the space's: from now on, what is new here is sent.
+    var sharedMerged: Bool?
+    /// When a sync last completed with no rotation under way (milliseconds since 1970).
+    var lastSettled: Int64?
+    /// The last full resync because records from the future were refused (section 6.1).
+    var futureResync: Date?
+    /// Add-ons installed by themselves are named to the user once before the first (section 5.10).
+    var extensionsConfirmed: Bool?
+    /// Add-ons that couldn't be installed by themselves, by Firefox id.
+    var addOnTries: [String: SyncAddOnTry]?
+
+    mutating func setAddOnTry(_ id: String, _ attempt: SyncAddOnTry?) {
+        var tries = addOnTries ?? [:]
+        tries[id] = attempt
+        addOnTries = tries.isEmpty ? nil : tries
+    }
 
     init(device: String) { clock = SyncClock(device: device) }
 
     static func key(_ collection: String, _ id: String) -> String { collection + "/" + id }
 }
 
+/// Why an add-on from another device wasn't installed by itself, and the version that was refused, which isn't tried again.
+struct SyncAddOnTry: Codable, Equatable, Sendable {
+    var when: Date
+    var version: String?
+    var reason: String
+    /// What was approved on the other device then: approving more there is a reason to try again.
+    var permissions: [String]?
+}
+
+/// The latest version seen of a record: its stamp, the first 16 bytes of its payload's SHA-256, and the natural key.
+struct SyncKnownRecord: Codable, Equatable, Sendable {
+    var stamp: String
+    var digest: Data
+    var key: String?
+}
+
+/// Where each record's item is in a local list, by record id, so applying many records doesn't search the list for each.
+/// Positions stay as they are while records are applied; removed items go at the end (`compact`).
+private struct SyncPositions {
+    private var positions: [String: [Int]] = [:]
+    private(set) var removed: Set<Int> = []
+
+    init(_ ids: some Sequence<String?>) {
+        for (index, id) in ids.enumerated() { if let id { positions[id, default: []].append(index) } }
+    }
+
+    func first(_ id: String) -> Int? { positions[id]?.first }
+    mutating func add(_ id: String, at index: Int) { positions[id, default: []].append(index) }
+    mutating func remove(_ id: String) { removed.formUnion(positions.removeValue(forKey: id) ?? []) }
+    mutating func rename(_ old: String, to new: String, at index: Int) {
+        positions[old]?.removeAll { $0 == index }
+        if positions[old]?.isEmpty == true { positions[old] = nil }
+        add(new, at: index)
+    }
+
+    func compact<Item>(_ list: inout [Item]) {
+        if !removed.isEmpty { list = list.enumerated().filter { !removed.contains($0.offset) }.map(\.element) }
+    }
+}
+
+/// Reading List ids already worked out: each is an HMAC, and the whole list's are needed for every page of a sync.
+private final class SyncIDCache: Sendable {
+    private let ids = Mutex<(key: Data, ids: [String: String])>((Data(), [:]))
+
+    func id(_ url: String, key: Data, make: () -> String?) -> String? {
+        if let id = ids.withLock({ $0.key == key ? $0.ids[url] : nil }) { return id }
+        guard let id = make() else { return nil }
+        ids.withLock { cache in
+            if cache.key != key || cache.ids.count >= 100_000 { cache = (key, [:]) }
+            cache.ids[url] = id
+        }
+        return id
+    }
+}
+
 /// Merging (spec section 6): the larger stamp wins, per record. Pure: no network, files or Keychain.
 struct SyncEngine {
     static let favourites = "favourites", readingList = "readingList", settings = "settings", profile = "profile"
-    static let collections: Set<String> = [favourites, readingList, settings, profile, history, tabs, addresses, extensions]
+    static let collections: Set<String> = [favourites, readingList, settings, profile, history, tabs, addresses, extensions, sharedTabs, tabGroups]
 
     var space: String
     var keys: SyncSpaceKeys
@@ -109,6 +216,13 @@ struct SyncEngine {
     /// Extra ids (visits pruned locally since) do no harm; `historyAdded` drops it when visits are added here.
     var visitIDs: Set<UUID>?
     private var visitCount = -1
+    private let readingIDs = SyncIDCache()
+    /// Natural keys by the ids they had under earlier id keys (`rememberOldIDs`).
+    var oldIDs: [String: String] = [:]
+
+    /// The most items sync adds to a list here (the same as an import of bookmarks). Records past it are kept but not
+    /// shown, never deleted (`overLimit`), so another device can't fill the menus until Saker freezes.
+    static let maxItems = [favourites: 50_000, readingList: 50_000, addresses: 2_000]
 
     mutating func historyAdded() { visitIDs = nil }
 
@@ -124,6 +238,7 @@ struct SyncEngine {
         var id: String
         var content: [String: JSONValue]
         var digest: String
+        var key: String?
     }
 
     struct ApplyResult: Equatable {
@@ -135,17 +250,20 @@ struct SyncEngine {
         var accepted: Set<String> = []
         /// Local visits removed by deletions or `history-clear` commands.
         var removedVisits = 0
+        /// Records refused for a stamp from the future.
+        var fromFuture = 0
     }
 
     // MARK: Local items as records
 
-    /// Every local item as the record it would be, with favourites' positions kept where their order allows.
-    func items(of local: SyncLocalData) -> [String: Item] {
+    /// Every local item as the record it would be, with favourites' positions kept where their order allows. With
+    /// `only`, just the items of those records.
+    func items(of local: SyncLocalData, only: Set<String>? = nil) -> [String: Item] {
         var result: [String: Item] = [:]
-        func add(_ collection: String, _ id: String, _ content: [String: JSONValue]) {
+        func add(_ collection: String, _ id: String, _ content: [String: JSONValue], key naturalKey: String? = nil) {
             let key = SyncSpaceState.key(collection, id)
-            guard result[key] == nil else { return }
-            result[key] = Item(collection: collection, id: id, content: content, digest: digest(collection, content))
+            guard result[key] == nil, only?.contains(key) != false else { return }
+            result[key] = Item(collection: collection, id: id, content: content, digest: digest(collection, content), key: naturalKey)
         }
         let positions = favouritePositions(local.favourites)
         for favourite in local.favourites where Self.validURL(favourite.url) {
@@ -156,18 +274,22 @@ struct SyncEngine {
         for entry in local.readingList {
             guard Self.validURL(entry.url), let id = readingListID(entry.url) else { continue }
             add(Self.readingList, id, ["title": .string(entry.title), "url": .string(entry.url),
-                                       "added": .string(Self.isoDate(entry.added)), "read": .bool(entry.isRead)])
+                                       "added": .string(Self.isoDate(entry.added)), "read": .bool(entry.isRead)],
+                key: SyncCrypto.normalisedURL(entry.url))
         }
         for name in SyncSettings.names {
-            add(Self.settings, settingID(name), ["value": SyncSettings.value(of: name, in: local.settings)])
+            add(Self.settings, settingID(name), ["value": SyncSettings.value(of: name, in: local.settings)], key: name)
         }
-        add(Self.profile, profileID, ["name": .string(local.profileName), "colour": .string(local.profileColour)])
-        if let tabs = local.tabs { add(Self.tabs, tabsID, tabsContent(tabs)) }
+        add(Self.profile, profileID, ["name": .string(local.profileName), "colour": .string(local.profileColour)], key: "profile")
+        if let tabs = local.tabs { add(Self.tabs, tabsID, tabsContent(tabs), key: state.clock.device) }
         for card in local.addresses ?? [] where !card.isEmpty && Self.addressCard(id: card.id.uuidString.lowercased(), fields: Self.addressContent(card)) != nil {
             add(Self.addresses, card.id.uuidString.lowercased(), Self.addressContent(card))
         }
         for item in local.extensions ?? [] where Self.validExtension(item) {
-            add(Self.extensions, extensionID(item), Self.extensionContent(item))
+            add(Self.extensions, extensionID(item), Self.extensionContent(item, permissions: keys.version == 2), key: item.naturalKey)
+        }
+        if keys.version == 2, let shared = local.shared {
+            for (collection, id, content) in sharedContent(shared) { add(collection, id, content) }
         }
         return result
     }
@@ -175,16 +297,21 @@ struct SyncEngine {
     /// Addresses' digests are keyed, so the state file reveals nothing of them (spec 5.9).
     func digest(_ collection: String, _ content: [String: JSONValue]) -> String {
         guard collection == Self.addresses else { return Self.digest(content) }
-        let mac = HMAC<SHA256>.authenticationCode(for: JSONValue.object(content).canonicalData, using: SymmetricKey(data: keys.idKey))
+        let mac = HMAC<SHA256>.authenticationCode(for: JSONValue.object(content).canonicalData, using: SymmetricKey(data: keys.deviceKey ?? keys.idKey))
         return Data(mac).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Stands for an extension that was removed elsewhere and kept here.
+    static func keptExtensionDigest(_ enabled: Bool) -> String { "kept:\(enabled)" }
+
     func readingListID(_ url: String) -> String? {
-        SyncCrypto.normalisedURL(url).map { SyncCrypto.recordID(idKey: keys.idKey, collection: Self.readingList, naturalKey: $0) }
+        readingIDs.id(url, key: keys.currentIDKey) {
+            SyncCrypto.normalisedURL(url).map { SyncCrypto.recordID(idKey: keys.currentIDKey, collection: Self.readingList, naturalKey: $0) }
+        }
     }
 
-    func settingID(_ name: String) -> String { SyncCrypto.recordID(idKey: keys.idKey, collection: Self.settings, naturalKey: name) }
-    var profileID: String { SyncCrypto.recordID(idKey: keys.idKey, collection: Self.profile, naturalKey: "profile") }
+    func settingID(_ name: String) -> String { SyncCrypto.recordID(idKey: keys.currentIDKey, collection: Self.settings, naturalKey: name) }
+    var profileID: String { SyncCrypto.recordID(idKey: keys.currentIDKey, collection: Self.profile, naturalKey: "profile") }
 
     static func digest(_ content: [String: JSONValue]) -> String {
         SHA256.hash(data: JSONValue.object(content).canonicalData).prefix(16).map { String(format: "%02x", $0) }.joined()
@@ -194,8 +321,22 @@ struct SyncEngine {
         text.utf8.count <= 8192 && BrowsingDataRules.isRecordable(URL(string: text))
     }
 
+    /// A received address as Saker stores and shows it. Saker's own are plain ASCII, with the host's encoded form, which
+    /// the address bar shows too; one that isn't is encoded the same way, so a look-alike host or a text-direction mark
+    /// can't hide in a list. Nil when it isn't an address Saker takes.
+    static func receivedURL(_ text: String) -> String? {
+        guard validURL(text) else { return nil }
+        func plain(_ text: String) -> Bool { text.utf8.allSatisfy { (0x21...0x7E).contains($0) } }
+        if plain(text) { return text }
+        guard let encoded = URL(string: text)?.absoluteString, plain(encoded), validURL(encoded) else { return nil }
+        return encoded
+    }
+
+    /// A received title, without characters that disguise text.
+    static func receivedTitle(_ text: String?) -> String { cleanText(text, max: 4096) ?? "" }
+
     static func isoDate(_ date: Date) -> String {
-        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down)).formatted(.iso8601)
+        Date(timeIntervalSince1970: Double(seconds(date))).formatted(.iso8601)
     }
 
     static func parseDate(_ text: String) -> Date? {
@@ -214,39 +355,41 @@ struct SyncEngine {
         }
         for folder in order {
             let items = folders[folder]!
-            let known: [(String, String)?] = items.map { item in
-                let id = item.id.uuidString.lowercased()
-                guard let record = state.records[SyncSpaceState.key(Self.favourites, id)], !record.deleted,
-                      let position = record.payload?["position"]?.string, FractionalIndex.isValid(position) else { return nil }
-                return (position, id)
-            }
-            let keep = Self.longestIncreasing(known)
-            var assigned: [String] = []
-            var ok = true
-            var index = 0
-            while index < items.count {
-                if keep.contains(index), let kept = known[index] {
-                    assigned.append(kept.0)
-                    index += 1
-                    continue
-                }
-                // A run of items without a kept position, up to the next kept one.
-                var end = index
-                while end < items.count, !keep.contains(end) { end += 1 }
-                var previous = assigned.last
-                let next = end < items.count ? known[end]?.0 : nil
-                for _ in index..<end {
-                    guard let key = FractionalIndex.between(previous, next) else { ok = false; break }
-                    assigned.append(key)
-                    previous = key
-                }
-                if !ok { break }
-                index = end
-            }
-            if !ok || assigned.count != items.count { assigned = FractionalIndex.evenlySpaced(items.count) }
-            for (item, position) in zip(items, assigned) { result[item.id] = position }
+            for (item, position) in zip(items, positions(items.map(\.id), in: Self.favourites)) { result[item.id] = position }
         }
         return result
+    }
+
+    /// A position for each item of a list, in its order.
+    func positions(_ ids: [UUID], in collection: String) -> [String] {
+        let known: [(String, String)?] = ids.map { uuid in
+            let id = uuid.uuidString.lowercased()
+            guard let record = state.records[SyncSpaceState.key(collection, id)], !record.deleted,
+                  let position = record.payload?["position"]?.string, FractionalIndex.isValid(position) else { return nil }
+            return (position, id)
+        }
+        let keep = Self.longestIncreasing(known)
+        var assigned: [String] = []
+        var index = 0
+        while index < ids.count {
+            if keep.contains(index), let kept = known[index] {
+                assigned.append(kept.0)
+                index += 1
+                continue
+            }
+            // A run of items without a kept position, up to the next kept one.
+            var end = index
+            while end < ids.count, !keep.contains(end) { end += 1 }
+            var previous = assigned.last
+            let next = end < ids.count ? known[end]?.0 : nil
+            for _ in index..<end {
+                guard let key = FractionalIndex.between(previous, next) else { return FractionalIndex.evenlySpaced(ids.count) }
+                assigned.append(key)
+                previous = key
+            }
+            index = end
+        }
+        return assigned
     }
 
     /// Indices of a longest strictly increasing run (by position, then id) among the known items.
@@ -282,17 +425,37 @@ struct SyncEngine {
         let current = items(of: local)
         var changes = 0
         func stamp() -> String { now.map { state.clock.tick(now: $0) } ?? state.clock.tick() }
+        let defaults = BrowserSettings()
+        let untouched = Dictionary(SyncSettings.names.map { name in
+            (settingID(name), digest(Self.settings, ["value": SyncSettings.value(of: name, in: defaults)]))
+        }, uniquingKeysWith: { a, _ in a })
         for (key, item) in current {
+            // Until this device's pinned tabs and groups were matched with the space's, they wait (section 5.12).
+            if Self.isShared(item.collection), state.sharedMerged != true { continue }
             let known = state.records[key]
-            if let known, known.digest == item.digest { continue }
+            // Removed elsewhere and kept here: sent back only when the user turns it on or off, not for a new name or an
+            // update's permissions (section 5.10).
+            if item.collection == Self.extensions, let known, known.deleted, known.held, !known.digest.isEmpty {
+                let digest = Self.keptExtensionDigest(item.content["enabled"]?.bool == true)
+                if known.digest == digest { continue }
+                if !known.digest.hasPrefix("kept:") { state.records[key]?.digest = digest; continue }
+            }
+            // A stamp from the far future, taken by an earlier version, would win for good: the record is stamped again.
+            if let known, known.digest == item.digest, !SyncClock.isTooFarAhead(known.changed, now: now ?? SyncClock.currentMillis()) { continue }
             var payload = (known?.deleted == false ? known?.payload?.object : nil) ?? [:]
+            // Fields a shared tab may no longer have.
+            if item.collection == Self.sharedTabs { payload["colour"] = nil; payload["group"] = nil }
             for (field, value) in item.content { payload[field] = value }
-            let version = max(1, payload["v"]?.int ?? 1)
+            if keys.version == 2 { payload["key"] = item.key.map(JSONValue.string) }
+            let version = max(Int64(keys.version), payload["v"]?.int ?? 1)
             payload["v"] = .int(version)
-            let changed = stamp()
+            // A setting nobody has changed is sent with the oldest stamp, so it never replaces one a user chose, even if
+            // the server hides that one from a new device.
+            let isUntouched = known == nil && item.collection == Self.settings && untouched[item.id] == item.digest
+            let changed = isUntouched ? SyncClock.Stamp(millis: 0, counter: 0, device: state.clock.device).text : stamp()
             payload["changed"] = .string(changed)
             state.records[key] = SyncRecordState(collection: item.collection, id: item.id, changed: changed, deleted: false,
-                                                 payload: .object(payload), digest: item.digest, dirty: true)
+                                                 payload: .object(payload), digest: item.digest, dirty: true, key: item.key)
             changes += 1
         }
         func deletesWhenAbsent(_ collection: String) -> Bool {
@@ -300,6 +463,7 @@ struct SyncEngine {
             case Self.favourites, Self.readingList: true
             case Self.addresses: local.addresses != nil
             case Self.extensions: local.extensions != nil
+            case Self.sharedTabs, Self.tabGroups: keys.version == 2 && local.shared != nil && state.sharedMerged == true
             default: false
             }
         }
@@ -308,8 +472,11 @@ struct SyncEngine {
         for (key, record) in state.records where !record.deleted && !record.held && current[key] == nil
             && deletesWhenAbsent(record.collection)
             && !(record.collection == Self.addresses && localAddresses.contains(record.id)) {
+            let kept = record.collection == Self.sharedTabs && UUID(uuidString: record.id).map(local.keptTabs.contains) == true
             state.records[key] = SyncRecordState(collection: record.collection, id: record.id, changed: stamp(), deleted: true,
-                                                 payload: nil, digest: "", dirty: true)
+                                                 payload: nil, digest: "", dirty: true, key: record.key, kept: kept ? true : nil)
+            // One the user removed here isn't installed again when another device changes its record (section 5.10).
+            if record.collection == Self.extensions, let natural = record.key, natural.hasPrefix("firefox:") { dismissSuggestion(record.id) }
             changes += 1
         }
         // An extension removed elsewhere but kept here, then removed here too: installing it again later sends it.
@@ -321,7 +488,7 @@ struct SyncEngine {
         if local.tabs != nil, state.tabsRecord != tabsID {
             if let old = state.tabsRecord, let record = state.records[SyncSpaceState.key(Self.tabs, old)], !record.deleted {
                 state.records[SyncSpaceState.key(Self.tabs, old)] = SyncRecordState(collection: Self.tabs, id: old, changed: stamp(),
-                                                                                  deleted: true, dirty: true)
+                                                                                  deleted: true, dirty: true, key: record.key)
                 changes += 1
             }
             state.tabsRecord = tabsID
@@ -338,12 +505,16 @@ struct SyncEngine {
     }
 
     /// As above, with records decrypted already (off the main actor, by `open`).
-    mutating func apply(_ records: [Opened], to local: inout SyncLocalData) -> ApplyResult {
+    mutating func apply(_ records: [Opened], to local: inout SyncLocalData, now: Int64 = SyncClock.currentMillis(),
+                        keepingHistoryFrom kept: Set<String> = []) -> ApplyResult {
         var result = ApplyResult()
         var accepted: Set<String> = []
         var settingValues: [String: JSONValue] = [:]
-        var favouriteIndex = Dictionary(local.favourites.enumerated().map { ($0.element.id.uuidString.lowercased(), $0.offset) },
-                                        uniquingKeysWith: { first, _ in first })
+        var favouritePositions = SyncPositions(local.favourites.map { $0.id.uuidString.lowercased() })
+        // Made when the first record needs them.
+        var readingPositions: SyncPositions?, addressPositions: SyncPositions?
+        /// Local favourites that were never synced, by address and folder.
+        var unsynced: [String: [Int]]?
         var matched: Set<String> = []
         let settingNames = Dictionary(SyncSettings.names.map { (settingID($0), $0) }, uniquingKeysWith: { a, _ in a })
         let before = local
@@ -355,8 +526,23 @@ struct SyncEngine {
             visitIDs = nil
         }
         var addedVisits: [HistoryRecord] = [], removedVisits: Set<UUID> = [], newClears: [SyncHistoryState.Clear] = []
+        var sharedChanged = false, closed: Set<UUID> = []
 
-        for record in records where record.envelope.space == space && Self.collections.contains(record.envelope.collection) {
+        for var record in records where record.envelope.space == space {
+            if keys.version == 2 {
+                // Waiting for a rotation's step 2, or holding nothing.
+                if record.waiting || record.isVoid { continue }
+                guard let checked = accept(record) else {
+                    result.skipped += 1
+                    syncLog.error("Refused a \(record.envelope.collection, privacy: .public) record with a wrong key")
+                    continue
+                }
+                record = checked
+                // Known from now on, whatever becomes of it here (section 3.5).
+                note(record, now: now)
+            }
+            guard Self.collections.contains(record.envelope.collection) else { continue }
+            if keys.version != 2, Self.isShared(record.envelope.collection) { continue }
             let envelope = record.envelope
             // A deletion counts only if its tombstone decrypts, says so and carries a stamp (spec 5.1): a server can't
             // delete anything by itself, or turn a record into a deletion.
@@ -378,10 +564,16 @@ struct SyncEngine {
                     continue
                 }
                 if localVisits == nil { localVisits = Set(local.history.map(\.id)) }
+                if keys.version == 2, let stamp = deletionStamp ?? record.payload?["changed"]?.string, SyncClock.isTooFarAhead(stamp, now: now) {
+                    result.skipped += 1
+                    result.fromFuture += 1
+                    continue
+                }
                 if let deletionStamp {
                     // Visits are never changed (spec 5.6), so an authentic deletion always applies.
                     state.clock.receive(deletionStamp)
                     historyState.deletions.remove(id)
+                    historyState.rememberDeleted(id, at: min(SyncClock.Stamp(deletionStamp)?.millis ?? 0, now) / 1000)
                     let wasKnown = historyState.known.removeValue(forKey: id) != nil
                     if localVisits?.contains(id) == true {
                         removedVisits.insert(id)
@@ -401,32 +593,50 @@ struct SyncEngine {
                 }
                 state.clock.receive(changed)
                 // Already here, or deleted here and waiting to be sent.
-                guard historyState.known[id] == nil, localVisits?.contains(id) != true, !historyState.deletions.contains(id) else { continue }
+                guard historyState.known[id] == nil, localVisits?.contains(id) != true, !historyState.deletions.contains(id) else {
+                    if let digest = record.digest, historyState.known[id] != nil { historyState.known[id]?.digest = digest }
+                    continue
+                }
+                // Deleted before, here or elsewhere, and visits never come back: a server is sending an old copy again,
+                // or a device that was away too long to hear of the deletion. Its tombstone is sent again.
+                if historyState.deleted[id] != nil {
+                    historyState.deletions.insert(id)
+                    continue
+                }
                 // Refused, not shown: anything but an http(s) address, or a visit without a time.
-                guard let url = fields["url"]?.string, Self.validURL(url),
+                guard let url = fields["url"]?.string.flatMap(Self.receivedURL),
                       let visited = fields["visited"]?.string.flatMap(Self.parseDate) else { continue }
                 let seconds = Self.seconds(visited)
                 if historyState.isCleared(seconds, stamp: changed) {
                     historyState.deletions.insert(id)
                     continue
                 }
-                historyState.known[id] = seconds
+                historyState.known[id] = .init(seconds: seconds, digest: record.digest)
                 localVisits?.insert(id)
                 removedVisits.remove(id)
-                addedVisits.append(HistoryRecord(id: id, url: url, title: String((fields["title"]?.string ?? "").prefix(4096)), visited: visited))
+                addedVisits.append(HistoryRecord(id: id, url: url, title: Self.receivedTitle(fields["title"]?.string), visited: visited))
                 result.applied += 1
                 result.received[Self.history, default: 0] += 1
                 continue
             }
             let key = SyncSpaceState.key(envelope.collection, envelope.id)
             let known = state.records[key]
+            // A stamp from the far future would pin the record on every device for good (spec 6.1).
+            if let stamp = deletionStamp ?? record.payload?.object?["changed"]?.string, SyncClock.isTooFarAhead(stamp, now: now) {
+                result.skipped += 1
+                result.fromFuture += 1
+                syncLog.error("Refused a \(envelope.collection, privacy: .public) record stamped in the future")
+                continue
+            }
+            // A copy an earlier version kept with such a stamp loses to any other.
+            let knownWins = known.map { !SyncClock.isTooFarAhead($0.changed, now: now) } ?? false
             if let changed = deletionStamp {
                 // A deletion is a record with a stamp: the larger stamp wins (spec 6.2). It never removes a local item
                 // that was never synced: that has no record yet, and is sent as new.
                 state.clock.receive(changed)
                 if let known {
                     if known.changed == changed { state.records[key]?.dirty = false; continue }
-                    if known.changed > changed {
+                    if known.changed > changed, knownWins {
                         // This device's version is newer: the server has an older one, so ours is sent again.
                         state.records[key]?.dirty = true
                         continue
@@ -435,7 +645,8 @@ struct SyncEngine {
                 guard let known, !known.deleted else {
                     // Nothing here to delete: remember the deletion, so an older version that arrives later loses.
                     state.records[key] = SyncRecordState(collection: envelope.collection, id: envelope.id, changed: changed,
-                                                         deleted: true, digest: known?.digest ?? "", held: known?.held ?? false)
+                                                         deleted: true, digest: known?.digest ?? "", held: known?.held ?? false,
+                                                         key: record.key ?? known?.key, kept: record.payload?["kept"]?.bool)
                     continue
                 }
                 // Settings and the profile stay as they are; an extension installed here stays installed and isn't
@@ -443,16 +654,22 @@ struct SyncEngine {
                 let keepsLocal = envelope.collection == Self.settings || envelope.collection == Self.profile
                     || envelope.collection == Self.extensions || (envelope.collection == Self.addresses && local.addresses == nil)
                 state.records[key] = SyncRecordState(collection: envelope.collection, id: envelope.id, changed: changed,
-                                                     deleted: true, payload: nil, digest: keepsLocal ? known.digest : "",
-                                                     held: keepsLocal)
+                                                     deleted: true, payload: nil, digest: !keepsLocal || known.digest.isEmpty ? ""
+                                                        : envelope.collection == Self.extensions
+                                                        ? Self.keptExtensionDigest(known.payload?["enabled"]?.bool == true) : known.digest,
+                                                     held: keepsLocal, key: record.key ?? known.key, kept: record.payload?["kept"]?.bool)
+                if Self.isShared(envelope.collection) {
+                    sharedChanged = true
+                    if envelope.collection == Self.sharedTabs, record.payload?["kept"]?.bool != true, let id = UUID(uuidString: envelope.id) { closed.insert(id) }
+                }
                 switch envelope.collection {
-                case Self.favourites:
-                    local.favourites.removeAll { $0.id.uuidString.lowercased() == envelope.id }
-                    // Positions moved: index again.
-                    favouriteIndex = Dictionary(local.favourites.enumerated().map { ($0.element.id.uuidString.lowercased(), $0.offset) },
-                                                uniquingKeysWith: { first, _ in first })
-                case Self.readingList: local.readingList.removeAll { readingListID($0.url) == envelope.id }
-                case Self.addresses: local.addresses?.removeAll { $0.id.uuidString.lowercased() == envelope.id }
+                case Self.favourites: favouritePositions.remove(envelope.id)
+                case Self.readingList:
+                    if readingPositions == nil { readingPositions = SyncPositions(local.readingList.map { readingListID($0.url) }) }
+                    readingPositions?.remove(envelope.id)
+                case Self.addresses:
+                    if addressPositions == nil { addressPositions = SyncPositions((local.addresses ?? []).map { $0.id.uuidString.lowercased() }) }
+                    addressPositions?.remove(envelope.id)
                 default: break
                 }
                 result.applied += 1
@@ -476,68 +693,93 @@ struct SyncEngine {
             state.clock.receive(changed)
             if let known {
                 if known.changed == changed { state.records[key]?.dirty = false; continue }
-                if known.changed > changed {
+                if known.changed > changed, knownWins {
                     // The server has an older version than this device: send ours again.
                     state.records[key]?.dirty = true
                     continue
                 }
+                if envelope.collection == Self.settings, envelope.id != clearID, kept.contains(changed) {
+                    // The user keeps this device's history limit: it is stamped again, as if just chosen, and sent.
+                    state.records[key]?.digest = ""
+                    continue
+                }
             }
             state.records[key] = SyncRecordState(collection: envelope.collection, id: envelope.id, changed: changed,
-                                                 deleted: false, payload: payload)
+                                                 deleted: false, payload: payload, key: record.key ?? known?.key)
             accepted.insert(key)
+            if Self.isShared(envelope.collection) { sharedChanged = true }
             result.applied += 1
             result.received[envelope.collection, default: 0] += 1
 
             switch envelope.collection {
             case Self.favourites:
                 guard UUID(uuidString: envelope.id) != nil, envelope.id == envelope.id.lowercased(),
-                      let url = fields["url"]?.string, Self.validURL(url) else { continue }
-                let title = String((fields["title"]?.string ?? url).prefix(4096))
-                let folder = String((fields["folder"]?.string ?? "").prefix(256))
-                if let index = favouriteIndex[envelope.id], local.favourites.indices.contains(index) {
+                      let url = fields["url"]?.string.flatMap(Self.receivedURL) else { continue }
+                let title = Self.receivedTitle(fields["title"]?.string ?? url)
+                let folder = Self.cleanText(fields["folder"]?.string, max: 256) ?? ""
+                if unsynced == nil {
+                    unsynced = [:]
+                    for (index, item) in local.favourites.enumerated()
+                    where state.records[SyncSpaceState.key(Self.favourites, item.id.uuidString.lowercased())] == nil {
+                        unsynced?[item.url + "\n" + item.folder, default: []].append(index)
+                    }
+                }
+                if let index = favouritePositions.first(envelope.id) {
                     local.favourites[index].title = title
                     local.favourites[index].url = url
                     local.favourites[index].folder = folder
-                } else if let index = local.favourites.indices.first(where: { i in
+                } else if let index = unsynced?[url + "\n" + folder]?.first(where: { i in
                     let candidate = local.favourites[i], id = candidate.id.uuidString.lowercased()
                     return candidate.url == url && candidate.folder == folder && !matched.contains(id)
                         && state.records[SyncSpaceState.key(Self.favourites, id)] == nil
                 }) {
                     // The same favourite saved on both devices before they synced (6.3): one record, not two.
-                    favouriteIndex[local.favourites[index].id.uuidString.lowercased()] = nil
+                    favouritePositions.rename(local.favourites[index].id.uuidString.lowercased(), to: envelope.id, at: index)
+                    unsynced?[url + "\n" + folder]?.removeAll { $0 == index }
                     local.favourites[index].id = UUID(uuidString: envelope.id)!
                     local.favourites[index].title = title
-                    favouriteIndex[envelope.id] = index
                 } else {
+                    guard hasRoom(Self.favourites, local.favourites.count - favouritePositions.removed.count) else { continue }
                     local.favourites.append(BookmarkRecord(id: UUID(uuidString: envelope.id)!, title: title, url: url, folder: folder))
-                    favouriteIndex[envelope.id] = local.favourites.count - 1
+                    favouritePositions.add(envelope.id, at: local.favourites.count - 1)
                 }
                 matched.insert(envelope.id)
             case Self.readingList:
-                guard let url = fields["url"]?.string, Self.validURL(url), readingListID(url) == envelope.id else { continue }
-                let title = String((fields["title"]?.string ?? url).prefix(4096))
+                guard let url = fields["url"]?.string.flatMap(Self.receivedURL), readingListID(url) == envelope.id else { continue }
+                if readingPositions == nil { readingPositions = SyncPositions(local.readingList.map { readingListID($0.url) }) }
+                let title = Self.receivedTitle(fields["title"]?.string ?? url)
                 let read = fields["read"]?.bool ?? false
                 let added = fields["added"]?.string.flatMap(Self.parseDate)
-                if let index = local.readingList.firstIndex(where: { readingListID($0.url) == envelope.id }) {
+                if let index = readingPositions?.first(envelope.id) {
                     local.readingList[index].title = title
                     local.readingList[index].url = url
                     if read, !local.readingList[index].isRead { local.readingList[index].lastRead = Date() }
                     local.readingList[index].isRead = read
                     if let added { local.readingList[index].added = added }
                 } else {
+                    guard hasRoom(Self.readingList, local.readingList.count - (readingPositions?.removed.count ?? 0)) else { continue }
                     local.readingList.append(ReadingListRecord(title: title, url: url, isRead: read, added: added ?? Date(),
                                                                lastRead: read ? Date() : nil, source: "Saker Sync"))
+                    readingPositions?.add(envelope.id, at: local.readingList.count - 1)
                 }
             case Self.settings:
                 if envelope.id == clearID {
-                    if let clear = Self.historyClear(fields, changed: changed) { newClears.append(clear) }
+                    if let clear = Self.historyClear(fields, changed: changed) {
+                        // Kept visits were sent after the command was made, so other devices keep them too.
+                        if kept.contains(changed) { historyState.remember(clear) } else { newClears.append(clear) }
+                    } else {
+                        syncLog.error("Ignored a command to clear history with an impossible range")
+                    }
                 } else if let name = settingNames[envelope.id], let value = fields["value"] { settingValues[name] = value }
             case Self.addresses:
-                guard local.addresses != nil, let card = Self.addressCard(id: envelope.id, fields: fields) else { continue }
-                if let index = local.addresses?.firstIndex(where: { $0.id == card.id }) {
+                guard let cards = local.addresses, let card = Self.addressCard(id: envelope.id, fields: fields) else { continue }
+                if addressPositions == nil { addressPositions = SyncPositions(cards.map { $0.id.uuidString.lowercased() }) }
+                if let index = addressPositions?.first(envelope.id) {
                     local.addresses?[index] = card
                 } else {
+                    guard hasRoom(Self.addresses, cards.count - (addressPositions?.removed.count ?? 0)) else { continue }
                     local.addresses?.append(card)
+                    addressPositions?.add(envelope.id, at: cards.count)
                 }
             case Self.profile:
                 guard envelope.id == profileID else { continue }
@@ -547,6 +789,13 @@ struct SyncEngine {
                 }
             default: break
             }
+        }
+
+        favouritePositions.compact(&local.favourites)
+        readingPositions?.compact(&local.readingList)
+        if var cards = local.addresses, let addressPositions {
+            addressPositions.compact(&cards)
+            local.addresses = cards
         }
 
         // History: visits removed, added in order, then any range cleared (spec 5.6).
@@ -576,9 +825,16 @@ struct SyncEngine {
             }
         }
         orderFavourites(&local.favourites)
+        if keys.version == 2, local.shared != nil, sharedChanged || state.sharedMerged != true {
+            dropTabsOfDeletedGroups(local.shared!, now: now).forEach { accepted.remove($0) }
+            local.shared = mergedShared(with: local.shared!)
+            local.closedTabs = closed
+            // One that was held (its group hadn't arrived, say) may show now, and the other way round.
+            for (key, record) in state.records where Self.isShared(record.collection) && !record.deleted { accepted.insert(key) }
+        }
 
         // What each accepted record now looks like here. One this device refused stays held, never deleted.
-        let current = items(of: local)
+        let current = accepted.isEmpty ? [:] : items(of: local, only: accepted)
         for key in accepted {
             guard var record = state.records[key] else { continue }
             if let item = current[key] {
@@ -591,8 +847,19 @@ struct SyncEngine {
             state.records[key] = record
         }
         result.changedLocal = local != before
+        local.keptTabs = before.keptTabs
         result.accepted = accepted
         return result
+    }
+
+    private func hasRoom(_ collection: String, _ count: Int) -> Bool { count < Self.maxItems[collection] ?? .max }
+
+    /// Records kept but not shown because a list here is full.
+    func overLimit(_ local: SyncLocalData) -> Int {
+        let full = [(Self.favourites, local.favourites.count), (Self.readingList, local.readingList.count),
+                    (Self.addresses, local.addresses?.count ?? 0)].filter { !hasRoom($0.0, $0.1) }.map(\.0)
+        guard !full.isEmpty else { return 0 }
+        return state.records.values.count { $0.held && !$0.deleted && full.contains($0.collection) }
     }
 
     /// After the local store applied `applied`: a received value it didn't take (a profile name another local profile
@@ -600,7 +867,7 @@ struct SyncEngine {
     /// (spec 5.8, 6.2). It is sent only when the user changes it here.
     mutating func settle(_ keys: Set<String>, applied: SyncLocalData, actual: SyncLocalData) {
         guard applied != actual else { return }
-        let wanted = items(of: applied), current = items(of: actual)
+        let wanted = items(of: applied, only: keys), current = items(of: actual, only: keys)
         for key in keys {
             guard var record = state.records[key], !record.deleted, wanted[key]?.digest != current[key]?.digest else { continue }
             record.digest = current[key]?.digest ?? ""
@@ -633,17 +900,20 @@ struct SyncEngine {
 
     /// After reading the whole space again (spec 7.7): what the server no longer has is sent again, with its stamp and
     /// payload. Nothing here is dropped for being absent, since a server could otherwise delete anything by leaving it
-    /// out; items go only with an authentic deletion. Deletions the server no longer has are forgotten (unless
-    /// waiting to be sent, or keeping an extension here that was removed elsewhere), and so are other devices' tabs.
+    /// out; items go only with an authentic deletion. Deletions the server no longer has are remembered too, or it
+    /// could leave them out and then bring the items back; each is sent again if an older version turns up. Only other
+    /// devices' tabs are forgotten.
     ///
     /// History works the same way: visits the server no longer has are forgotten as synced and sent again. Visits go
     /// only with a received deletion or `history-clear` command (spec 5.6).
-    mutating func reconcile(seen: Set<String>) {
-        let ownTabs = tabsID
+    /// After a key rotation (`afterRotation`), deletions the server lacks are sent again too, while it would still keep them.
+    mutating func reconcile(seen: Set<String>, afterRotation: Bool = false, now: Int64 = SyncClock.currentMillis()) {
+        let ownTabs = tabsID, keptSince = now - 180 * 86_400_000
         for (key, record) in state.records where !seen.contains(key) && Self.collections.contains(record.collection) {
             if record.dirty { continue }
             if record.deleted {
-                if !record.held { state.records[key] = nil }
+                if afterRotation, record.collection != Self.tabs, !Self.needsKey(record.collection) || record.key != nil,
+                   let made = SyncClock.Stamp(record.changed)?.millis, made > keptSince { state.records[key]?.dirty = true }
             } else if record.collection == Self.tabs && record.id != ownTabs {
                 state.records[key] = nil
             } else if record.payload != nil {
@@ -655,6 +925,11 @@ struct SyncEngine {
         }
         let gone = historyState.known.keys.filter { !seen.contains(SyncSpaceState.key(Self.history, $0.uuidString.lowercased())) }
         for id in gone { historyState.known[id] = nil }
+        if afterRotation {
+            historyState.sendDeletionsAgain { id, seconds in
+                seconds * 1000 > keptSince && !seen.contains(SyncSpaceState.key(Self.history, id.uuidString.lowercased()))
+            }
+        }
     }
 
     // MARK: Uploads
@@ -662,6 +937,8 @@ struct SyncEngine {
     struct Upload {
         var key: String
         var changed: String
+        var digest: Data
+        var naturalKey: String?
         var envelope: SyncAPI.Envelope
     }
 
@@ -680,22 +957,25 @@ struct SyncEngine {
             let payload: JSONValue
             if record.deleted {
                 guard SyncClock.Stamp(record.changed) != nil else { return nil }
-                payload = Self.tombstone(record.changed)
+                payload = Self.tombstone(record.changed, version: keys.version, key: record.key, kept: record.kept == true)
             } else {
                 guard let live = record.payload else { return nil }
                 payload = live
             }
             guard let sealed = try? keys.seal(payload.canonicalData, aad: SyncCrypto.recordAAD(space: space, collection: record.collection, id: record.id)),
                   sealed.ciphertext.count <= maxRecordBytes else { return nil }
-            return Upload(key: key, changed: record.changed,
+            return Upload(key: key, changed: record.changed, digest: SyncCrypto.shortDigest(payload.canonicalData), naturalKey: record.key,
                           envelope: .init(space: space, collection: record.collection, id: record.id, nonce: sealed.nonce,
                                           ciphertext: sealed.ciphertext, deleted: record.deleted))
         }.sorted { $0.key < $1.key }
     }
 
     /// A deletion's payload (spec 5.1), sealed like any record so only a device with the keys can delete.
-    static func tombstone(_ changed: String) -> JSONValue {
-        .object(["v": .int(1), "changed": .string(changed), "deleted": .bool(true)])
+    static func tombstone(_ changed: String, version: Int = 1, key: String? = nil, kept: Bool = false) -> JSONValue {
+        var payload: [String: JSONValue] = ["v": .int(Int64(version)), "changed": .string(changed), "deleted": .bool(true)]
+        if version == 2, let key { payload["key"] = .string(key) }
+        if version == 2, kept { payload["kept"] = .bool(true) }
+        return .object(payload)
     }
 
     /// A payload's `changed` stamp, if it has a valid one and a version.
@@ -706,8 +986,9 @@ struct SyncEngine {
     }
 
     mutating func markUploaded(_ uploads: [Upload]) {
-        for upload in uploads where state.records[upload.key]?.changed == upload.changed {
-            state.records[upload.key]?.dirty = false
+        for upload in uploads {
+            if keys.version == 2 { state.known?[upload.key] = SyncKnownRecord(stamp: upload.changed, digest: upload.digest, key: upload.naturalKey) }
+            if state.records[upload.key]?.changed == upload.changed { state.records[upload.key]?.dirty = false }
         }
     }
 

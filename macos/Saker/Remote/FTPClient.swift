@@ -7,15 +7,18 @@ final class FTPClient: Sendable {
     let credentials: RemoteCredentials?
     /// Tests only: a certificate authority besides the system's.
     let caFile: String?
+    /// A SOCKS proxy to connect through ("socks5h://host:port").
+    let proxy: String?
     /// How an ftps:// server without a port was reached: port 990 first, then TLS on the ordinary port. Never unencrypted.
     private let found = Mutex<SakerFTPSecurity?>(nil)
 
     static let listingLimit = 16 << 20
 
-    init(address: RemoteAddress, credentials: RemoteCredentials?, caFile: String? = nil) {
+    init(address: RemoteAddress, credentials: RemoteCredentials?, caFile: String? = nil, proxy: String? = nil) {
         self.address = address
         self.credentials = credentials
         self.caFile = caFile
+        self.proxy = proxy
     }
 
     /// Passed through libcurl to its callbacks.
@@ -66,7 +69,7 @@ final class FTPClient: Sendable {
     }
 
     /// Downloads to `file`, going on from `offset` if the file on the server is still the one it began with.
-    func download(_ path: String, to file: URL, offset: Int64, expected: (size: Int64?, modified: Date?),
+    func download(_ path: String, to file: DownloadFile, offset: Int64, expected: (size: Int64?, modified: Date?),
                   progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         var start: Int64 = 0
         if offset > 0, let now = try await info(path), now.size >= offset, expected.size == nil || expected.size == now.size,
@@ -74,7 +77,7 @@ final class FTPClient: Sendable {
             if now.size == offset { return }
             start = offset
         }
-        let handle = try RemoteFile.open(file, from: start)
+        let handle = try file.open(from: start)
         defer { try? handle.close() }
         let writeFailed = Atomic(false)
         let start_ = start
@@ -100,9 +103,9 @@ final class FTPClient: Sendable {
             let url = "\(scheme)://\(host):\(port)\(path.hasPrefix("/") ? path : "/" + path)"
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .userInitiated).async { [credentials, caFile] in
+                    DispatchQueue.global(qos: .userInitiated).async { [credentials, caFile, proxy] in
                         continuation.resume(returning: Self.run(url: url, credentials: credentials, security: security, command: command, infoOnly: infoOnly,
-                                                                resumeFrom: resumeFrom, caFile: caFile, timeout: timeout, transfer: transfer))
+                                                                resumeFrom: resumeFrom, caFile: caFile, proxy: proxy, timeout: timeout, transfer: transfer))
                     }
                 }
             } onCancel: { transfer.stopped.store(true, ordering: .relaxed) }
@@ -137,13 +140,13 @@ final class FTPClient: Sendable {
     }
 
     private static func run(url: String, credentials: RemoteCredentials?, security: SakerFTPSecurity, command: String?, infoOnly: Bool,
-                            resumeFrom: Int64, caFile: String?, timeout: Int, transfer: Transfer) -> SakerFTPResult {
+                            resumeFrom: Int64, caFile: String?, proxy: String?, timeout: Int, transfer: Transfer) -> SakerFTPResult {
         // libcurl copies its strings, but they must last until the request has started.
         func copy(_ text: String?) -> UnsafeMutablePointer<CChar>? { text.map { strdup($0) } }
-        let url = copy(url), user = copy(credentials?.user), password = copy(credentials?.password), command = copy(command), caFile = copy(caFile)
+        let url = copy(url), user = copy(credentials?.user), password = copy(credentials?.password), command = copy(command), caFile = copy(caFile), proxy = copy(proxy)
         defer {
             if let password { memset_s(password, strlen(password), 0, strlen(password)) }
-            [url, user, password, command, caFile].forEach { free($0) }
+            [url, user, password, command, caFile, proxy].forEach { free($0) }
         }
         var request = SakerFTPRequest()
         request.url = UnsafePointer(url)
@@ -154,6 +157,7 @@ final class FTPClient: Sendable {
         request.infoOnly = infoOnly ? 1 : 0
         request.resumeFrom = resumeFrom
         request.caFile = UnsafePointer(caFile)
+        request.proxy = UnsafePointer(proxy)
         request.connectTimeout = timeout
         request.context = Unmanaged.passUnretained(transfer).toOpaque()
         request.write = { bytes, length, context in
@@ -178,6 +182,8 @@ final class FTPClient: Sendable {
         case _ where result.response == 530: return .signInNeeded(refused: credentials != nil)
         case 9, 19, 78: return .notFound
         case 21 where result.response == 550: return .notFound
+        case 5: return .failed("This Mac's proxy could not be found.")
+        case 97: return .failed("This Mac's proxy didn't connect to \(address.host).")
         case 6: return .failed("The server \(address.host) could not be found.")
         case 7: return .failed("\(address.host) didn't accept the connection.")
         case 28: return .failed("\(address.host) took too long to answer.")
@@ -185,18 +191,6 @@ final class FTPClient: Sendable {
         case 35, 64: return .failed("\(address.host) doesn't offer a secure connection Saker can use.")
         default: return .failed("The server's answer could not be used: \(detail)")
         }
-    }
-}
-
-/// Files being downloaded to.
-enum RemoteFile {
-    static func open(_ file: URL, from offset: Int64) throws -> FileHandle {
-        if !FileManager.default.fileExists(atPath: file.path) { _ = FileManager.default.createFile(atPath: file.path, contents: nil) }
-        do {
-            let handle = try FileHandle(forWritingTo: file)
-            try handle.truncate(atOffset: UInt64(offset))
-            return handle
-        } catch { throw RemoteError.failed("The file could not be saved.") }
     }
 }
 

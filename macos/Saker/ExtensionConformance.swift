@@ -68,6 +68,7 @@ extension BrowserTab: WKWebExtensionTab {
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !isLoading }
 
     func loadURL(_ url: URL, for context: WKWebExtensionContext) async throws {
+        giveUpSavedPage()
         webView.load(URLRequest(url: url))
     }
 

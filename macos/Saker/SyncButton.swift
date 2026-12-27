@@ -46,7 +46,7 @@ enum SyncIndicator: Equatable {
     @MainActor static var current: SyncIndicator {
         let sync = SyncManager.shared
         return SyncIndicator(status: sync.status, hasError: sync.lastError != nil,
-                             needsAttention: sync.changedCertificate != nil || sync.tooLarge > 0, hasSynced: sync.lastSync != nil)
+                             needsAttention: sync.changedCertificate != nil || sync.lateRemoval != nil || sync.tooLarge > 0, hasSynced: sync.lastSync != nil)
     }
 }
 
@@ -96,7 +96,7 @@ private struct SyncPanel: View {
             }
             Divider()
             HStack {
-                if sync.status == .idle || sync.status == .syncing, sync.changedCertificate == nil {
+                if sync.status == .idle || sync.status == .syncing, sync.changedCertificate == nil, sync.lateRemoval == nil {
                     Button("Sync Now") { sync.syncNow() }.disabled(sync.status == .syncing)
                 }
                 Spacer()
@@ -134,6 +134,8 @@ private struct SyncPanel: View {
         }
         if sync.changedCertificate != nil {
             result.append("The server's certificate has changed. Nothing is sent until you check it in Settings.")
+        } else if sync.lateRemoval != nil {
+            result.append("Another device's history was cleared before this Mac started syncing. Choose in Settings whether to remove it here too.")
         } else if let error = sync.lastError {
             result.append(error)
         }

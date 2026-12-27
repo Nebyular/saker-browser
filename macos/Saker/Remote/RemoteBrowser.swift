@@ -8,6 +8,8 @@ final class RemoteSession {
     var credentials: RemoteCredentials?
     /// The user agreed to connect without encryption in HTTPS-only mode.
     var allowsUnencrypted = false
+    /// The user agreed to connect directly although this Mac uses a proxy.
+    var allowsDirect = false
     private let trust: SSHTrust
     private var sftp: SFTPClient?
 
@@ -26,10 +28,11 @@ final class RemoteSession {
 
     /// Reads what is at an address: a folder's listing, or a file's details.
     func open(_ address: RemoteAddress) async throws -> Contents {
+        let proxy = try RemoteProxy.route(to: server, allowsDirect: allowsDirect)
         if server.scheme != .sftp {
             // A user name in the address means a sign-in; without one, FTP servers are tried anonymously.
             if server.user != nil, credentials == nil { throw RemoteError.signInNeeded(refused: false) }
-            let client = FTPClient(address: server, credentials: credentials)
+            let client = FTPClient(address: server, credentials: credentials, proxy: proxy)
             if !address.isFolderPath, let info = try await client.info(address.path),
                let entry = RemoteEntry(rawName: Self.lastName(address), kind: .file, size: info.size, modified: info.modified) { return .file(entry, address) }
             let folder = address.isFolderPath ? address : address.with(path: address.path + "/")
@@ -74,11 +77,12 @@ final class RemoteSession {
 
     /// Adds a file to Downloads, on a connection of its own so browsing goes on meanwhile.
     func download(_ entry: RemoteEntry, at address: RemoteAddress, window: BrowserWindowModel?) {
-        let credentials = credentials, server = server, expected = (size: entry.size, modified: entry.modified)
+        let credentials = credentials, server = server, allowsDirect = allowsDirect, expected = (size: entry.size, modified: entry.modified)
         let known = trust.line(for: server)
         DownloadManager.shared.startRemote(address.url, filename: entry.name, size: entry.size, window: window) { destination, offset, progress in
+            let proxy = try RemoteProxy.route(to: server, allowsDirect: allowsDirect)
             if server.scheme != .sftp {
-                try await FTPClient(address: server, credentials: credentials)
+                try await FTPClient(address: server, credentials: credentials, proxy: proxy)
                     .download(address.path, to: destination, offset: offset, expected: expected, progress: progress)
                 return
             }
@@ -89,7 +93,7 @@ final class RemoteSession {
             // Go on only if the file is still the one it began with.
             let same = offset > 0 && now.size == expected.size && now.modified == expected.modified && (now.size ?? 0) >= offset
             if same, now.size == offset { return }
-            let handle = try RemoteFile.open(destination, from: same ? offset : 0)
+            let handle = try destination.open(from: same ? offset : 0)
             defer { try? handle.close() }
             try await client.download(path, to: handle, offset: same ? offset : 0, size: now.size, progress: progress)
         }
@@ -113,6 +117,8 @@ final class RemotePage {
         case changedHost
         /// HTTPS-only mode, and plain FTP has no encryption.
         case unencrypted
+        /// This Mac uses a proxy that Saker can't use for this server.
+        case proxyInTheWay
         case failed(String)
     }
 
@@ -164,6 +170,7 @@ final class RemotePage {
                 case .signInNeeded(let refused): phase = .signIn(refused: refused)
                 case .unknownHost(let key): phase = .confirmHost(key)
                 case .changedHost: phase = .changedHost
+                case .proxyInTheWay: phase = .proxyInTheWay
                 default: phase = .failed(error.localizedDescription)
                 }
             }
@@ -189,6 +196,11 @@ final class RemotePage {
 
     func forgetChangedHost() {
         session.forgetHost()
+        load()
+    }
+
+    func connectDirectly() {
+        session.allowsDirect = true
         load()
     }
 

@@ -95,7 +95,7 @@ struct SetupWizard: View {
                     .font(.caption).foregroundStyle(.secondary)
             case .data:
                 Text("Bring your bookmarks, Reading List and history from another browser, or start fresh.")
-                Text("In Safari, choose File › Export Browsing Data to File and choose the ZIP it makes here. From Chrome or Edge, choose its profile folder to bring bookmarks, history and the search engine. Firefox exports bookmarks as an HTML file.")
+                Text("For Safari, choose File › Export Browsing Data to File in Safari, then choose that ZIP file here. For Chrome or Edge, choose its profile folder to bring bookmarks, history and the search engine. Firefox exports bookmarks as an HTML file.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Import Browsing Data…") { if let message = importBrowsingDataFromFile() { importStatus = message } }
@@ -107,7 +107,7 @@ struct SetupWizard: View {
             case .search:
                 Text("Choose where an address-bar search goes when you press Return.")
                 Form { SearchProviderPicker(selection: $provider) }.formStyle(.grouped)
-                Text("Continue saves your choice. You can change it in Settings.")
+                Text("Continue saves your choice. You can change it later in Settings.")
                     .font(.caption).foregroundStyle(.secondary)
             case .passwords:
                 Text("Bring your own password manager. Your passwords stay with the service you choose.")

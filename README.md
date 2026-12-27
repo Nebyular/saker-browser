@@ -14,7 +14,7 @@ Saker is in **early alpha**. Expect rough edges, and keep another browser at han
 | | Needs | Status |
 | --- | --- | --- |
 | **macOS** | macOS 27, Apple silicon | On the [releases page](https://github.com/Nebyular/saker-browser/releases). Signed and notarised, updates itself |
-| **Windows** | Windows, x64 | In development. No public download yet |
+| **Windows** | Windows 11, x64 | On the [releases page](https://github.com/Nebyular/saker-browser/releases). Updates itself. The installer isn't code-signed yet, so Windows warns you about an unknown publisher |
 
 ## Features
 
@@ -22,7 +22,7 @@ What each platform has, and what is still missing, is in [FEATURES.md](FEATURES.
 first, so the released version can be behind this list.
 
 **Browsing**
-- Tabs you can pin, mute, search and put to sleep. Your session comes back after a restart
+- Tabs you can group, colour, pin, mute, search and put to sleep. Your session comes back after a restart
 - Bookmarks, history and a reading list
 - Downloads that pause and resume, even after restarting Saker, if the server allows it
 - Search providers of your choice. None is set until you pick one
@@ -38,13 +38,16 @@ first, so the released version can be behind this list.
 - Sound doesn't play by itself unless you allow it
 - Web pages run in sandboxed processes, and updates install only with a valid signature
 
+**Sync**
+- Saker Sync keeps your profiles the same on Macs and PCs, end-to-end encrypted, through
+  [your own server](https://github.com/Nebyular/saker-sync-server)
+
 **Extensions**
 - Firefox extensions from addons.mozilla.org or a file, with a permission review first. Not every extension works yet
 - On macOS, Safari web extensions from the App Store too
 
 **Only on macOS for now**
 - A PDF viewer, and read-only browsing of FTP, FTPS and SFTP servers
-- Saker Sync, end-to-end encrypted, through [your own server](https://github.com/Nebyular/saker-sync-server)
 
 ## Speed, memory and battery
 

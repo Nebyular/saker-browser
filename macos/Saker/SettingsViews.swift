@@ -197,7 +197,7 @@ private struct PrivacySettings: View {
         SettingsPane {
             Section("Security") {
                 Toggle("HTTPS-only mode", isOn: $store.settings.httpsOnly)
-                Text("Pages are loaded over HTTPS. If a site has no secure version, Saker asks before opening it over HTTP. Servers on this Mac are not changed.")
+                Text("Pages are loaded over HTTPS. If a site has no secure version, Saker asks before opening it over HTTP. Servers on this Mac, and names ending in .local on your network, are not changed.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Warn about dangerous websites", isOn: $store.settings.warnAboutDangerousSites)
                 Text("Before opening a site known for phishing or malware, Saker shows a warning. Addresses are checked with Apple's Safe Browsing service, which uses lists from Google or Tencent; Saker sends no data of its own. Applies to new tabs.")
@@ -619,9 +619,12 @@ struct ClearBrowsingDataView: View {
         }
         if downloads { DownloadManager.shared.forget { $0.started >= since } }
         var types = Set<String>()
-        if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(Self.cacheTypes)) }
+        // Sites write the fetch cache themselves (the Cache API), so it goes with their data as well.
+        if siteData { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache])) }
         if cache { types.formUnion(Self.cacheTypes) }
         if !types.isEmpty { await ActiveProfile.shared.websiteDataStore.removeData(ofTypes: types, modifiedSince: since) }
+        if siteData { HTTPSignIns.clear(in: ActiveProfile.shared.websiteDataStore) }
+        if siteData || cache { SiteIcons.shared.clear(since: since) }
         working = false
         status = "Cleared."
     }

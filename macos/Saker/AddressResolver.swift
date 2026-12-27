@@ -39,9 +39,9 @@ enum AddressResolution: Equatable, Sendable {
 enum AddressResolver {
     static let unsupportedAddress = "This address type is not supported."
     static let localFilesUnavailable = "To open a file on this Mac, use File › Open File… (⌘O)."
-    static let invalidSearch = "Search text must contain 1–2048 characters without control characters."
-    static let noSearchProvider = "Choose a search provider in Settings before submitting a search."
-    static let customSearchUnavailable = "The selected custom search engine is unavailable. Review Settings."
+    static let invalidSearch = "Search text can be up to 2048 characters, without control characters."
+    static let noSearchProvider = "To search, choose a search provider in Settings first."
+    static let customSearchUnavailable = "The search engine you chose isn't available. Choose another in Settings."
 
     /// With no provider (the default until one is chosen, as on Windows) searches are refused, never sent anywhere.
     static func resolve(_ input: String, provider: SearchProvider?) -> AddressResolution {
@@ -84,7 +84,7 @@ enum AddressResolver {
         let hasWhitespace = text.contains { $0.isWhitespace }
         if !hasWhitespace && (isBareHostPort(text) || text.contains(".")
             || text.lowercased().hasPrefix("localhost") || text.hasPrefix("127.") || text.hasPrefix("[")) {
-            guard let url = URL(string: "https://" + text), url.host() != nil else { return .rejected(unsupportedAddress) }
+            guard let url = URL(string: "https://" + text), url.host() != nil, url.user == nil, url.password == nil else { return .rejected(unsupportedAddress) }
             return .navigate(url)
         }
         return search(text, target)

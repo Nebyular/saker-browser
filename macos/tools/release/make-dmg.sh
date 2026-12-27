@@ -27,8 +27,10 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
 
-# Build from a copy, with the channel set in the copy's trust file, so the source tree is never changed.
-rsync -a --exclude .git --exclude build --exclude DerivedData "$ROOT/" "$WORK/src/"
+# Build from the committed files alone (ignored ones stay out), with the channel set in the copy's trust file, so the
+# source tree is never changed.
+mkdir "$WORK/src"
+git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$WORK/src"
 TRUST="$WORK/src/Saker/Resources/SakerUpdates.json"
 sed -i '' -E "s/\"installedChannel\": \"[a-z]+\"/\"installedChannel\": \"$CHANNEL\"/" "$TRUST"
 grep -q "\"installedChannel\": \"$CHANNEL\"" "$TRUST" || { echo "Could not set the channel" >&2; exit 1; }

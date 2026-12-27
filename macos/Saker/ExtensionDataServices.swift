@@ -1,6 +1,7 @@
 import AppKit
 import AuthenticationServices
 import CryptoKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// Firefox extension APIs the system WebKit lacks, answered from Saker's own data and features: bookmarks, history,
@@ -12,7 +13,8 @@ enum ExtensionDataServices {
     typealias ServiceError = ExtensionServices.ServiceError
 
     static func permissions(of context: WKWebExtensionContext) -> Set<String> {
-        ExtensionPackage.addonPermissions(context.webExtension.manifest)
+        let asked = ExtensionPackage.addonPermissions(context.webExtension.manifest)
+        return ExtensionManager.shared.approvedAccess(for: context).map { asked.intersection($0.permissions) } ?? asked
     }
 
     private static func require(_ permission: String, _ call: String, _ context: WKWebExtensionContext) throws {
@@ -39,12 +41,16 @@ enum ExtensionDataServices {
             return .some(topSites())
         case "downloads" where call != "downloads.download":
             try require("downloads", call, context)
+            if call == "downloads.open" {
+                try require("downloads.open", call, context)
+                return .some(try await openDownload(args.first, context: context))
+            }
             return .some(try downloads(call, args, privateAccess: context.hasAccessToPrivateData))
         case "management":
             return .some(try await management(call, args, context: context))
         case "browsingData":
             try require("browsingData", call, context)
-            return .some(try await browsingData(call, args))
+            return .some(try await browsingData(call, args, privateAccess: context.hasAccessToPrivateData))
         case "dns":
             try require("dns", call, context)
             return .some(try await resolve(args.first as? String ?? ""))
@@ -54,6 +60,10 @@ enum ExtensionDataServices {
         case "commands":
             return .some(try commands(call, args, context: context))
         case "sidebarAction":
+            // As in Firefox, only for an extension that says it has a sidebar.
+            guard context.webExtension.manifest["sidebar_action"] is [String: Any] else {
+                throw ServiceError(message: "\(call) needs a “sidebar_action” in the manifest")
+            }
             return .some(try ExtensionSurfaces.shared.sidebarCall(call, args, context: context))
         case "sidePanel":
             try require("sidePanel", call, context)
@@ -69,6 +79,24 @@ enum ExtensionDataServices {
     }
 
     static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+    /// How many results a call asks for: at least one. Any number an extension sends is safe, infinity included.
+    static func count(_ value: Any?, default fallback: Int) -> Int {
+        guard let value = number(value), !value.isNaN else { return fallback }
+        return Int(min(max(value, 1), 1_000_000))
+    }
+    /// The longest address an extension may save, as in Saker Sync.
+    static let addressLimit = 8192
+    private static var savedBookmarks = ExtensionRate(limit: 3000), addedVisits = ExtensionRate(limit: 3000)
+
+    /// An address an extension wants saved in bookmarks or history.
+    static func savedAddress(_ text: String?) throws -> URL {
+        guard let text, text.utf8.count <= addressLimit, let url = URL(string: text), url.absoluteString.utf8.count <= addressLimit,
+              BrowsingDataRules.isRecordable(url) else {
+            throw ServiceError(message: "Saker saves only http and https addresses, up to \(addressLimit) characters")
+        }
+        return url
+    }
+
     static func milliseconds(_ date: Date) -> Double { (date.timeIntervalSince1970 * 1000).rounded() }
     static func date(_ value: Any?) -> Date? { number(value).map { Date(timeIntervalSince1970: $0 / 1000) } }
 
@@ -143,7 +171,7 @@ enum ExtensionDataServices {
         case "bookmarks.get":
             return try ids(args.first).map { flat(try lookup($0)) }
         case "bookmarks.getRecent":
-            let count = max(1, Int(number(args.first) ?? 10))
+            let count = count(args.first, default: 10)
             return store.bookmarks.suffix(count).reversed().map { flat(try! lookup($0.id.uuidString)) }
         case "bookmarks.search":
             var text = args.first as? String ?? "", url: String?, title: String?
@@ -166,9 +194,8 @@ enum ExtensionDataServices {
                 guard !name.isEmpty else { throw ServiceError(message: "A bookmark folder needs a title") }
                 return folderNode(name, index: store.folders.count, children: false)
             }
-            guard let url = URL(string: address), BrowsingDataRules.isRecordable(url) else {
-                throw ServiceError(message: "Saker bookmarks only http and https addresses")
-            }
+            let url = try savedAddress(address)
+            guard savedBookmarks.allows(context.uniqueIdentifier) else { throw ServiceError(message: "Too many bookmarks at once") }
             let id = store.saveBookmark(title: title, url: url, folder: folder)
             let created = flat(try lookup(id.uuidString))
             ExtensionServices.shared.broadcast("bookmarks.onCreated", [created["id"]!, created], permission: "bookmarks")
@@ -187,9 +214,9 @@ enum ExtensionDataServices {
             }
             guard let bookmark = store.bookmarks.first(where: { $0.id.uuidString == id }) else { throw ServiceError(message: "No bookmark with id \(id)") }
             let address = changes["url"] as? String ?? bookmark.url
-            guard let url = URL(string: address), BrowsingDataRules.isRecordable(url) else {
-                throw ServiceError(message: "Saker bookmarks only http and https addresses")
-            }
+            // A bookmark saved before the limit can still be renamed.
+            let url = address == bookmark.url ? URL(string: address) : try savedAddress(address)
+            guard let url else { throw ServiceError(message: "This bookmark cannot be changed") }
             store.saveBookmark(id: bookmark.id, title: changes["title"] as? String ?? bookmark.title, url: url, folder: bookmark.folder)
             let updated = flat(try lookup(id))
             ExtensionServices.shared.broadcast("bookmarks.onChanged", [id, ["title": updated["title"]!, "url": updated["url"]!]], permission: "bookmarks")
@@ -247,7 +274,7 @@ enum ExtensionDataServices {
             let text = details["text"] as? String ?? ""
             let start = date(details["startTime"]) ?? Date().addingTimeInterval(-86_400)
             let end = date(details["endTime"]) ?? .distantFuture
-            let limit = max(1, Int(number(details["maxResults"]) ?? 100))
+            let limit = count(details["maxResults"], default: 100)
             let matching = store.history.filter { $0.visited >= start && $0.visited <= end
                 && (text.isEmpty || BrowsingDataRules.matches(text, title: $0.title, url: $0.url)) }
             let byURL = Dictionary(grouping: matching, by: \.url)
@@ -258,9 +285,8 @@ enum ExtensionDataServices {
             let url = details["url"] as? String ?? ""
             return store.history.filter { $0.url == url }.sorted { $0.visited > $1.visited }.map(visit)
         case "history.addUrl":
-            guard let address = details["url"] as? String, let url = URL(string: address), BrowsingDataRules.isRecordable(url) else {
-                throw ServiceError(message: "Saker records only http and https addresses")
-            }
+            let url = try savedAddress(details["url"] as? String)
+            guard addedVisits.allows(context.uniqueIdentifier) else { throw ServiceError(message: "Too many visits at once") }
             store.addVisit(url: url, title: details["title"] as? String ?? "")
             return NSNull()
         case "history.deleteUrl":
@@ -301,14 +327,19 @@ enum ExtensionDataServices {
         }
         switch call {
         case "sessions.getRecentlyClosed":
-            let limit = max(1, Int(number((args.first as? [String: Any])?["maxResults"]) ?? 25))
+            let limit = count((args.first as? [String: Any])?["maxResults"], default: 25)
+            // Addresses and titles only with the tabs permission or access to that site, as in Firefox.
+            let seesTabs = permissions(of: context).contains("tabs")
             var sessions: [[String: Any]] = []
             for (windowIndex, model) in windows.enumerated() {
                 for (index, closed) in model.closedTabs.enumerated().reversed() {
-                    sessions.append(["lastModified": 0, "tab": ["url": closed.tab.url, "title": closed.tab.title,
-                                                                "sessionId": "\(windowIndex):\(index)", "index": closed.index,
-                                                                "active": false, "pinned": closed.tab.pinned ?? false,
-                                                                "incognito": model.isPrivate]])
+                    var tab: [String: Any] = ["sessionId": "\(windowIndex):\(index)", "index": closed.index, "active": false,
+                                              "pinned": closed.tab.pinned ?? false, "incognito": model.isPrivate]
+                    if seesTabs || URL(string: closed.tab.url).map({ [.grantedExplicitly, .grantedImplicitly].contains(context.permissionStatus(for: $0)) }) == true {
+                        tab["url"] = closed.tab.url
+                        tab["title"] = closed.tab.title
+                    }
+                    sessions.append(["lastModified": 0, "tab": tab])
                 }
             }
             return Array(sessions.prefix(limit))
@@ -359,7 +390,7 @@ enum ExtensionDataServices {
             "incognito": item.isPrivate, "danger": "safe", "mime": "", "startTime": ISO8601DateFormatter().string(from: item.started),
             "state": state, "paused": item.state == .paused, "canResume": item.state != .downloading && item.state != .completed,
             "bytesReceived": item.receivedBytes, "totalBytes": item.expectedBytes, "fileSize": item.expectedBytes,
-            "exists": item.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
+            "exists": item.file != nil,
         ]
         if item.state == .cancelled { result["error"] = "USER_CANCELED" }
         if case .failed = item.state { result["error"] = "NETWORK_FAILED" }
@@ -394,7 +425,7 @@ enum ExtensionDataServices {
             if let text = query["query"] as? [String] {
                 items = items.filter { item in text.allSatisfy { (item.sourceURL?.absoluteString ?? "").contains($0) || item.filename.contains($0) } }
             }
-            if let limit = number(query["limit"]), limit > 0 { items = Array(items.prefix(Int(limit))) }
+            if let limit = number(query["limit"]), limit > 0 { items = Array(items.prefix(count(limit, default: items.count))) }
             return items.map(downloadItem)
         case "downloads.cancel":
             manager.cancel(try find(args.first))
@@ -418,10 +449,6 @@ enum ExtensionDataServices {
         case "downloads.show":
             manager.showInFinder(try find(args.first))
             return true
-        case "downloads.open":
-            guard let file = try find(args.first).destination else { throw ServiceError(message: "The download has no file yet") }
-            NSWorkspace.shared.open(file)
-            return NSNull()
         case "downloads.showDefaultFolder":
             if let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first { NSWorkspace.shared.open(folder) }
             return NSNull()
@@ -431,12 +458,51 @@ enum ExtensionDataServices {
         case "downloads.removeFile":
             // Firefox deletes the file; Saker moves it to the Bin, where it can be put back.
             let item = try find(args.first)
-            guard item.state == .completed, let file = item.destination else { throw ServiceError(message: "Download is not complete") }
+            guard item.state == .completed, let file = item.file?.url else { throw ServiceError(message: "Download is not complete") }
             try FileManager.default.trashItem(at: file, resultingItemURL: nil)
             return NSNull()
         default:
             throw ServiceError(message: "\(call) is not supported in Saker")
         }
+    }
+
+    /// Files an extension may never open: programs, installers, disk images, settings and links to other places. The
+    /// user can still open them from the Downloads list.
+    static func mayOpen(_ file: URL) -> Bool {
+        let file = file.resolvingSymlinksInPath()
+        let refused = ["command", "terminal", "tool", "webloc", "inetloc", "fileloc", "url", "ftploc", "afploc", "mailloc", "savedsearch", "workflow",
+                       "action", "shortcut", "mobileconfig", "configprofile", "provisionprofile", "jar", "jnlp", "webarchive", "scpt", "scptd", "applescript",
+                       "pkg", "mpkg", "dmg", "iso", "prefpane", "qlgenerator", "saver", "wflow", "app", "xip", "exe", "msi", "bat", "scr", "vncloc", "ssh"]
+        guard !refused.contains(file.pathExtension.lowercased()), !FileManager.default.isExecutableFile(atPath: file.path) else { return false }
+        guard let type = (try? file.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: file.pathExtension) else { return false }
+        let types: [UTType] = [.executable, .application, .bundle, .script, .diskImage, .internetLocation, .symbolicLink, .aliasFile, .folder]
+        return !types.contains { type.conforms(to: $0) }
+    }
+
+    /// downloads.open: straight away when the user just used the extension (Firefox needs a click for this), otherwise
+    /// after asking.
+    private static func openDownload(_ id: Any?, context: WKWebExtensionContext) async throws -> Any {
+        guard let id = number(id), let item = DownloadManager.shared.items.first(where: { Double($0.extensionID) == id && canSee($0, context) }) else {
+            throw ServiceError(message: "No download with that id")
+        }
+        guard let file = item.openableFile else { throw ServiceError(message: "Download is not complete") }
+        guard mayOpen(file) else { throw ServiceError(message: "Extensions can’t open this kind of file") }
+        let extensionID = context.uniqueIdentifier
+        if !ExtensionGestures.shared.isRecent(extensionID) {
+            guard let host = ExtensionManager.shared.window(for: context)?.window else { throw ServiceError(message: "downloads.open needs a click") }
+            let app = NSWorkspace.shared.urlForApplication(toOpen: file).map { FileManager.default.displayName(atPath: $0.path) } ?? "its app"
+            let allowed = await ExtensionPrompts.shared.ask(.file, by: extensionID) {
+                let alert = NSAlert()
+                alert.messageText = "Open “\(ExtensionName.clean(file.lastPathComponent, limit: 100))”?"
+                alert.informativeText = "The extension “\(context.webExtension.shownName)” wants to open this file in \(app)."
+                alert.addButton(withTitle: "Open")
+                alert.addButton(withTitle: "Cancel")
+                return await ExtensionPrompts.confirm(alert, on: host) ? true : nil
+            }
+            guard allowed == true, item.openableFile == file, mayOpen(file) else { throw ServiceError(message: "The file was not opened") }
+        }
+        NSWorkspace.shared.open(file)
+        return NSNull()
     }
 
     // MARK: Management
@@ -447,6 +513,13 @@ enum ExtensionDataServices {
                 "shortName": manifest?["short_name"] as? String ?? record.name ?? "", "description": manifest?["description"] as? String ?? "",
                 "version": manifest?["version"] as? String ?? "", "enabled": record.enabled, "type": "extension",
                 "installType": "normal", "mayDisable": true, "permissions": permissions.sorted(), "hostPermissions": []]
+    }
+
+    /// Saker's own words first; the extension's message is marked as its own.
+    static func removalText(message: String?) -> String {
+        let text = "The extension asked to remove itself. Its files and the data it stored in Saker are deleted."
+        guard let message, !message.isEmpty else { return text }
+        return text + "\n\nMessage from the extension: “\(ExtensionName.clean(message, limit: 300))”"
     }
 
     static func management(_ call: String, _ args: [Any], context: WKWebExtensionContext) async throws -> Any {
@@ -467,13 +540,18 @@ enum ExtensionDataServices {
                 throw ServiceError(message: "The extension could not be found")
             }
             if options["showConfirmDialog"] as? Bool == true {
-                let alert = NSAlert()
-                alert.messageText = "Remove “\(item.displayName)”?"
-                alert.informativeText = (options["dialogMessage"] as? String).map { String($0.prefix(500)) + "\n\n" } ?? ""
-                    + "The extension asked to remove itself. Its files and the data it stored in Saker are deleted."
-                alert.addButton(withTitle: "Remove")
-                alert.addButton(withTitle: "Cancel")
-                guard alert.runModal() == .alertFirstButtonReturn else { throw ServiceError(message: "User cancelled uninstall") }
+                guard let host = manager.window(for: context)?.window ?? BrowserWindowModel.lastActive?.window else {
+                    throw ServiceError(message: "User cancelled uninstall")
+                }
+                let agreed = await ExtensionPrompts.shared.ask(.removal, by: context.uniqueIdentifier) {
+                    let alert = NSAlert()
+                    alert.messageText = "Remove “\(item.displayName)”?"
+                    alert.informativeText = removalText(message: options["dialogMessage"] as? String)
+                    alert.addButton(withTitle: "Remove")
+                    alert.addButton(withTitle: "Cancel")
+                    return await ExtensionPrompts.confirm(alert, on: host) ? true : nil
+                }
+                guard agreed == true else { throw ServiceError(message: "User cancelled uninstall") }
             }
             manager.remove(item)
             return NSNull()
@@ -484,7 +562,7 @@ enum ExtensionDataServices {
 
     // MARK: Browsing data
 
-    static func browsingData(_ call: String, _ args: [Any]) async throws -> Any {
+    static func browsingData(_ call: String, _ args: [Any], privateAccess: Bool) async throws -> Any {
         if call == "browsingData.settings" {
             let types = ["cache", "cookies", "downloads", "history", "indexedDB", "localStorage", "serviceWorkers"]
             return ["options": ["since": 0], "dataToRemove": Dictionary(uniqueKeysWithValues: types.map { ($0, false) }),
@@ -514,8 +592,13 @@ enum ExtensionDataServices {
                 let records = await store.dataRecords(ofTypes: types)
                 let matching = records.filter { record in hostnames.contains { record.displayName == $0 || $0.hasSuffix("." + record.displayName) } }
                 await store.removeData(ofTypes: types, for: matching)
+                // Both are kept by server, not by these names, so all of them go.
+                if kinds.contains("cookies") { HTTPSignIns.clear(in: store) }
+                SiteIcons.shared.clear(since: .distantPast)
             } else {
                 await store.removeData(ofTypes: types, modifiedSince: since)
+                if kinds.contains("cookies") { HTTPSignIns.clear(in: store) }
+                SiteIcons.shared.clear(since: since)
             }
         }
         if kinds.contains("history") {
@@ -528,8 +611,13 @@ enum ExtensionDataServices {
                 ProfileStore.shared.clearHistory(since: since)
             }
         }
-        if kinds.contains("downloads") { DownloadManager.shared.forget { $0.state != .downloading && $0.started >= since } }
+        if kinds.contains("downloads") { DownloadManager.shared.forget { clears($0, since: since, privateAccess: privateAccess) } }
         return NSNull()
+    }
+
+    /// Whether browsingData takes `item` off the list: a private window's downloads only for extensions allowed there.
+    static func clears(_ item: DownloadItem, since: Date, privateAccess: Bool) -> Bool {
+        item.state != .downloading && item.started >= since && canSee(item, privateAccess: privateAccess)
     }
 
     // MARK: DNS and identity
@@ -618,7 +706,9 @@ enum ExtensionDataServices {
                      "pagedown": "\u{F72D}", "insert": "\u{F727}", "delete": "\u{F728}", "up": "\u{F700}", "down": "\u{F701}",
                      "left": "\u{F702}", "right": "\u{F703}"]
         if let named = names[last.lowercased()] { return (named, flags) }
-        guard last.count == 1, last.first!.isLetter || last.first!.isNumber else { return nil }
+        // Only A–Z and 0–9, as Firefox documents: WebKit may stop the app on a key it does not support.
+        guard last.utf8.count == 1, let key = last.utf8.first,
+              (0x41...0x5A).contains(key) || (0x61...0x7A).contains(key) || (0x30...0x39).contains(key) else { return nil }
         return (last.lowercased(), flags)
     }
 

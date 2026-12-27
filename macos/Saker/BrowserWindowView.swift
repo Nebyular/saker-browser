@@ -45,6 +45,15 @@ struct BrowserWindowView: View {
 
 private struct BrowserWindowContent: View {
     let model: BrowserWindowModel
+    @State private var width: CGFloat = 1200
+
+    /// The address bar gives way before the buttons do: at a fixed width, a few extensions' buttons folded
+    /// every button into the toolbar's overflow menu.
+    private var addressWidth: CGFloat {
+        let contexts = ExtensionToolbar.contexts(in: model)
+        return ExtensionToolbar.addressWidth(window: width, extensions: contexts.count,
+                                             pinned: contexts.filter(ExtensionToolbar.isPinned).count)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,10 +93,13 @@ private struct BrowserWindowContent: View {
                     } else if tab.showsStartPage {
                         StartPageView(tab: tab)
                     }
+                    if tab.isCovered { Color(nsColor: .windowBackgroundColor) }
                     if let failure = tab.failure {
                         ErrorPageView(tab: tab, failure: failure).id(tab.id)
                     } else if let blocked = tab.blockedPopup {
                         PopupBar(blocked: blocked, tab: tab)
+                    } else if !model.isPrivate, !SyncManager.isTesting, let addOn = SyncManager.shared.installedAddOns.first {
+                        SyncedAddOnBar(addOn: addOn)
                     } else if !model.isPrivate, let slug = tab.url.flatMap(AMO.listingSlug), tab.dismissedListing != slug {
                         ExtensionListingBar(slug: slug, tab: tab)
                     }
@@ -103,6 +115,7 @@ private struct BrowserWindowContent: View {
             }
         }
         .frame(minWidth: 480, minHeight: 320)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(WindowAccessor(model: model))
         .toolbar { toolbar }
         .toolbarBackground(ExtensionSurfaces.shared.theme?.toolbar ?? Color.clear, for: .windowToolbar)
@@ -156,7 +169,7 @@ private struct BrowserWindowContent: View {
             HStack(spacing: 4) {
                 if let tab = model.selectedTab { ConnectionButton(tab: tab, model: model) }
                 addressField
-                    .frame(minWidth: 240, idealWidth: 640, maxWidth: 800)
+                    .frame(minWidth: 240, idealWidth: addressWidth, maxWidth: 800)
                     // The zoom level and the star sit inside the field's right end, as in Chrome and Edge.
                     .overlay(alignment: .trailing) {
                         HStack(spacing: 6) {
@@ -218,6 +231,8 @@ private struct BrowserWindowContent: View {
 private struct PopupBar: View {
     let blocked: BrowserTab.BlockedPopup
     let tab: BrowserTab
+    /// Off at first: the page decides when the notice appears, perhaps right under a click meant for the page.
+    @State private var isReady = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -232,6 +247,34 @@ private struct PopupBar: View {
             }
             Button("Always Allow on This Site") { tab.allowPopups() }
             Button("Dismiss", systemImage: "xmark") { tab.blockedPopup = nil }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+        }
+        .disabled(!isReady)
+        .task(id: blocked.count) {
+            isReady = false
+            try? await Task.sleep(for: .milliseconds(700))
+            isReady = !Task.isCancelled
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Add-ons Saker Sync installed from the user's other devices, with a way to take each back.
+private struct SyncedAddOnBar: View {
+    let addOn: SyncManager.InstalledAddOn
+    private var sync: SyncManager { .shared }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "puzzlepiece.extension").foregroundStyle(.secondary)
+            Text("“\(addOn.name)” was installed from your other devices.").font(.callout)
+            Spacer()
+            Button("Remove") { sync.removeInstalled(addOn) }
+            Button("Dismiss", systemImage: "xmark") { sync.dismissInstalled(addOn) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
         }
@@ -297,7 +340,16 @@ private struct TabStrip: View {
             ScrollViewReader { scroller in
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
-                    ForEach(model.tabs) { tab in
+                    ForEach(model.stripItems) { item in
+                        switch item {
+                        case .group(let group):
+                            TabGroupChip(group: group, model: model)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let id = items.first.flatMap(UUID.init(uuidString:)), let tab = model.tabs.first(where: { $0.id == id }) else { return false }
+                                    model.add(tab, to: group.id)
+                                    return true
+                                }
+                        case .tab(let tab):
                         TabButton(tab: tab, model: model, selected: tab.id == model.selectedTabID)
                             .draggable(tab.id.uuidString)
                             .dropDestination(for: String.self) { items, _ in
@@ -305,6 +357,7 @@ private struct TabStrip: View {
                                 model.move(id, to: tab)
                                 return true
                             }
+                        }
                     }
                 }
                 .padding(.horizontal, 6)
@@ -394,8 +447,20 @@ private struct TabButton: View {
     let model: BrowserWindowModel
     let selected: Bool
     @State private var hovering = false
+    @State private var choosingColour = false
     @Environment(\.colorSchemeContrast) private var contrast
     private var strong: Bool { contrast == .increased }
+
+    private var pinTint: Color {
+        guard tab.isPinned, let hex = tab.pinColour else { return .clear }
+        return TabColour.color(hex).opacity(strong ? 0.4 : 0.22)
+    }
+
+    @ViewBuilder private var colourLine: some View {
+        if let hex = tab.isPinned ? tab.pinColour : model.group(of: tab)?.colour {
+            Capsule().fill(TabColour.color(hex)).frame(height: strong ? 3 : 2).padding(.horizontal, 6)
+        }
+    }
 
     /// The selected tab's fill and text, from an extension's theme when one is on (see `ExtensionSurfaces`).
     private var fill: Color {
@@ -427,6 +492,10 @@ private struct TabButton: View {
             }
             SiteIcon(url: tab.shownURL, image: tab.icon, fallback: tab.fallbackSymbol)
                 .opacity(tab.isAsleep && !selected ? 0.6 : 1)
+            if tab.wantsAttention {
+                Image(systemName: "bubble.left.fill").font(.caption2).foregroundStyle(.orange)
+                    .help("This page is waiting to ask you something")
+            }
             Text(tab.displayTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -454,8 +523,11 @@ private struct TabButton: View {
         .padding(.vertical, 5)
         .frame(width: tab.isPinned ? 110 : 200)
         .background(fill, in: RoundedRectangle(cornerRadius: 6))
+        .background(pinTint, in: RoundedRectangle(cornerRadius: 6))
         .foregroundStyle(textStyle)
         .overlay { outline }
+        // A grouped tab, and a pinned one with a colour, carry a line in it.
+        .overlay(alignment: .bottom) { colourLine }
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .onTapGesture { model.select(tab) }
         // Keyboard navigation (Tab key) reaches tabs; Space or Return selects one.
@@ -469,6 +541,27 @@ private struct TabButton: View {
             Button("Sleep Tab") { model.sleepTab(tab) }
                 .disabled(selected || tab.isAsleep)
             Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.setPinned(tab, !tab.isPinned) }
+            if tab.isPinned {
+                Menu("Pinned Tab Colour") {
+                    Button("None") { model.setPinColour(tab, nil) }
+                    ForEach(TabColour.presets, id: \.hex) { preset in
+                        Button { model.setPinColour(tab, preset.hex) } label: {
+                            Label(preset.name, systemImage: tab.pinColour == preset.hex ? "checkmark.circle.fill" : "circle.fill")
+                                .foregroundStyle(TabColour.color(preset.hex))
+                        }
+                    }
+                    Button("Other…") { choosingColour = true }
+                }
+            }
+            Button("Add Tab to New Group") { model.newGroup(with: tab) }
+            if model.groups.contains(where: { $0.id != tab.groupID }) {
+                Menu("Add Tab to Group") {
+                    ForEach(model.groups.filter { $0.id != tab.groupID }) { group in
+                        Button(group.name.isEmpty ? "Group without a name" : group.name) { model.add(tab, to: group.id) }
+                    }
+                }
+            }
+            if tab.groupID != nil { Button("Remove from Group") { model.removeFromGroup(tab) } }
             Button(tab.isMuted ? "Unmute Tab" : "Mute Tab") { tab.setMuted(!tab.isMuted) }
                 .disabled(!TabAudio.isAvailable)
             Divider()
@@ -479,9 +572,12 @@ private struct TabButton: View {
             Button("Reopen Closed Tab") { model.reopenClosedTab() }
                 .disabled(model.closedTabs.isEmpty)
         }
+        .popover(isPresented: $choosingColour, arrowEdge: .bottom) {
+            TabColourPicker(colour: tab.pinColour) { model.setPinColour(tab, $0) }.padding(14)
+        }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityLabel((tab.isPinned ? "Pinned: " : "") + (tab.isAsleep && !selected ? "Sleeping: " : "")
+        .accessibilityLabel((tab.isPinned ? "Pinned: " : "") + (tab.wantsAttention ? "Waiting for you: " : "") + (tab.isAsleep && !selected ? "Sleeping: " : "")
                             + (tab.isMuted ? "Muted: " : tab.isPlayingAudio ? "Playing sound: " : "") + tab.displayTitle)
         .accessibilityAction(named: "Close Tab") { model.requestClose(tab) }
         .accessibilityAction(named: tab.isMuted ? "Unmute Tab" : "Mute Tab") { tab.setMuted(!tab.isMuted) }

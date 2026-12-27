@@ -22,7 +22,8 @@ struct ConnectionButton: View {
             case .sftp: return !remote.isConnected ? nil : ("lock.fill", "Connection is encrypted", "\(host) is checked against the key you confirmed.")
             }
         }
-        guard tab.failure == nil, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
+        // While the page on screen is covered, the bar names another site: this one's padlock says nothing about it.
+        guard tab.failure == nil, !tab.isCovered, let url = tab.url, let scheme = url.scheme?.lowercased() else { return nil }
         if tab.hasUntrustedCertificate {
             return ("lock.slash.fill", "Not secure: certificate error",
                     "This Mac doesn't trust the certificate of \(url.host() ?? "this site"); you chose to visit it anyway. Others may be able to read or change what you send.")
@@ -87,7 +88,7 @@ extension BrowserWindowModel {
     /// File › Open File…: web pages, text, images and PDFs from this Mac.
     func openFileWithPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.html, .svg, .plainText, .pdf, .image, .webArchive]
+        panel.allowedContentTypes = [.html, .svg, .plainText, .pdf, .image]
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
         let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in

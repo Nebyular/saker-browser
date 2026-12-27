@@ -94,7 +94,7 @@ struct DownloadsWindowView: View {
         let shown = shown
         VStack(spacing: 0) {
             List(shown) { item in
-                DownloadRow(item: item, manager: manager, showsSource: true).padding(.vertical, 4)
+                DownloadRow(item: item, manager: manager, showsDate: true).padding(.vertical, 4)
                     .contextMenu {
                         if item.state != .downloading { Button("Remove from List") { manager.forget { $0 === item } } }
                         if item.canDeleteFile { Button("Move File to Trash") { manager.deleteFile(of: item) } }
@@ -127,7 +127,7 @@ struct DownloadsWindowView: View {
 private struct DownloadRow: View {
     let item: DownloadItem
     let manager: DownloadManager
-    var showsSource = false
+    var showsDate = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -160,11 +160,12 @@ private struct DownloadRow: View {
                     Button("Cancel") { manager.cancel(item) }
                 case .completed:
                     if !item.isMissing {
-                        Button("Open") { manager.open(item) }
+                        // A new row can push another file's button under the pointer.
+                        Button("Open") { if manager.isSettled { manager.open(item) } }
                         Button("Show in Finder") { manager.showInFinder(item) }
                     }
                     if item.canDeleteFile {
-                        Button("Delete File") { manager.deleteFile(of: item) }
+                        Button("Delete File") { if manager.isSettled { manager.deleteFile(of: item) } }
                             .help("Move the file to the Trash")
                     }
                 case .cancelled, .failed:
@@ -223,10 +224,8 @@ private struct DownloadRow: View {
         case .failed(let message):
             parts = ["Failed: \(message)"]
         }
-        if showsSource {
-            if let host = item.sourceURL?.host(), !host.isEmpty { parts.append(host) }
-            parts.append(item.started.formatted(date: .abbreviated, time: .shortened))
-        }
+        if let site = item.site { parts.append(site) }
+        if showsDate { parts.append(item.started.formatted(date: .abbreviated, time: .shortened)) }
         return parts.joined(separator: " · ")
     }
 }

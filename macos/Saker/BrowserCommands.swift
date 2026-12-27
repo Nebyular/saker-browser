@@ -22,7 +22,9 @@ struct BrowserCommands: Commands {
             }
             .disabled(!ActiveProfile.shared.showsName)
         }
-        CommandGroup(after: .newItem) {
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: "browser") }
+                .keyboardShortcut("n")
             Button("New Tab") { model?.newTab() }
                 .keyboardShortcut("t")
                 .disabled(model == nil)
@@ -106,14 +108,14 @@ struct BrowserCommands: Commands {
             Menu("Extensions") {
                 ForEach(ExtensionManager.shared.contexts.filter { model?.isPrivate != true || $0.hasAccessToPrivateData },
                         id: \.uniqueIdentifier) { context in
-                    Button(context.webExtension.displayName ?? "Extension") { ExtensionManager.shared.performAction(context) }
+                    Button(context.webExtension.shownName) { ExtensionManager.shared.performAction(context) }
                 }
             }
             .disabled(ExtensionManager.shared.contexts.isEmpty)
             Menu("Sidebar") {
                 ForEach(ExtensionSurfaces.shared.sidebarContexts.filter { model?.isPrivate != true || $0.hasAccessToPrivateData },
                         id: \.uniqueIdentifier) { context in
-                    Button(ExtensionSurfaces.shared.title(for: context)) { ExtensionSurfaces.shared.toggle(context, in: model) }
+                    Button(ExtensionSurfaces.shared.label(for: context)) { ExtensionSurfaces.shared.toggle(context, in: model) }
                 }
                 if model?.sidebar != nil {
                     Divider()
@@ -205,6 +207,11 @@ struct BrowserCommands: Commands {
                 if let model, let tab = model.selectedTab { model.setPinned(tab, !tab.isPinned) }
             }
             .disabled(model?.selectedTab == nil)
+            Button(model?.selectedTab?.groupID == nil ? "Add Tab to New Group" : "Remove Tab from Group") {
+                guard let model, let tab = model.selectedTab else { return }
+                if tab.groupID == nil { model.newGroup(with: tab) } else { model.removeFromGroup(tab) }
+            }
+            .disabled(model?.selectedTab == nil)
             Button("Duplicate Tab") { if let model, let tab = model.selectedTab { model.duplicate(tab) } }
                 .disabled(model?.selectedTab?.sessionTab() == nil)
             Button(model?.selectedTab?.isMuted == true ? "Unmute Tab" : "Mute Tab") {
@@ -257,7 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let downloads = DownloadManager.shared
         guard downloads.hasActive else {
-            downloads.save()
+            downloads.saveForQuit()
             finishQuitting()
             return .terminateNow
         }
@@ -280,12 +287,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishQuitting() {
         ProfileStore.shared.prepareForQuit()
-        SakerUpdates.shared.installOnQuitIfReady()
+        if !ActiveProfile.shared.isRestarting { SakerUpdates.shared.installOnQuitIfReady() }
+        ActiveProfile.shared.openNext()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProfileStore.shared.sessionProvider = { BrowserWindowModel.currentSession() }
         ExtensionManager.shared.start()
+        if !SyncManager.isTesting { PrivateTemporaryFiles.removeLeftovers() }
+        Task { await CertificateExceptions.forgetEnded(in: ActiveProfile.shared.websiteDataStore) }
         SakerUpdates.shared.start()
         // Only a profile with sync turned on touches the Keychain, and tests never do.
         if !SyncManager.isTesting { SyncManager.shared.start() }

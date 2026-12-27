@@ -32,7 +32,7 @@ enum ExtensionPackage {
     /// Added by an earlier version of Saker and removed again when a package is prepared.
     static let retiredScripts = ["saker-background.js"]
     /// Bumped when the added script changes, so installed packages are prepared again when they load.
-    static let scriptVersion = 12
+    static let scriptVersion = 13
 
     /// Unpacks `archive` into a new folder under `parent`, adds the stand-in script, and returns what was installed.
     /// `trustsFirefoxID` is true only for packages downloaded from addons.mozilla.org.
@@ -118,6 +118,25 @@ enum ExtensionPackage {
     /// The manifest key where Saker keeps what a Firefox package asked for itself; WebKit ignores it.
     static let sakerKey = "saker_original"
 
+    /// Everything the package requires, in its manifest's own words (Saker Sync, spec 5.10): permissions, sites, content
+    /// scripts' sites, the address-bar keyword, the browser pages and settings it replaces, and the data it says it collects.
+    static func required(_ manifest: [String: Any]) -> Set<String> {
+        func strings(_ value: Any?) -> [String] { (value as? [Any] ?? []).compactMap { $0 as? String } }
+        let original = (manifest[sakerKey] as? [String: Any]) ?? manifest
+        var all = Set(strings(original["permissions"]) + strings(manifest["host_permissions"]))
+        for script in manifest["content_scripts"] as? [Any] ?? [] { all.formUnion(strings((script as? [String: Any])?["matches"])) }
+        if let keyword = (manifest["omnibox"] as? [String: Any])?["keyword"] as? String { all.insert("omnibox:" + keyword) }
+        for key in ["devtools_page", "chrome_settings_overrides", "chrome_url_overrides"] where manifest[key] != nil { all.insert(key) }
+        let gecko = ((manifest["browser_specific_settings"] ?? manifest["applications"]) as? [String: Any])?["gecko"] as? [String: Any]
+        let data = strings((gecko?["data_collection_permissions"] as? [String: Any])?["required"])
+        all.formUnion(data.filter { $0 != "none" }.map { "data:" + $0 })
+        return all
+    }
+
+    static func manifest(in folder: URL) -> [String: Any]? {
+        try? JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("manifest.json"))) as? [String: Any]
+    }
+
     /// The permissions (not sites) the add-on asked for itself, including ones only Saker provides (bookmarks…).
     static func addonPermissions(_ manifest: [String: Any]) -> Set<String> {
         Set(ownPermissions(manifest).filter { !$0.contains("://") && $0 != "<all_urls>" })
@@ -142,6 +161,15 @@ enum ExtensionPackage {
         return original["native_messaging"] as? Bool == true && recorded.contains("nativeMessaging") && Set(recorded) == Set(listed)
     }
 
+    /// Whether Saker's record lists the permissions the manifest has. One that doesn't came with the package: Saker 0.1.0
+    /// kept it, and showed its list instead of the manifest's when the extension was added.
+    static func recordMatches(_ manifest: [String: Any]) -> Bool {
+        guard let original = manifest[sakerKey] as? [String: Any] else { return manifest[sakerKey] == nil }
+        func names(_ value: Any?) -> Set<String> { Set((value as? [Any] ?? []).compactMap { $0 as? String }).union(["nativeMessaging"]) }
+        let recorded = (original["permissions"] as? [Any] ?? []).contains { $0 as? String == "nativeMessaging" }
+        return names(original["permissions"]) == names(manifest["permissions"]) && recorded == (original["native_messaging"] as? Bool == true)
+    }
+
     // MARK: Updates
 
     /// Firefox-style versions ("8.12.46.29"): dot-separated parts compared as numbers, a missing part counting as 0;
@@ -163,21 +191,6 @@ enum ExtensionPackage {
         return false
     }
 
-    /// The permissions and sites a manifest asks for when installed (not the optional ones).
-    static func requestedAccess(_ manifest: [String: Any]) -> Set<String> {
-        // For an installed package, what the add-on asked for itself (not the permission Saker added).
-        var access = Set(ownPermissions(manifest) + (manifest["host_permissions"] as? [String] ?? []))
-        for script in manifest["content_scripts"] as? [[String: Any]] ?? [] {
-            access.formUnion(script["matches"] as? [String] ?? [])
-        }
-        return access
-    }
-
-    /// What an update asks for that the installed version did not; an update with any needs the user's review.
-    static func addedAccess(from installed: [String: Any], to update: [String: Any]) -> Set<String> {
-        requestedAccess(update).subtracting(requestedAccess(installed))
-    }
-
     /// True when a package installed by an older Saker needs its added scripts prepared again.
     static func needsPreparing(_ folder: URL) -> Bool {
         guard let text = try? String(contentsOf: folder.appendingPathComponent(shimName), encoding: .utf8) else { return true }
@@ -190,10 +203,11 @@ enum ExtensionPackage {
         for retired in retiredScripts { html = html.replacingOccurrences(of: "<script src=\"/\(retired)\"></script>", with: "") }
         let tag = "<script src=\"/\(shimName)\"></script>"
         if html.contains(tag) { return html }
-        if let head = html.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        // A tag ends before the next "<", so a page made of "<head" is read once, not again from each one.
+        if let head = html.range(of: "<head[^<>]*>", options: [.regularExpression, .caseInsensitive]) {
             return html.replacingCharacters(in: head, with: html[head] + tag)
         }
-        if let doctype = html.range(of: "<!doctype[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        if let doctype = html.range(of: "<!doctype[^<>]*>", options: [.regularExpression, .caseInsensitive]) {
             return html.replacingCharacters(in: doctype, with: html[doctype] + tag)
         }
         return tag + html
@@ -317,13 +331,13 @@ enum ExtensionPackage {
                 "downloads.onErased": sakerEvent("downloads.onErased"),
                 // blob: and data: addresses are readable only here, so their bytes go to Saker.
                 "downloads.download": async (options = {}) => {
-                    const { url, filename, saveAs } = options;
+                    const { url, filename, saveAs, incognito } = options;
                     if (typeof url === "string" && (url.startsWith("blob:") || url.startsWith("data:"))) {
                         const response = await fetch(url);
                         const data = await toBase64(await response.arrayBuffer());
-                        return callSaker("downloads.download", [{ data, filename, saveAs, source: location.href }]);
+                        return callSaker("downloads.download", [{ data, filename, saveAs, incognito }]);
                     }
-                    return callSaker("downloads.download", [{ url, filename, saveAs }]);
+                    return callSaker("downloads.download", [{ url, filename, saveAs, incognito }]);
                 },
             };
             // Members Saker answers itself, without its services port, as Saker for Windows does.

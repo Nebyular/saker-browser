@@ -71,17 +71,3 @@ struct BrowserMenuButton: View {
         return !tab.showsStartPage && tab.remote == nil
     }
 }
-
-/// The About window, from the Saker menu and the browser menu.
-@MainActor
-enum AboutSaker {
-    static func show() {
-        // The About window shows the detailed falcon artwork rather than the app icon.
-        var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
-        if let artwork = NSImage(named: "saker-about") { options[.applicationIcon] = artwork }
-        // The panel shows "Version <applicationVersion> (<version>)": "Version 0.1.0 (WebKit 625.2.8)".
-        options[.applicationVersion] = SakerVersion.name
-        options[.version] = SakerVersion.detail.isEmpty ? "" : SakerVersion.detail
-        NSApp.orderFrontStandardAboutPanel(options: options)
-    }
-}

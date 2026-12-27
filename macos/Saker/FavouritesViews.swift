@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 /// folder, in the user's order.
 @MainActor
 enum FavouriteGroups {
-    static func loose() -> [BookmarkRecord] { ProfileStore.shared.bookmarks.filter { $0.folder.isEmpty } }
+    /// At most 1000 outside folders, and 2000 in 200 folders: the bar and the menus build every one, and more would
+    /// freeze them. Manage Favourites shows all.
+    static func loose() -> [BookmarkRecord] { Array(ProfileStore.shared.bookmarks.lazy.filter { $0.folder.isEmpty }.prefix(1000)) }
 
     static func folders() -> [(name: String, items: [BookmarkRecord])] {
         var order: [String] = []
@@ -14,7 +16,12 @@ enum FavouriteGroups {
             if items[record.folder] == nil { order.append(record.folder) }
             items[record.folder, default: []].append(record)
         }
-        return order.map { ($0, items[$0] ?? []) }
+        var room = 2000
+        return order.prefix(200).map { name in
+            let shown = Array((items[name] ?? []).prefix(room))
+            room -= shown.count
+            return (name, shown)
+        }
     }
 }
 
