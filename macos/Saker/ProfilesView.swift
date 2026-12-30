@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Saker › Profiles…: list, rename, create and switch profiles, with Windows' wording.
+/// Saker › Profiles…: list, rename, create, switch and remove profiles, with Windows' wording.
 struct ProfilesView: View {
     @State private var selection: String?
     @State private var currentName = ""
@@ -22,7 +22,7 @@ struct ProfilesView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
-                        Text(entry.id == profiles.id ? "Current profile" : entry.id == ProfileCatalog.defaultID ? "First profile" : "Separate profile")
+                        Text(caption(entry))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -31,6 +31,25 @@ struct ProfilesView: View {
             }
             .frame(height: 170)
             .accessibilityLabel("Profiles")
+
+            HStack {
+                Button("Make Default") {
+                    act {
+                        guard let selected else { return }
+                        try profiles.makeDefault(selected.id)
+                        status = "\(selected.name) is now the default profile."
+                    }
+                }
+                .disabled(selected == nil || selectedIsDefault)
+                Button("Remove Profile…", role: .destructive) { act { try confirmRemoval() } }
+                    .disabled(selected == nil || selectedIsDefault || profiles.isSwitching)
+                if selectedIsDefault {
+                    Text(profiles.catalog.entries.count == 1 ? "To remove this profile, create another and make it the default."
+                                                             : "To remove this profile, make another the default first.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 10) {
                 GridRow {
@@ -90,6 +109,32 @@ struct ProfilesView: View {
             currentName = profiles.name
             selection = profiles.id
         }
+    }
+
+    private var selected: ProfileCatalog.Entry? { profiles.catalog.entries.first { $0.id == selection } }
+    private var selectedIsDefault: Bool { selected.map { $0.id == profiles.catalog.defaultEntry.id } ?? false }
+
+    private func caption(_ entry: ProfileCatalog.Entry) -> String {
+        let isDefault = entry.id == profiles.catalog.defaultEntry.id
+        if entry.id == profiles.id { return isDefault ? "Current profile, default" : "Current profile" }
+        return isDefault ? "Default profile" : "Separate profile"
+    }
+
+    /// Nothing removed comes back, so it asks first, and Return doesn't choose Remove.
+    private func confirmRemoval() throws {
+        guard let selected else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove the profile “\(selected.name)”?"
+        alert.informativeText = "This deletes its history, favourites, Reading List, saved addresses, settings, extensions, and website data and sign-ins from this Mac. You can't undo this.\n\nFiles you downloaded stay. If it used Saker Sync, your server and other devices keep what was synced."
+            + (selected.id == profiles.id ? "\n\nSaker restarts in \(profiles.catalog.defaultEntry.name)." : "")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        try profiles.remove(selected.id)
+        guard selected.id != profiles.id else { return }
+        selection = profiles.id
+        status = "\(selected.name) was removed."
     }
 
     private func act(_ change: () throws -> Void) {

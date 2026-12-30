@@ -640,9 +640,16 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
                 // The file is made at once, so its name stays this download's however long the server takes.
                 item.setFile(try ProfileStore.shared.settings.askWhereToSave ? .create(at: destination) : createFile(named: item.filename))
                 runRemote(item)
+                showStart(of: item, from: window)
             } catch { item.state = .failed(error.localizedDescription) }
         }
         return item
+    }
+
+    /// The file flies to the Downloads button, in the window it came from. A tab opened just for the file may be gone.
+    private func showStart(of item: DownloadItem, from window: BrowserWindowModel?) {
+        guard let model = window ?? item.privateWindow ?? BrowserWindowModel.lastActive, item.isListed(in: model) else { return }
+        DownloadFlight.start(filename: item.filename, in: model)
     }
 
     private func runRemote(_ item: DownloadItem) {
@@ -740,7 +747,10 @@ final class DownloadManager: NSObject, WKDownloadDelegate {
         setResume(DownloadResume(response, method: download.originalRequest?.httpMethod), for: item)
         item.canPause = item.resume != nil
         let destination = await chooseDestination(for: suggestedFilename, item: item, host: download.webView?.window)
-        if let destination { item.setDestination(destination) }
+        if let destination {
+            item.setDestination(destination)
+            showStart(of: item, from: (download.webView as? SakerWebView)?.tab?.window)
+        }
         return destination
     }
 

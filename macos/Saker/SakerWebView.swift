@@ -14,6 +14,8 @@ final class SakerWebView: WKWebView {
     override func mouseUp(with event: NSEvent) { lastUserAction = Date(); super.mouseUp(with: event) }
     override func rightMouseDown(with event: NSEvent) { lastUserAction = Date(); super.rightMouseDown(with: event) }
     override func otherMouseUp(with event: NSEvent) { lastUserAction = Date(); super.otherMouseUp(with: event) }
+    private let swipe = TabSwipe()
+    override func scrollWheel(with event: NSEvent) { swipe.scrolled(event, in: self); super.scrollWheel(with: event) }
     override func keyDown(with event: NSEvent) { lastUserAction = Date(); super.keyDown(with: event) }
 
     private static let renamed: [String: String] = [

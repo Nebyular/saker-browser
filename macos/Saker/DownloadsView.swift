@@ -10,8 +10,17 @@ struct DownloadsButton: View {
         Button {
             model.showsDownloads.toggle()
         } label: {
-            if active.isEmpty { Label("Downloads", systemImage: "arrow.down.circle") } else { DownloadsRing(items: active) }
+            Group {
+                if active.isEmpty { Label("Downloads", systemImage: "arrow.down.circle") } else { DownloadsRing(items: active) }
+            }
+            // A file that flew here lands with a bounce.
+            .keyframeAnimator(initialValue: 1.0, trigger: model.downloadLandings) { $0.scaleEffect($1) } keyframes: { _ in
+                SpringKeyframe(1.35, duration: 0.15)
+                SpringKeyframe(0.9, duration: 0.15)
+                SpringKeyframe(1.0, duration: 0.25)
+            }
         }
+        .background(DownloadFlight.Target())
         .help(active.isEmpty ? "Downloads (⌥⌘L)" : "Downloads, \(active.count) active")
         .accessibilityLabel(active.isEmpty ? "Downloads" : "Downloads, \(active.count) active")
         .popover(isPresented: Binding(get: { model.showsDownloads }, set: { model.showsDownloads = $0 }), arrowEdge: .bottom) {
@@ -20,21 +29,18 @@ struct DownloadsButton: View {
     }
 }
 
-/// Progress around the arrow. It is a view of its own, and reads the sizes twice a second: a toolbar button that changes with
-/// every piece received loses clicks.
+/// Feeds the progress to the arrow. It is a view of its own, and reads the sizes twice a second: a toolbar button that
+/// changes with every piece received loses clicks.
 private struct DownloadsRing: View {
     let items: [DownloadItem]
-    @State private var fraction = 0.0
+    @State private var fraction: Double?
 
     var body: some View {
-        Image(systemName: "arrow.down")
-            .font(.system(size: 9, weight: .bold))
-            .frame(width: 17, height: 17)
-            .overlay { Circle().stroke(.quaternary, lineWidth: 2) }
-            .overlay { Circle().trim(from: 0, to: fraction).stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90)) }
+        DownloadArrow(fraction: fraction)
+            .frame(width: DownloadArrowView.size, height: DownloadArrowView.size)
             .task(id: items.map(\.id)) {
                 while !Task.isCancelled {
-                    fraction = DownloadManager.fraction(of: items)
+                    fraction = items.contains { $0.expectedBytes > 0 } ? DownloadManager.fraction(of: items) : nil
                     try? await Task.sleep(for: .milliseconds(500))
                 }
             }

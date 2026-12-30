@@ -83,8 +83,8 @@ struct BrowserSettings: Codable, Equatable, Sendable {
     var blockAutoplayWithSound = true
     /// The address bar shows the whole address instead of the site's host. Off by default, as in Safari.
     var showFullAddress = false
-    /// Extensions the user unpinned: they stay in the toolbar's Extensions menu instead of having their own button.
-    var unpinnedExtensions: [String] = []
+    /// Extensions the user pinned: they have their own toolbar button. The others are behind the Extensions button.
+    var pinnedExtensions: [String] = []
     /// What a new window and a new tab show.
     var newWindowsOpenWith = PageChoice.startPage
     var newTabsOpenWith = PageChoice.startPage
@@ -148,7 +148,7 @@ struct BrowserSettings: Codable, Equatable, Sendable {
         globalPrivacyControl = try values.decodeIfPresent(Bool.self, forKey: .globalPrivacyControl) ?? true
         sleepTabsAfterMinutes = max(0, try values.decodeIfPresent(Int.self, forKey: .sleepTabsAfterMinutes) ?? 60)
         showFullAddress = try values.decodeIfPresent(Bool.self, forKey: .showFullAddress) ?? false
-        unpinnedExtensions = try values.decodeIfPresent([String].self, forKey: .unpinnedExtensions) ?? []
+        pinnedExtensions = try values.decodeIfPresent([String].self, forKey: .pinnedExtensions) ?? []
         newWindowsOpenWith = (try? values.decodeIfPresent(PageChoice.self, forKey: .newWindowsOpenWith)) ?? .startPage
         newTabsOpenWith = (try? values.decodeIfPresent(PageChoice.self, forKey: .newTabsOpenWith)) ?? .startPage
         homePage = try values.decodeIfPresent(String.self, forKey: .homePage) ?? ""
@@ -212,13 +212,16 @@ struct SitePermission: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// An address-bar suggestion from a bookmark or from history.
+/// A row under the address bar: a bookmark, a page from history, an add-on's suggestion, or what Return does (go to a site,
+/// or search).
 struct Suggestion: Identifiable, Hashable, Sendable {
-    enum Source: Sendable { case bookmark, history, addOn }
+    enum Source: Sendable { case bookmark, history, addOn, site, search }
     var id: String { url }
     var title: String
     var url: String
     var source: Source
+    /// Shown in place of the address.
+    var detail: String?
 }
 
 /// Rules shared by history, bookmarks and suggestions. Nothing here leaves the device.

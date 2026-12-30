@@ -22,9 +22,9 @@ import Testing
         #expect(order(model) == "dbaec")
         #expect(model.tabs(in: group.id).map(\.title) == ["e"])
         // Dragging onto a grouped tab joins the group, onto another leaves it.
-        model.move(tab(model, "a").id, to: tab(model, "e"))
+        model.move(tab(model, "a").id, beside: tab(model, "e"), after: true)
         #expect(model.tabs(in: group.id).count == 2)
-        model.move(tab(model, "a").id, to: tab(model, "c"))
+        model.move(tab(model, "a").id, beside: tab(model, "c"), after: false)
         #expect(model.tabs(in: group.id).map(\.title) == ["e"])
         model.removeFromGroup(tab(model, "e"))
         #expect(model.groups.isEmpty)

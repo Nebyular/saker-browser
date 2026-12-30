@@ -219,6 +219,10 @@ struct TabGroupChip: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(TabColour.color(group.colour), in: RoundedRectangle(cornerRadius: 7))
+            // A tab dropped here joins the group.
+            .overlay {
+                if model.tabDrop == .into(group.id) { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 2.5).padding(-3) }
+            }
         }
         .buttonStyle(.plain)
         .help(group.collapsed ? "Show this group's tabs" : "Hide this group's tabs")

@@ -50,7 +50,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Address/search classification, provider settings, address drafts and error recovery (implemented-capabilities.md B02, B16)."}
-    macos: {status: done, notes: "Address/search classification matching Windows, the chosen provider (none by default), address drafts and error messages (test record 2026-11-29-m4-settings-and-data.md). Shows only the committed page's address, and the site's host unless editing or Settings › Appearance › Show full website address; failed loads show an error page in the tab with a short reason and Show Details (test record 2026-12-10-m33-0.1.1.md)."}
+    macos: {status: done, notes: "Address/search classification matching Windows, the chosen provider (none by default), address drafts and error messages (test record 2026-11-29-m4-settings-and-data.md). Shows only the committed page's address, and the site's host unless editing or Settings › Appearance › Show full website address; failed loads show an error page in the tab with a short reason and Show Details (test record 2026-12-10-m33-0.1.1.md). A click selects the whole address, and known sites are completed as you type, from local history and bookmarks only (test record 2026-12-31-address-bar-and-back.md)."}
   - id: browsing.suggestions
     area: browsing
     title: Address suggestions
@@ -58,7 +58,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Local history and bookmark suggestions (implemented-capabilities.md B17)."}
-    macos: {status: done, notes: "History and bookmark suggestions with keyboard selection (test record 2026-11-29-m3-browsing-data.md)."}
+    macos: {status: done, notes: "History and bookmark suggestions with keyboard selection (test record 2026-11-29-m3-browsing-data.md). The first row says what Return does, and the arrow keys put a suggestion in the address bar (test record 2026-12-31-address-bar-and-back.md)."}
     privacy: Local suggestions never leave the device.
   - id: browsing.find
     area: browsing
@@ -108,7 +108,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Download manager and panel (implemented-capabilities.md B13, saker-feature-changelog.md). Downloads pause and resume, also after restarting Saker, when the server supports it; a file that changed on the server starts again. The list is kept between launches; Remove takes one item off it and Delete file moves the file to the Recycle Bin (checked 2026-12-25 with a development build in a Windows 11 virtual machine). Resuming sends no cookies, so downloads that need a sign-in cannot pause."}
-    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). Remove takes one item off the list and Delete File moves a finished file to the Trash (unit test, and clicked in the running app 2026-12-25). A toolbar button with a progress ring, a panel with speed and time left, and a searchable Downloads window; the list is kept between launches as long as history. Downloads pause and resume, also after quitting or a crash, when the server supports it; Saker asks for the rest itself and checks that the parts fit (test record 2026-12-25-m36-menu-icons-downloads-remote.md). A private window's downloads show only in that window. Settings › General › Ask where to save each file (not yet tried in the running app) (test record 2026-12-10-m33-0.1.1.md)."}
+    macos: {status: done, notes: "Downloads panel with progress, cancel, retry, copy link and show in Finder; files go to Downloads without overwriting and are quarantined (test record 2026-11-29-m2-everyday-browsing.md). Remove takes one item off the list and Delete File moves a finished file to the Trash (unit test, and clicked in the running app 2026-12-25). A toolbar button with a progress ring, a panel with speed and time left, and a searchable Downloads window; the list is kept between launches as long as history. Downloads pause and resume, also after quitting or a crash, when the server supports it; Saker asks for the rest itself and checks that the parts fit (test record 2026-12-25-m36-menu-icons-downloads-remote.md). A private window's downloads show only in that window. Settings › General › Ask where to save each file. A new download's icon flies to the toolbar button, which fills its ring and lights its arrow while downloading (test record 2026-12-30-mini-player-extensions-downloads-tabs.md). The button's ring and light use the Mac's accent colour (test record 2026-12-31-address-bar-and-back.md)."}
   - id: browsing.menu
     area: browsing
     title: Browser menu
@@ -207,7 +207,7 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Tab reorder, duplicate, search and bulk close (implemented-capabilities.md B04)."}
-    macos: {status: done, notes: "Drag to reorder, duplicate, search tabs (⇧⌘A), close other tabs and tabs to the right (test record 2026-11-29-m5-tabs-and-windows.md)."}
+    macos: {status: done, notes: "Drag to reorder, duplicate, search tabs (⇧⌘A), close other tabs and tabs to the right (test record 2026-11-29-m5-tabs-and-windows.md). A line shows where a dragged tab will land, and arrows at both ends of the strip scroll to hidden tabs (test record 2026-12-30-mini-player-extensions-downloads-tabs.md)."}
   - id: tabs.pin
     area: tabs
     title: Pinned tabs
@@ -240,7 +240,8 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "Works within the window; the list is memory-only and is lost on restart (implemented-capabilities.md B05)."}
-    macos: {status: partial, notes: "⌘⇧T reopens the last 10 closed tabs of the window with back/forward history; the list is memory-only, as on Windows (test record 2026-11-29-m3-browsing-data.md)."}
+    macos: {status: partial, notes: "⌘⇧T reopens the last 10 closed tabs of the window with back/forward history; the list is memory-only, as on Windows (test record 2026-11-29-m3-browsing-data.md). Forward reopens a tab that Back just closed (test record 2026-12-31-address-bar-and-back.md)."}
+    differences: "macOS: Back on a new tab's first page closes the tab and returns to the tab it was opened from, as in Safari; Forward straight after reopens it."
   - id: tabs.session-restore
     area: tabs
     title: Session restore
@@ -701,7 +702,7 @@ features:
     scope: shared
     priority: must
     windows: {status: partial, notes: "action/browserAction with popups, badges and pinning; enable/disable missing (gap-analysis.md, implemented-capabilities.md E07)."}
-    macos: {status: done, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off (test record 2026-11-30-m10-safari-extensions.md); an Extensions panel runs any extension, pins or unpins its button and opens its options (test record 2026-12-10-m33-0.1.1.md)."}
+    macos: {status: done, notes: "Toolbar buttons with icons and badges, popups, options pages and turning extensions on and off (test record 2026-11-30-m10-safari-extensions.md); an Extensions panel runs any extension, pins or unpins its button and opens its options (test record 2026-12-10-m33-0.1.1.md). Every extension starts behind the Extensions button, and only pinned ones have a button of their own (test record 2026-12-30-mini-player-extensions-downloads-tabs.md)."}
   - {id: extensions.api.runtime, area: extensions, title: "API: runtime and messaging", description: "Extension messaging, lifecycle events and manifest access.", scope: shared, priority: must,
      windows: {status: partial, notes: "Messaging, ports, lifecycle; missing getBackgroundPage, reload, web-page messaging (gap-analysis.md)."}, macos: {status: partial, engine: system-webkit, notes: "WebKit's runtime (messaging, ports, lifecycle, getManifest, connectNative); Saker adds getBrowserInfo, getContexts and requestUpdateCheck; onUpdateAvailable and onSuspend never fire (test record 2026-12-04-m28-addon-gaps.md)."}}
   - {id: extensions.api.background, area: extensions, title: "API: background pages and event pages", description: "Extension background scripts that sleep and wake.", scope: shared, priority: must,
@@ -751,7 +752,8 @@ features:
     scope: shared
     priority: must
     windows: {status: done, notes: "Named profiles from first-launch setup (saker-feature-changelog.md, first-launch-setup.md, profile-storage.md)."}
-    macos: {status: done, notes: "Create, rename and switch profiles (Saker › Profiles…, Switch to Profile, setup's first step); each has its own history, bookmarks, Reading List, settings, session, extensions and WebKit website data; switching saves and restarts Saker, as on Windows; up to 32 (test record 2026-11-30-m15-named-profiles.md). Each profile has one of the macOS accent colours; the profile button is an icon in that colour whose menu lists the profiles with their colours, switches after asking, and sets the colour (test record 2026-12-13-m34-profiles-tls-default-browser.md)."}
+    macos: {status: done, notes: "Create, rename and switch profiles (Saker › Profiles…, Switch to Profile, setup's first step); each has its own history, bookmarks, Reading List, settings, session, extensions and WebKit website data; switching saves and restarts Saker, as on Windows; up to 32 (test record 2026-11-30-m15-named-profiles.md). Each profile has one of the macOS accent colours; the profile button is an icon in that colour whose menu lists the profiles with their colours, switches after asking, and sets the colour (test record 2026-12-13-m34-profiles-tls-default-browser.md). Any profile except the default can be removed with everything it keeps on the Mac, and any profile can be made the default (test record 2026-12-31-removing-profiles.md)."}
+    differences: "macOS: profiles can be removed and a default profile chosen; Windows can't do this yet."
   - id: profiles.guest
     area: profiles
     title: Guest profile
@@ -935,7 +937,7 @@ features:
     scope: shared
     priority: should
     windows: {status: done, notes: "Floating resizable player with controls and Back to tab (picture-in-picture.md, saker-feature-changelog.md). Dragging, high-DPI and background-tab cases not yet tested."}
-    macos: {status: partial, engine: system-webkit, notes: "Websites' picture-in-picture requests open the system's floating player; leaving it with the video still playing selects the video's tab and window; a tab in picture in picture never sleeps. The player's own return and close buttons were not clicked in testing (test record 2026-11-30-m11-pip-and-branding.md)."}
+    macos: {status: partial, engine: system-webkit, notes: "Websites' picture-in-picture requests open the system's floating player; a button in the address bar, View > Open Video in Picture in Picture and ⌥⌘P open it too. The player's return button brings back the video's tab and window, and its close button pauses the video; checked with a test page and YouTube (test record 2026-12-30-mini-player-extensions-downloads-tabs.md). A paused video that returns doesn't bring its tab forward. From 0.1.1 to 0.1.3 the return button didn't bring back a tab in the background, and a tab in picture in picture could sleep."}
     differences: "macOS: uses the system's picture-in-picture window and its controls (play/pause, return, close) rather than a player of Saker's own. The system WebKit enables it only through a private preference, so a future macOS could remove it."
   - id: media.background-audio
     area: media

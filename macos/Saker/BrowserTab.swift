@@ -227,6 +227,19 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     /// A video from this tab is in picture in picture; the tab then never sleeps.
     var isInPictureInPicture = false
+    /// The page's frames with a video that can be in picture in picture, the latest last.
+    private var pictureInPictureFrames: [WKFrameInfo] = []
+    var pictureInPictureFrame: WKFrameInfo? { pictureInPictureFrames.last }
+
+    func offerPictureInPicture(_ frame: WKFrameInfo) {
+        forgetPictureInPicture(frame)
+        // A page can have any number of frames.
+        pictureInPictureFrames = pictureInPictureFrames.suffix(15) + [frame]
+    }
+
+    func forgetPictureInPicture(_ frame: WKFrameInfo) {
+        pictureInPictureFrames.removeAll { $0.isMainFrame == frame.isMainFrame && $0.request.url == frame.request.url }
+    }
     /// Set for tabs an extension opened with its own pages (options, new tab); other tabs never show extension pages.
     var showsExtensionPages = false
 
@@ -250,6 +263,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     @ObservationIgnored private var skipNextVisit = false
     /// The tab whose link opened this one, so tabs opened from one page line up after it.
     @ObservationIgnored weak var opener: BrowserTab?
+    /// The tab the user was on when this one opened, where Back leads from its first page (see `TabReturn.swift`).
+    @ObservationIgnored weak var cameFrom: BrowserTab?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
     /// Settings shared by every tab Saker creates itself. Website-opened tabs use the configuration WebKit hands over.
@@ -826,6 +841,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             // changes within the page's own site (history.pushState, #fragment) show without one.
             if let new = webView.url, Self.sameSite(new, tab.url) { tab.showCommitted(new) }
             tab.addressChanged()
+            tab.window?.forgetReturn()
         }
         audioObserver = TabAudio.observePlaying(webView) { [weak self] in
             guard let self else { return }
@@ -1007,6 +1023,9 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// Each committed page is a history visit.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         typedInFrame = false
+        // The old page's videos are gone, and a floating one with them.
+        pictureInPictureFrames = []
+        isInPictureInPicture = false
         let committed = Self.committedAddress(webView.url, responded: respondedURL)
         respondedURL = nil
         navigationPending = false

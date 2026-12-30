@@ -100,6 +100,11 @@ struct BrowserCommands: Commands {
                 if let model, model.isPrivate || ProfileStore.shared.settings.showDownloadsButton { model.showsDownloads.toggle() } else { openWindow(id: "downloads") }
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
+            Button(model?.selectedTab?.isInPictureInPicture == true ? "Close Picture in Picture" : "Open Video in Picture in Picture") {
+                if let tab = model?.selectedTab { PictureInPicture.toggle(in: tab) }
+            }
+            .keyboardShortcut("p", modifiers: [.command, .option])
+            .disabled(model?.selectedTab?.pictureInPictureFrame == nil)
             Button("Connection Information") { model?.showsConnectionInfo.toggle() }
                 .disabled(model?.selectedTab?.url == nil)
             Button("Search Tabs…") { model?.searchingTabs.toggle() }
@@ -151,12 +156,12 @@ struct BrowserCommands: Commands {
             Button("Home") { model?.selectedTab?.goHome() }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
                 .disabled(model?.selectedTab == nil)
-            Button("Back") { model?.selectedTab?.goBack() }
+            Button("Back") { model?.goBack() }
                 .keyboardShortcut("[")
-                .disabled(model?.selectedTab?.canGoBack != true)
-            Button("Forward") { model?.selectedTab?.goForward() }
+                .disabled(model?.canGoBack != true)
+            Button("Forward") { model?.goForward() }
                 .keyboardShortcut("]")
-                .disabled(model?.selectedTab?.canGoForward != true)
+                .disabled(model?.canGoForward != true)
             Divider()
             Button("Reopen Closed Tab") { model?.reopenClosedTab() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -297,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !SyncManager.isTesting { PrivateTemporaryFiles.removeLeftovers() }
         Task { await CertificateExceptions.forgetEnded(in: ActiveProfile.shared.websiteDataStore) }
         SakerUpdates.shared.start()
+        if !SyncManager.isTesting { Task { await ActiveProfile.shared.finishRemovals() } }
         // Only a profile with sync turned on touches the Keychain, and tests never do.
         if !SyncManager.isTesting { SyncManager.shared.start() }
         // Extensions installed from the App Store while Saker runs appear when Saker comes back to the front.

@@ -85,7 +85,8 @@ private struct BrowserWindowContent: View {
                                 PDFPagesList(pdf: pdf)
                                 Divider()
                             }
-                            WebViewHost(webView: tab.webView)
+                            WebViewHost(webView: tab.webView,
+                                        underneath: model.tabs.filter(\.isInPictureInPicture).map(\.webView))
                         }
                     }
                     if let remote = tab.remote {
@@ -145,12 +146,12 @@ private struct BrowserWindowContent: View {
     private var toolbar: some ToolbarContent {
         // Back, Forward, Reload and Home together, as in Chrome, Edge and Firefox.
         ToolbarItemGroup(placement: .navigation) {
-            Button("Back", systemImage: "chevron.left") { model.selectedTab?.goBack() }
-                .disabled(model.selectedTab?.canGoBack != true)
-                .help("Back (⌘[)")
-            Button("Forward", systemImage: "chevron.right") { model.selectedTab?.goForward() }
-                .disabled(model.selectedTab?.canGoForward != true)
-                .help("Forward (⌘])")
+            Button("Back", systemImage: "chevron.left") { model.goBack() }
+                .disabled(!model.canGoBack)
+                .help(model.selectedTab.flatMap(model.returnTab) == nil ? "Back (⌘[)" : "Close this tab and go back (⌘[)")
+            Button("Forward", systemImage: "chevron.right") { model.goForward() }
+                .disabled(!model.canGoForward)
+                .help(model.forwardReopensTab ? "Reopen the closed tab (⌘])" : "Forward (⌘])")
             if model.selectedTab?.isLoading == true {
                 Button("Stop", systemImage: "xmark") { model.selectedTab?.stopLoading() }
                     .help("Stop loading (⌘.)")
@@ -179,6 +180,14 @@ private struct BrowserWindowContent: View {
                                     .font(.callout)
                                     .help("Reset zoom (⌘0)")
                                     .accessibilityLabel("Zoom \(Int((tab.zoom * 100).rounded())) percent, reset")
+                            }
+                            if let tab = model.selectedTab, tab.pictureInPictureFrame != nil {
+                                let floating = tab.isInPictureInPicture
+                                Button(floating ? "Close Picture in Picture" : "Open Video in Picture in Picture",
+                                       systemImage: floating ? "pip.exit" : "pip.enter") { PictureInPicture.toggle(in: tab) }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .help(floating ? "Put the video back in the page (⌥⌘P)" : "Picture in picture (⌥⌘P)")
                             }
                             FavouriteStar(model: model)
                         }
@@ -209,7 +218,8 @@ private struct BrowserWindowContent: View {
 
     private var addressField: some View {
         AddressField(tab: model.selectedTab, focusRequest: model.addressFocusRequest,
-                     trailingInset: (model.selectedTab.map { abs($0.zoom - 1) > 0.001 } == true) ? 64 : 26)
+                     trailingInset: (model.selectedTab.map { abs($0.zoom - 1) > 0.001 } == true ? 64 : 26)
+                         + (model.selectedTab?.pictureInPictureFrame == nil ? 0 : 26))
     }
 
     @ViewBuilder
@@ -323,6 +333,12 @@ private struct TabStrip: View {
     /// macOS › Accessibility › Display › Increase contrast: stronger tints and outlines.
     @Environment(\.colorSchemeContrast) private var contrast
     private var strong: Bool { contrast == .increased }
+    @State private var position = ScrollPosition(edge: .leading)
+    @State private var overflow = TabStripOverflow()
+
+    private func scroll(forward: Bool) {
+        withAnimation(.snappy) { position.scrollTo(x: overflow.target(forward: forward)) }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -344,25 +360,38 @@ private struct TabStrip: View {
                         switch item {
                         case .group(let group):
                             TabGroupChip(group: group, model: model)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard let id = items.first.flatMap(UUID.init(uuidString:)), let tab = model.tabs.first(where: { $0.id == id }) else { return false }
-                                    model.add(tab, to: group.id)
-                                    return true
-                                }
+                                .onDrop(of: [.text], delegate: TabDropDelegate(model: model) { _ in .into(group.id) })
                         case .tab(let tab):
                         TabButton(tab: tab, model: model, selected: tab.id == model.selectedTabID)
-                            .draggable(tab.id.uuidString)
-                            .dropDestination(for: String.self) { items, _ in
-                                guard let first = items.first, let id = UUID(uuidString: first) else { return false }
-                                model.move(id, to: tab)
-                                return true
-                            }
+                            .onDrag { model.startDragging(tab) }
+                            // The nearer side of the tab under the pointer.
+                            .onDrop(of: [.text], delegate: TabDropDelegate(model: model) { .beside(tab.id, after: $0 > tab.stripWidth / 2) })
                         }
                     }
                 }
                 .padding(.horizontal, 6)
+                .animation(.snappy(duration: 0.2), value: model.tabs.map(\.id))
             }
             .scrollIndicators(.never)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: TabStripOverflow.self) {
+                TabStripOverflow(offset: $0.contentOffset.x + $0.contentInsets.leading, content: $0.contentSize.width,
+                                 visible: $0.containerSize.width, arrows: $0.contentInsets.leading + $0.contentInsets.trailing)
+            } action: { overflow = $1 }
+            // Tabs fade out where more are hidden, beside an arrow that brings them in.
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(overflow.before ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 24)
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(overflow.after ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 24)
+                }
+            }
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                if overflow.overflows { TabScrollButton(forward: false, enabled: overflow.before, model: model) { scroll(forward: false) } }
+            }
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                if overflow.overflows { TabScrollButton(forward: true, enabled: overflow.after, model: model) { scroll(forward: true) } }
+            }
             // Keep the selected tab in view when it changes (a new tab, a link from another app, ⌘9).
             .onChange(of: model.selectedTabID) { _, id in
                 // A tab just added is laid out first.
@@ -465,8 +494,9 @@ private struct TabButton: View {
     /// The selected tab's fill and text, from an extension's theme when one is on (see `ExtensionSurfaces`).
     private var fill: Color {
         let theme = ExtensionSurfaces.shared.theme
-        if selected { return theme?.tabSelected ?? Color.primary.opacity(strong ? 0.3 : 0.16) }
-        return Color.primary.opacity(hovering ? (strong ? 0.14 : 0.07) : 0)
+        if selected { return theme?.tabSelected ?? Color.primary.opacity(strong ? 0.34 : 0.2) }
+        // Every tab has a shape of its own, not only the selected one.
+        return Color.primary.opacity(hovering ? (strong ? 0.2 : 0.11) : (strong ? 0.1 : 0.05))
     }
 
     private var textStyle: AnyShapeStyle {
@@ -521,11 +551,15 @@ private struct TabButton: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .frame(width: tab.isPinned ? 110 : 200)
+        .frame(width: tab.stripWidth)
         .background(fill, in: RoundedRectangle(cornerRadius: 6))
         .background(pinTint, in: RoundedRectangle(cornerRadius: 6))
         .foregroundStyle(textStyle)
         .overlay { outline }
+        .opacity(model.draggedTab == tab.id ? 0.45 : 1)
+        // Where a dragged tab will land: a line in the gap beside this one.
+        .overlay(alignment: .leading) { if model.tabDrop == .beside(tab.id, after: false) { TabDropLine(tab: tab, model: model).offset(x: -4) } }
+        .overlay(alignment: .trailing) { if model.tabDrop == .beside(tab.id, after: true) { TabDropLine(tab: tab, model: model).offset(x: 4) } }
         // A grouped tab, and a pinned one with a colour, carry a line in it.
         .overlay(alignment: .bottom) { colourLine }
         .contentShape(RoundedRectangle(cornerRadius: 6))

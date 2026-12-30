@@ -13,7 +13,7 @@ struct ExtensionToolbar: View {
     }
 
     static func isPinned(_ context: WKWebExtensionContext) -> Bool {
-        !ProfileStore.shared.settings.unpinnedExtensions.contains(context.uniqueIdentifier)
+        ProfileStore.shared.settings.pinnedExtensions.contains(context.uniqueIdentifier)
     }
 
     /// The address bar's width in a window this wide. It sits in the middle, so the wider side counts twice.
@@ -23,14 +23,14 @@ struct ExtensionToolbar: View {
     }
 
     static func setPinned(_ context: WKWebExtensionContext, _ pinned: Bool) {
-        var unpinned = ProfileStore.shared.settings.unpinnedExtensions.filter { $0 != context.uniqueIdentifier }
-        if !pinned { unpinned.append(context.uniqueIdentifier) }
-        ProfileStore.shared.settings.unpinnedExtensions = unpinned
+        var ids = ProfileStore.shared.settings.pinnedExtensions.filter { $0 != context.uniqueIdentifier }
+        if pinned { ids.append(context.uniqueIdentifier) }
+        ProfileStore.shared.settings.pinnedExtensions = ids
     }
 
     var body: some View {
         HStack(spacing: 10) {
-            // Pinned extensions have their own buttons; all of them are in the Extensions menu.
+            // Every extension is behind the Extensions button; the ones the user pins get a button of their own too.
             ForEach(Self.contexts(in: model).filter(Self.isPinned), id: \.uniqueIdentifier) { context in
                 ExtensionButton(context: context, tab: model.selectedTab, revision: manager.actionRevision)
             }

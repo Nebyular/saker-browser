@@ -18,6 +18,7 @@ final class BrowserWindowModel: NSObject {
         didSet {
             let now = Date()
             let previous = tabs.first { $0.id == oldValue }
+            if selectedTabID != oldValue { forgetReturn() }
             previous?.lastUsed = now
             selectedTab?.lastUsed = now
             if let id = selectedTab?.groupID { updateGroup(id) { $0.collapsed = false } }
@@ -34,6 +35,8 @@ final class BrowserWindowModel: NSObject {
     /// Recently closed tabs of this window, newest last, kept in memory only (as on Windows).
     private(set) var closedTabs: [(tab: SessionSnapshot.Tab, index: Int)] = []
     static let closedTabLimit = 10
+    /// The tab Back just closed, for Forward (see `TabReturn.swift`).
+    var tabReturn: TabReturn?
 
     /// An extension's sidebar beside the pages (see `ExtensionSurfaces`).
     var sidebar: ExtensionSidebar?
@@ -190,6 +193,7 @@ final class BrowserWindowModel: NSObject {
 
     func newTab(opening choice: BrowserSettings.PageChoice = ProfileStore.shared.settings.newTabsOpenWith) {
         let tab = makeTab()
+        tab.cameFrom = selectedTab
         append(tab, at: tabs.endIndex)
         selectedTabID = tab.id
         switch choice {
@@ -214,6 +218,7 @@ final class BrowserWindowModel: NSObject {
     /// Opens an address in a new tab at the end of the strip.
     func open(_ url: URL, select: Bool) {
         let tab = makeTab()
+        tab.cameFrom = selectedTab
         ExtensionManager.shared.afterStart { [weak tab] in tab?.loadForUser(url) }
         append(tab, at: tabs.endIndex)
         if select { selectedTabID = tab.id }
@@ -225,6 +230,7 @@ final class BrowserWindowModel: NSObject {
         while index < tabs.endIndex, tabs[index].opener === opener { index += 1 }
         index = max(index, pinnedCount)
         tab.opener = opener
+        tab.cameFrom = opener
         // A page opened from a grouped tab belongs with it.
         tab.groupID = opener.groupID
         append(tab, at: index)
@@ -232,6 +238,7 @@ final class BrowserWindowModel: NSObject {
     }
 
     private func append(_ tab: BrowserTab, at index: Int) {
+        forgetReturn()
         tab.window = self
         tabs.insert(tab, at: index)
         if !groups.isEmpty { arrange() }
@@ -276,6 +283,7 @@ final class BrowserWindowModel: NSObject {
     /// Closes a tab and selects its neighbour; closing the last tab closes the window.
     func close(_ tab: BrowserTab) {
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        forgetReturn()
         if let saved = tab.sessionTab() {
             closedTabs.append((saved, index))
             if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst() }
@@ -354,6 +362,7 @@ final class BrowserWindowModel: NSObject {
     /// For extensions (sessions.forgetClosedTab).
     func forgetClosedTab(at position: Int) {
         guard closedTabs.indices.contains(position) else { return }
+        forgetReturn()
         closedTabs.remove(at: position)
     }
 
@@ -403,13 +412,19 @@ final class BrowserWindowModel: NSObject {
         for other in tabs[(index + 1)...] where !other.isPinned { requestClose(other) }
     }
 
-    /// Moves a dragged tab to the position of `target`, keeping pinned tabs first.
-    func move(_ id: BrowserTab.ID, to target: BrowserTab) {
+    /// Whether dropping a tab on one side of `target` would change anything. Pinned tabs stay among the pinned ones.
+    func canMove(_ id: BrowserTab.ID, beside target: BrowserTab, after: Bool) -> Bool {
         guard let from = tabs.firstIndex(where: { $0.id == id }), let to = tabs.firstIndex(where: { $0 === target }),
-              from != to, tabs[from].isPinned == target.isPinned else { return }
+              from != to, tabs[from].isPinned == target.isPinned else { return false }
+        return tabs[from].groupID != target.groupID || from != (after ? to + 1 : to - 1)
+    }
+
+    /// Moves a dragged tab to one side of `target`, keeping pinned tabs first.
+    func move(_ id: BrowserTab.ID, beside target: BrowserTab, after: Bool) {
+        guard canMove(id, beside: target, after: after), let from = tabs.firstIndex(where: { $0.id == id }) else { return }
         var order = tabs
         let tab = order.remove(at: from)
-        order.insert(tab, at: to)
+        order.insert(tab, at: order.firstIndex { $0 === target }! + (after ? 1 : 0))
         // Dropped on a grouped tab it joins the group; dropped elsewhere it leaves its own.
         if tab.groupID != nil, target.groupID == nil { SharedTabs.shared.kept(tab) }
         tab.groupID = target.groupID
@@ -479,8 +494,13 @@ final class BrowserWindowModel: NSObject {
     var showsSetup = false
     /// Toolbar popovers, open from their buttons or the View menu (for keyboard and VoiceOver users).
     var showsDownloads = false
+    /// Counts files that flew to the Downloads button, which bounces for each.
+    var downloadLandings = 0
     var showsConnectionInfo = false
     var searchingTabs = false
+    /// The tab being dragged along the strip, and where it would land if let go now.
+    var draggedTab: BrowserTab.ID?
+    var tabDrop: TabDrop?
 
     var canBookmark: Bool { BrowsingDataRules.isRecordable(selectedTab?.url) && selectedTab?.isDeferred == false }
 

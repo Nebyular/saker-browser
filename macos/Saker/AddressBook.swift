@@ -117,6 +117,11 @@ final class AddressBook {
         return key
     }
 
+    /// For a removed profile.
+    static func deleteKey(account: String) {
+        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account] as [CFString: Any] as CFDictionary)
+    }
+
     struct AddressError: LocalizedError { let message: String; var errorDescription: String? { message } }
 
     private func load() {

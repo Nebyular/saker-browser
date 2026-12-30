@@ -64,6 +64,10 @@ struct AddressField: NSViewRepresentable {
         }
         var focusRequest = 0
         let suggestions = AddressSuggestions()
+        /// The completed address, while the field shows it.
+        private var completion: AddressCompletion?
+        /// The last edit took text away, so nothing is added back to it.
+        private var isDeleting = false
 
         override init() {
             super.init()
@@ -77,13 +81,47 @@ struct AddressField: NSViewRepresentable {
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField, let tab else { return }
-            tab.addressDraft = field.stringValue
+            let typed = field.stringValue
+            tab.addressDraft = typed
             tab.isEditingAddress = true
-            suggestions.update(for: field.stringValue, below: field, inPrivateWindow: tab.window?.isPrivate == true)
+            completion = isDeleting ? nil : complete(typed, in: field)
+            isDeleting = false
+            suggestions.update(for: typed, completion: completion, below: field, inPrivateWindow: tab.window?.isPrivate == true)
+        }
+
+        /// Adds the rest of a known address after the cursor, selected, so typing on replaces it and Delete removes it.
+        private func complete(_ typed: String, in field: NSTextField) -> AddressCompletion? {
+            // Not while composing (Japanese and others), in the middle of the text, or for an add-on's keyword.
+            guard let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
+                  editor.selectedRange() == NSRange(location: typed.utf16.count, length: 0),
+                  ExtensionSurfaces.shared.omniboxMatch(typed, inPrivateWindow: tab?.window?.isPrivate == true) == nil,
+                  let found = ProfileStore.shared.completion(for: typed) else { return nil }
+            show(found, in: editor)
+            return found
+        }
+
+        private func show(_ completion: AddressCompletion, in editor: NSTextView) {
+            editor.string = completion.text
+            editor.setSelectedRange(NSRange(location: completion.typed.utf16.count, length: completion.rest.utf16.count))
+        }
+
+        /// The field shows the row the arrow keys are on; back on the first, what was typed.
+        private func showSelection(in editor: NSTextView) {
+            if let item = suggestions.chosenItem {
+                editor.string = item.source == .search ? item.title : item.url
+                editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            } else if let completion {
+                show(completion, in: editor)
+            } else {
+                editor.string = tab?.addressDraft ?? ""
+                editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            }
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
             tab?.isEditingAddress = false
+            completion = nil
+            isDeleting = false
             suggestions.hide()
             // Back to the short form of the address.
             if let field = notification.object as? AddressTextField, let tab {
@@ -96,22 +134,38 @@ struct AddressField: NSViewRepresentable {
             switch selector {
             case #selector(NSResponder.moveDown(_:)) where suggestions.isVisible:
                 suggestions.moveSelection(1)
+                showSelection(in: textView)
                 return true
             case #selector(NSResponder.moveUp(_:)) where suggestions.isVisible:
                 suggestions.moveSelection(-1)
+                showSelection(in: textView)
                 return true
             case #selector(NSResponder.insertNewline(_:)):
-                if let item = suggestions.selectedItem { open(item); return true }
+                if let item = suggestions.chosenItem { open(item); return true }
                 suggestions.hide()
-                tab.submitAddress(field.stringValue)
+                let text = field.stringValue
+                tab.submitAddress(completion?.text == text ? completion?.url ?? text : text)
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 // Escape first closes the suggestions, then puts back the page's address.
-                if suggestions.isVisible { suggestions.hide(); return true }
+                if suggestions.isVisible {
+                    suggestions.hide()
+                    completion = nil
+                    showSelection(in: textView)
+                    return true
+                }
                 tab.isEditingAddress = false
                 field.stringValue = tab.displayAddress
                 textView.selectAll(nil)
                 return true
+            case #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)),
+                 #selector(NSResponder.deleteWordBackward(_:)), #selector(NSResponder.deleteWordForward(_:)),
+                 #selector(NSResponder.deleteToBeginningOfLine(_:)), #selector(NSResponder.deleteToEndOfLine(_:)),
+                 #selector(NSResponder.deleteBackwardByDecomposingPreviousCharacter(_:)):
+                isDeleting = true
+                // With nothing to delete there is no change to clear this.
+                DispatchQueue.main.async { [weak self] in self?.isDeleting = false }
+                return false
             default:
                 return false
             }
@@ -150,12 +204,27 @@ final class AddressTextField: NSTextField {
     /// The page's whole address, put in the field when editing starts.
     var fullAddress = ""
 
+    /// When the click that began editing happened.
+    private var focusingClick: TimeInterval?
+
     override func becomeFirstResponder() -> Bool {
+        focusingClick = NSApp.currentEvent.flatMap { $0.type == .leftMouseDown ? $0.timestamp : nil }
         if stringValue != fullAddress, !fullAddress.isEmpty { stringValue = fullAddress }
         lineBreakMode = .byTruncatingTail
         let accepted = super.becomeFirstResponder()
         if accepted { currentEditor()?.selectAll(nil) }
         return accepted
+    }
+
+    /// The first click selects the whole address, ready to type over, as in other browsers; a drag selects just that part,
+    /// and a click once editing places the cursor.
+    override func mouseDown(with event: NSEvent) {
+        // The window focuses the field just before it passes the click on.
+        let beganEditing = focusingClick == event.timestamp
+        super.mouseDown(with: event)
+        // The click is over here: the field follows the mouse until the button is let go.
+        guard beganEditing, let editor = currentEditor(), editor.selectedRange.length == 0 else { return }
+        editor.selectAll(nil)
     }
 
     /// Fits the address again: a narrower bar could cut off the end of the host.

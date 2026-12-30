@@ -74,6 +74,8 @@ import WebKit
         #expect(PictureInPicture.isReturnClick(ago: 0.2, ownClickAgo: 30))
         #expect(!PictureInPicture.isReturnClick(ago: 0.2, ownClickAgo: 0.2))
         #expect(!PictureInPicture.isReturnClick(ago: 5, ownClickAgo: 30))
+        // A click after the video came back wasn't on the button.
+        #expect(!PictureInPicture.isReturnClick(ago: -0.3, ownClickAgo: 30))
     }
 
     // F80, F306

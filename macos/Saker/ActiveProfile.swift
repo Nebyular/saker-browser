@@ -65,6 +65,41 @@ final class ActiveProfile {
         if profileID == id { onChange?() }
     }
 
+    func makeDefault(_ profileID: String) throws { try change { try $0.makeDefault(profileID) } }
+
+    /// Removes a profile and everything it keeps on this Mac. The open one goes once Saker has restarted in the default.
+    func remove(_ profileID: String) throws {
+        let latest = ProfileCatalog.load(from: root)
+        guard latest.defaultEntry.id != profileID else { throw ProfileCatalog.CatalogError.isDefault }
+        if profileID == id {
+            removesThisProfile = true
+            try switchTo(latest.defaultEntry.id)
+            return
+        }
+        guard let lock = ProfileLock.take(ProfileCatalog.directory(for: profileID, in: root)) else { throw ProfileCatalog.CatalogError.openElsewhere }
+        if lock >= 0 { close(lock) }
+        try change { try $0.remove(profileID) }
+        Task { await finishRemovals() }
+    }
+
+    @ObservationIgnored private var removesThisProfile = false
+    @ObservationIgnored private var isFinishingRemovals = false
+
+    /// Deletes what removed profiles kept, also what an earlier Saker didn't get to.
+    func finishRemovals() async {
+        guard !isFinishingRemovals else { return }
+        isFinishingRemovals = true
+        defer { isFinishingRemovals = false }
+        var tried: Set<String> = [id]
+        while let next = ProfileCatalog.load(from: root).removed?.first(where: { !tried.contains($0) }) {
+            tried.insert(next)
+            guard await ProfileRemoval.erase(next, in: root) else { continue }
+            do { try change { $0.removalFinished(next) } } catch {
+                browserLog.error("Saving the profile list failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     /// The profile to open once this Saker has finished quitting.
     @ObservationIgnored private var next: String?
     /// A new Saker starts as this one quits, so an update waits for the next time: it would replace the app under it.
@@ -84,6 +119,7 @@ final class ActiveProfile {
                 NSApp.terminate(nil)
                 // Only when the user chose to keep Saker open.
                 self.next = nil
+                self.removesThisProfile = false
                 self.isSwitching = false
             }
         }
@@ -92,7 +128,12 @@ final class ActiveProfile {
     /// Called as Saker quits, with this profile saved.
     func openNext() {
         guard let next else { return }
-        do { try change { try $0.select(next) } } catch {
+        do {
+            try change {
+                try $0.select(next)
+                if removesThisProfile { try $0.remove(id) }
+            }
+        } catch {
             browserLog.error("Choosing the next profile failed: \(error.localizedDescription, privacy: .public)")
         }
         let configuration = NSWorkspace.OpenConfiguration()

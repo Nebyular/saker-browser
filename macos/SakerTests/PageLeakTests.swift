@@ -147,7 +147,7 @@ struct PageLeakTests {
         <video id="v"></video>
         <script>
           const video = document.getElementById("v");
-          for (const name of ["enterpictureinpicture", "leavepictureinpicture"]) {
+          for (const name of ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged"]) {
             video.dispatchEvent(new Event(name, { bubbles: true }));
             document.dispatchEvent(new Event(name));
           }

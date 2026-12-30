@@ -47,13 +47,66 @@ struct ProfileCatalogTests {
         try catalog.save(to: root)
         #expect(ProfileCatalog.load(from: root) == catalog)
 
-        // A catalog without the first profile, or pointing at an unknown one, is not trusted.
+        // A catalog pointing at an unknown profile is not trusted.
         let broken = #"{"version":1,"current":"default","entries":[{"id":"\#(UUID().uuidString)","name":"Only"}]}"#
         try Data(broken.utf8).write(to: root.appendingPathComponent(ProfileCatalog.fileName))
         #expect(ProfileCatalog.load(from: root) == ProfileCatalog())
         let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(names.contains { $0.hasPrefix("profiles.damaged-") })
         #expect(!names.contains(ProfileCatalog.fileName))
+    }
+}
+
+struct ProfileRemovalTests {
+    @Test func anyProfileButTheDefaultCanBeRemoved() throws {
+        var catalog = ProfileCatalog()
+        let personal = ProfileCatalog.defaultID
+        #expect(catalog.defaultEntry.id == personal)
+        #expect(throws: ProfileCatalog.CatalogError.isDefault) { try catalog.remove(personal) }
+        let work = try catalog.create(named: "Work"), play = try catalog.create(named: "Play")
+        #expect(throws: ProfileCatalog.CatalogError.isDefault) { try catalog.remove(personal) }
+        #expect(throws: ProfileCatalog.CatalogError.unknownProfile) { try catalog.makeDefault("nope") }
+
+        // Personal goes once another is the default; the open profile moves there.
+        try catalog.makeDefault(work.id)
+        try catalog.remove(personal)
+        #expect(catalog.entries.map(\.name) == ["Work", "Play"] && catalog.current == work.id && catalog.defaultEntry.id == work.id)
+        #expect(catalog.removed == [personal] && catalog.isValid)
+        #expect(throws: ProfileCatalog.CatalogError.isDefault) { try catalog.remove(work.id) }
+        #expect(catalog.colour(of: play.id) == .pink)
+        try catalog.remove(play.id)
+        catalog.removalFinished(personal)
+        #expect(catalog.removed == [play.id])
+        catalog.removalFinished(play.id)
+        #expect(catalog.removed == nil && catalog.isValid)
+    }
+
+    @Test func removedIdsMustBeProfiles() throws {
+        var catalog = ProfileCatalog()
+        catalog.removed = ["../.."]
+        #expect(!catalog.isValid)
+        catalog.removed = [ProfileCatalog.defaultID]
+        #expect(!catalog.isValid)
+    }
+
+    @MainActor @Test func deletesOnlyThatProfilesFiles() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        var catalog = ProfileCatalog()
+        let work = try catalog.create(named: "Work"), play = try catalog.create(named: "Play")
+        try catalog.save(to: root)
+        for id in [ProfileCatalog.defaultID, work.id, play.id] {
+            let folder = ProfileCatalog.directory(for: id, in: root)
+            try files.createDirectory(at: folder.appendingPathComponent("site-icons"), withIntermediateDirectories: true)
+            try Data("[]".utf8).write(to: folder.appendingPathComponent("history.json"))
+        }
+        try ProfileRemoval.eraseFiles(work.id, in: root)
+        #expect(!files.fileExists(atPath: ProfileCatalog.directory(for: work.id, in: root).path))
+        #expect(files.fileExists(atPath: root.appendingPathComponent("history.json").path))
+        try ProfileRemoval.eraseFiles(ProfileCatalog.defaultID, in: root)
+        #expect(try files.contentsOfDirectory(atPath: root.path).sorted() == ["Profiles", "profiles.json"])
+        #expect(files.fileExists(atPath: ProfileCatalog.directory(for: play.id, in: root).appendingPathComponent("history.json").path))
     }
 }
 

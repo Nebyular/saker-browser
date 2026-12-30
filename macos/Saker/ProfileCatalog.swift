@@ -3,7 +3,10 @@ import Foundation
 /// Named browser profiles, as on Windows: each keeps its own history, bookmarks, Reading List, settings, session,
 /// extensions and website data. One profile runs at a time; switching saves it and restarts Saker in the other.
 ///
-/// The catalog is `profiles.json` in Saker's folder. The first profile ("Personal") keeps its data in that folder
+/// Saker starts with one profile, "Personal". Any profile can be removed except the default one, and the user can make
+/// another the default first.
+///
+/// The catalog is `profiles.json` in Saker's folder. The first profile keeps its data in that folder
 /// itself, so data from before profiles existed is simply the first profile's. Other profiles live in
 /// `Profiles/<id>/`, and their WebKit website data and extension storage use the same id.
 struct ProfileCatalog: Codable, Equatable, Sendable {
@@ -37,7 +40,7 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
     }
 
     enum CatalogError: Error, Equatable, LocalizedError {
-        case invalidName, duplicateName, full, unknownProfile
+        case invalidName, duplicateName, full, unknownProfile, isDefault, openElsewhere
 
         var errorDescription: String? {
             switch self {
@@ -45,10 +48,13 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
             case .duplicateName: "A profile already uses that name."
             case .full: "Saker supports up to 32 profiles."
             case .unknownProfile: "That profile no longer exists."
+            case .isDefault: "The default profile can't be removed. Make another profile the default first."
+            case .openElsewhere: "Another copy of Saker has that profile open. Quit it, then remove the profile."
             }
         }
     }
 
+    /// The first profile's id, whatever the user has named it or chosen as the default since.
     static let defaultID = "default"
     static let limit = 32
     static let fileName = "profiles.json"
@@ -57,6 +63,12 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
     var entries: [Entry] = [Entry(id: ProfileCatalog.defaultID, name: "Personal")]
     /// The profile Saker opens.
     var current = ProfileCatalog.defaultID
+    /// The default profile the user chose; nil is the first one. It can't be removed, and Saker goes to it when the open one is.
+    var preferred: String?
+    /// Removed profiles whose data isn't all deleted yet (see `ProfileRemoval`).
+    var removed: [String]?
+
+    var defaultEntry: Entry { entries.first { $0.id == preferred } ?? entries.first { $0.id == Self.defaultID } ?? entries[0] }
 
     var currentEntry: Entry { entries.first { $0.id == current } ?? entries[0] }
 
@@ -88,6 +100,33 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
         guard entries.contains(where: { $0.id == id }) else { throw CatalogError.unknownProfile }
         current = id
     }
+
+    mutating func makeDefault(_ id: String) throws {
+        guard entries.contains(where: { $0.id == id }) else { throw CatalogError.unknownProfile }
+        preferred = id
+    }
+
+    /// Takes a profile off the list and notes that its data is to be deleted.
+    mutating func remove(_ id: String) throws {
+        guard entries.contains(where: { $0.id == id }) else { throw CatalogError.unknownProfile }
+        let kept = defaultEntry.id
+        guard id != kept else { throw CatalogError.isDefault }
+        // Colours that follow from a profile's place stay as they are when places change.
+        let colours = entries.map { colour(of: $0.id).rawValue }
+        for index in entries.indices { entries[index].color = colours[index] }
+        entries.removeAll { $0.id == id }
+        preferred = kept
+        if current == id { current = kept }
+        removed = (removed ?? []) + [id]
+    }
+
+    mutating func removalFinished(_ id: String) {
+        removed?.removeAll { $0 == id }
+        if removed?.isEmpty == true { removed = nil }
+    }
+
+    /// Whether an id can name a profile's folder.
+    static func isID(_ id: String) -> Bool { id == defaultID || UUID(uuidString: id) != nil }
 
     static func validName(_ name: String) throws -> String {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
@@ -132,10 +171,10 @@ struct ProfileCatalog: Codable, Equatable, Sendable {
 
     var isValid: Bool {
         version == 1 && (1...Self.limit).contains(entries.count)
-            && entries.contains { $0.id == Self.defaultID }
             && Set(entries.map(\.id)).count == entries.count
             && Set(entries.map { $0.name.lowercased() }).count == entries.count
-            && entries.allSatisfy { $0.id == Self.defaultID || UUID(uuidString: $0.id) != nil }
+            && entries.allSatisfy { Self.isID($0.id) }
+            && (removed ?? []).allSatisfy { id in Self.isID(id) && !entries.contains { $0.id == id } }
             && entries.allSatisfy { (try? Self.validName($0.name)) == $0.name }
             && entries.contains { $0.id == current }
     }

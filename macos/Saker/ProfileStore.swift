@@ -398,6 +398,10 @@ final class ProfileStore {
             .sorted { ($0.folder, $0.title) < ($1.folder, $1.title) }
     }
 
+    func completion(for text: String) -> AddressCompletion? {
+        AddressCompletion.best(for: text, bookmarks: bookmarks, history: history)
+    }
+
     func suggestions(for text: String) -> [Suggestion] {
         BrowsingDataRules.suggestions(for: text, bookmarks: bookmarks, history: history)
     }

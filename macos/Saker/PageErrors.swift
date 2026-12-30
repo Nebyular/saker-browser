@@ -200,7 +200,9 @@ enum CertificateExceptions {
     }
 
     /// Sites with an exception, so what they stored over an untrusted connection goes when the exception does.
-    private static var rememberedKey: String { "SakerCertificateExceptionSites." + ActiveProfile.shared.id }
+    private static func rememberedKey(_ profile: String) -> String { "SakerCertificateExceptionSites." + profile }
+    private static var rememberedKey: String { rememberedKey(ActiveProfile.shared.id) }
+    static func forgetSites(ofProfile id: String) { UserDefaults.standard.removeObject(forKey: rememberedKey(id)) }
     private static var remembered: [String] {
         get { UserDefaults.standard.stringArray(forKey: rememberedKey) ?? [] }
         set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: rememberedKey) }
